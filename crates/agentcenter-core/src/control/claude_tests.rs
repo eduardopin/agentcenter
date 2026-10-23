@@ -237,6 +237,36 @@ fn handoff_negatives_never_complete() {
     assert_eq!(late.run(OP, &r, false), None, "mtime before send");
 }
 
+/// The kernel stamps mtime from its coarse clock, up to one tick behind
+/// `now_ms()`: a handoff written right after the send can carry an mtime a
+/// few ms before `sent_ms` and must still count. A second before does not.
+#[test]
+fn handoff_mtime_one_coarse_tick_before_send_still_counts() {
+    let h = Handoff::new();
+    let p = h.file("h.md");
+    let m = fs::metadata(&p).unwrap();
+    let mtime_ms = m.mtime() as u64 * 1000 + m.mtime_nsec() as u64 / 1_000_000;
+    let mut tick = Handoff {
+        dir: tmp(),
+        sent: mtime_ms + MTIME_SLACK_MS,
+        uid: h.uid,
+    };
+    let q = tick.dir.join("handoffs/h.md");
+    fs::copy(&p, &q).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&q)
+        .unwrap()
+        .set_modified(m.modified().unwrap())
+        .unwrap();
+    assert!(
+        matches!(tick.run(OP, &q, false), Some(Evidence::Persisted(_))),
+        "mtime within one coarse tick of the send"
+    );
+    tick.sent = mtime_ms + 1_000;
+    assert_eq!(tick.run(OP, &q, false), None, "mtime a second before send");
+}
+
 #[test]
 fn write_without_matching_result_path_is_not_evidence() {
     let h = Handoff::new();

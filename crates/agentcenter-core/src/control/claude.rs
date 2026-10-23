@@ -73,6 +73,10 @@ const SCAN_LIMIT: u64 = 256 << 20;
 const LINE_LIMIT: u64 = 16 << 20;
 /// Largest handoff file hashed.
 const ARTIFACT_LIMIT: u64 = 16 << 20;
+/// How far a handoff's mtime may trail `sent_ms`. The kernel stamps inodes
+/// from its coarse clock, up to one tick (10 ms at HZ=100) behind `now_ms()`,
+/// so a file written right after the send can look older than it.
+pub(crate) const MTIME_SLACK_MS: u64 = 10;
 const MAX_OPERATIONS: usize = 256;
 const TELEMETRY: usize = 128;
 
@@ -991,7 +995,8 @@ pub(crate) fn evidence(
 }
 
 /// The handoff file, if it is under an allowed root, reached without any
-/// symlink, a regular file owned by `uid`, modified at or after `sent_ms`.
+/// symlink, a regular file owned by `uid`, modified at or after `sent_ms`
+/// (less [`MTIME_SLACK_MS`]).
 pub(crate) fn artifact(path: &Path, roots: &[PathBuf], sent_ms: u64, uid: u32) -> Option<Artifact> {
     let mut parts = path.components();
     if parts.next() != Some(Component::RootDir)
@@ -1023,7 +1028,7 @@ pub(crate) fn artifact(path: &Path, roots: &[PathBuf], sent_ms: u64, uid: u32) -
         || m.dev() != before.dev()
         || m.ino() != before.ino()
         || m.uid() != uid
-        || modified_ms < sent_ms
+        || modified_ms + MTIME_SLACK_MS < sent_ms
         || m.len() > ARTIFACT_LIMIT
     {
         return None;
