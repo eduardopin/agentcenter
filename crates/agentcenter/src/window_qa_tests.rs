@@ -2663,3 +2663,142 @@ fn from_360_to_1280x800_the_strips_let_go_of_the_bin() {
         settle();
     });
 }
+
+fn snapshot_with_context(ctx_pct: f64) -> Snapshot {
+    let mut fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/snapshots/uma.json")).unwrap();
+    fixture["sessions"][0]["overlay"]["context_pct"] = serde_json::json!(ctx_pct);
+    serde_json::from_value(fixture).unwrap()
+}
+
+fn first_visible_row_height(window: &Window) -> f32 {
+    descendants(window.window.upcast_ref())
+        .into_iter()
+        .find(|w| w.is_mapped() && w.has_css_class("session-row"))
+        .map(|w| bounds_in(&w, &window.window).height())
+        .expect("mapped session row")
+}
+
+#[test]
+fn cockpit_75_percent_shows_handoff_due_chip_with_pid_and_icon_absent_at_74_9() {
+    gtk::test_synced(|| {
+        let _font = DesktopLook::set();
+        let snap_75 = snapshot_with_context(75.0);
+        let pid = snap_75.sessions[0].pid;
+        let window = open("io.agentcenter.HandoffDueChipQA", 900, 640, &snap_75);
+        assert!(
+            settle_until(|| !mapped_with_class(&window, "handoff-due-chip").is_empty()),
+            "expected mapped handoff-due-chip at 75.0% context"
+        );
+        let chips = mapped_with_class(&window, "handoff-due-chip");
+        assert_eq!(chips.len(), 1);
+        let chip = &chips[0];
+        let texts: Vec<String> = descendants(chip)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .map(|l| l.label().to_string())
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "Handoff due"),
+            "chip labels missing 'Handoff due': {texts:?}"
+        );
+        let has_icon = descendants(chip)
+            .into_iter()
+            .any(|w| w.is_mapped() && w.downcast::<gtk::Image>().is_ok());
+        assert!(
+            has_icon,
+            "handoff-due chip must include an icon, not colour alone"
+        );
+        let tip = chip
+            .tooltip_text()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        assert!(
+            tip.contains(&pid.to_string()),
+            "chip tooltip missing pid {pid}: {tip}"
+        );
+        assert!(
+            crate::session_list::handoff_due_a11y_label(pid).contains(&pid.to_string()),
+            "accessible name must include pid"
+        );
+
+        let snap_below = snapshot_with_context(74.9);
+        window.apply(Ok(Frame {
+            snapshot: Arc::new(snap_below),
+            history: None,
+        }));
+        assert!(
+            settle_until(|| mapped_with_class(&window, "handoff-due-chip").is_empty()),
+            "handoff-due-chip must hide at 74.9% context"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn cockpit_memory_95_fixture_shows_warning_in_machine_strip() {
+    gtk::test_synced(|| {
+        let _font = DesktopLook::set();
+        let mut snap = tipico();
+        snap.machine.mem_total_bytes = Some(20_000_000_000);
+        snap.machine.mem_available_bytes = Some(1_000_000_000);
+        let window = open("io.agentcenter.Memory95StripQA", 1280, 720, &snap);
+        settle();
+        let ram_text = window.strip.ram_gauge_text().label().to_string();
+        assert!(
+            ram_text.contains("95%"),
+            "machine strip RAM gauge missing 95% warning: {ram_text}"
+        );
+        assert!(
+            window.strip.ram_gauge_widget().has_css_class("pressure"),
+            "machine strip RAM gauge should carry pressure class at 95%"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn at_360_and_text_scale_1_5_handoff_due_chip_is_not_clipped_and_row_grows_at_most_one_line() {
+    gtk::test_synced(|| {
+        let _font = DesktopLook::set();
+        let settings = gtk::Settings::default().expect("default settings");
+        settings.set_gtk_font_name(Some("DejaVu Sans 16.5"));
+
+        let snap_below = snapshot_with_context(74.9);
+        let window = open("io.agentcenter.HandoffDue360ScaleQA", 360, 640, &snap_below);
+        settle_paned(&window);
+        let base_height = first_visible_row_height(&window);
+
+        let snap_75 = snapshot_with_context(75.0);
+        window.apply(Ok(Frame {
+            snapshot: Arc::new(snap_75),
+            history: None,
+        }));
+        assert!(
+            settle_until(|| !mapped_with_class(&window, "handoff-due-chip").is_empty()),
+            "expected mapped handoff-due-chip at 360 px and scale 1.5"
+        );
+        let chip = &mapped_with_class(&window, "handoff-due-chip")[0];
+        let chip_bounds = bounds_in(chip, &window.window);
+        let win_bounds = gtk::graphene::Rect::new(
+            0.0,
+            0.0,
+            window.window.width() as f32,
+            window.window.height() as f32,
+        );
+        assert!(
+            inside(&chip_bounds, &win_bounds),
+            "handoff-due-chip {chip_bounds:?} clipped outside 360 px window {win_bounds:?}"
+        );
+        let with_chip_height = first_visible_row_height(&window);
+        let delta = with_chip_height - base_height;
+        assert!(
+            delta <= 32.0,
+            "row grew by {delta:.1} px (base {base_height:.1}, with chip {with_chip_height:.1}), more than 1 line"
+        );
+        window.window.close();
+        settle();
+    });
+}

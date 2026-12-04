@@ -89,13 +89,20 @@ pub struct RamGauge {
     pub pressure: bool,
 }
 
+/// Exact integer boundary for 95% RAM used (5% or less available).
+pub fn ram_memory_95(total: Option<u64>, available: Option<u64>) -> bool {
+    matches!((total, available), (Some(t), Some(a)) if t > 0 && u128::from(a) * 20 <= u128::from(t))
+}
+
 pub fn ram_gauge(r: &Readout) -> RamGauge {
     let gib_or = |b: Option<u64>| b.map_or_else(|| ABSENT.to_owned(), gib);
     let pct =
         |s: Option<f64>| s.map_or_else(|| ABSENT.to_owned(), |v| format!("{:.0} %", v * 100.0));
     let used = share(r.mem_used, r.mem_total);
     let avail = share(r.mem_available, r.mem_total);
-    let pressure = r.stall_some.is_some_and(|p| p > STALL_LIMIT_PCT);
+    let mem95 = ram_memory_95(r.mem_total, r.mem_available);
+    let stall_over = r.stall_some.is_some_and(|p| p > STALL_LIMIT_PCT);
+    let pressure = stall_over || mem95;
     let available = r
         .mem_available
         .map_or_else(|| ABSENT.to_owned(), |a| format!("{} GiB", gib(a)));
@@ -106,20 +113,25 @@ pub fn ram_gauge(r: &Readout) -> RamGauge {
         pct(used),
         pct(avail),
     );
-    if pressure {
-        // The bar's colour in words, for whoever cannot see it.
+    if mem95 {
+        text.push_str(" \u{b7} memory >=95% warning");
+    }
+    if stall_over {
         text.push_str(" \u{b7} memory stall over limit");
     }
     let free = match r.mem_available {
         Some(_) => format!("{available} ({})", pct(avail)),
         None => ABSENT.to_owned(),
     };
-    let visible = format!(
+    let mut visible = format!(
         "{} / {} GiB \u{b7} {} used \u{b7} {free} free",
         gib_or(r.mem_used),
         gib_or(r.mem_total),
         pct(used),
     );
+    if mem95 {
+        visible.push_str(" \u{b7} 95% warning");
+    }
     RamGauge {
         text,
         visible,
@@ -153,7 +165,7 @@ pub fn cells(r: &Readout) -> [CellText; 4] {
         title: "RAM",
         value: opt(r.mem_used.map(|u| format!("{} GiB", gib(u)))),
         sub: String::new(),
-        over: false,
+        over: ram_memory_95(r.mem_total, r.mem_available),
     };
 
     let swap_over = r.swap_pct.is_some_and(|p| p > SWAP_LIMIT_PCT);
@@ -1508,5 +1520,36 @@ mod tests {
         let texture = w.renderer().expect("renderer").render_texture(&node, None);
         texture.save_to_png(path).expect("png");
         w.destroy();
+    }
+
+    #[test]
+    fn ram_memory_95_triggers_over_and_95_percent_warning_text() {
+        let mut snap = fixture("tipico-40");
+        snap.machine.mem_total_bytes = Some(20_000_000_000);
+        snap.machine.mem_available_bytes = Some(1_000_000_000);
+        if let Some(p) = snap.machine.psi.as_mut()
+            && let Some(mem) = p.memory.as_mut()
+        {
+            mem.some_avg10 = Some(0.1);
+        }
+        let r = Readout::of(&snap);
+        let [_, ram, _, _] = cells(&r);
+        let gauge = ram_gauge(&r);
+        assert!(ram.over);
+        assert!(gauge.pressure);
+        assert!(gauge.visible.contains("95%"), "{}", gauge.visible);
+        assert!(gauge.text.contains("95%"), "{}", gauge.text);
+
+        snap.machine.mem_available_bytes = Some(1_020_000_000);
+        let r_below = Readout::of(&snap);
+        let [_, ram_below, _, _] = cells(&r_below);
+        let gauge_below = ram_gauge(&r_below);
+        assert!(!ram_below.over);
+        assert!(!gauge_below.pressure);
+        assert!(
+            !gauge_below.visible.contains("95%"),
+            "{}",
+            gauge_below.visible
+        );
     }
 }

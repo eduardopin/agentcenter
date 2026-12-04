@@ -800,3 +800,24 @@ fn every_state_has_a_glyph_shape_besides_colour() {
         );
     }
 }
+
+#[test]
+fn handoff_due_chip_carries_icon_text_and_high_contrast_pill_class() {
+    let row_src = res("src/session_row.rs");
+    assert!(
+        row_src.contains("handoff-due-chip"),
+        "session_row.rs must define the handoff-due-chip widget"
+    );
+    assert!(
+        row_src.contains("Handoff due"),
+        "session_row.rs must set visible text 'Handoff due' on the chip"
+    );
+    assert!(
+        row_src.contains("dialog-warning-symbolic"),
+        "handoff-due-chip must include an icon so state is never colour alone"
+    );
+    assert!(
+        row_src.contains("rec-error"),
+        "handoff-due-chip must reuse the verified high-contrast .ac-pill.rec-error tokens"
+    );
+}

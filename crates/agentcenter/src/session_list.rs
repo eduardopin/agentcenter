@@ -25,6 +25,9 @@ mod reorder;
 #[path = "session_row.rs"]
 mod session_row;
 
+#[cfg(test)]
+pub use session_row::handoff_due_a11y_label;
+
 use crate::format::{Group, REC_HANDOFF, Row};
 use crate::session_object::{Changed, SessionObject};
 use adw::prelude::*;
