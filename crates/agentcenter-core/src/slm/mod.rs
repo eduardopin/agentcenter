@@ -1,17 +1,27 @@
 //! Cliente de modelo local reutilizavel: `Endpoint` (so loopback), `Job` (prompt, gramatica,
-//! tokens, prazo), `Guard` (confere a saida e diz por que recusou) e a marca `Source` em toda
-//! saida apoiada em modelo. Sem endpoint nao ha conexao: `run` devolve o texto de regras.
+//! tokens, prazo), `Guard` (confere a saida e diz por que recusou), `probe` (`/health`), `Server`
+//! (processo `llama-server` em loopback com teto de tamanho) e `Worker` (execucao fora do tick).
+//! Sem endpoint nao ha conexao: `run` devolve o texto de regras.
 //! Nenhum conteudo de transcricao passa por aqui; quem chama decide o que entra no prompt.
 
 mod client;
 mod endpoint;
 mod guard;
 mod job;
+mod probe;
+mod server;
+mod worker;
 
 pub use client::{ClientError, complete, connection_attempts};
 pub use endpoint::{Endpoint, EndpointError};
 pub use guard::{Guard, Refusal, Verdict};
 pub use job::{DEFAULT_MAX_TOKENS, Job, Message};
+pub use probe::{DEFAULT_PROBE_TIMEOUT, ProbeStatus, probe};
+pub use server::{
+    DEFAULT_CTX_SIZE, DEFAULT_MODEL_BUDGET_BYTES, DEFAULT_READY_TIMEOUT, DEFAULT_SHUTDOWN_TIMEOUT,
+    DEFAULT_THREADS, Server, ServerConfig, ServerError, validate_model,
+};
+pub use worker::{JobHandle, Worker};
 
 use serde::Serialize;
 

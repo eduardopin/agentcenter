@@ -4,6 +4,7 @@ pub mod cockpit;
 pub mod insights;
 pub mod reclaim;
 pub mod signal;
+pub mod slm;
 pub mod snapshot;
 pub mod watch;
 
@@ -56,6 +57,12 @@ pub const COMMANDS: &[Command] = &[
         summary: "idle sessions by memory, with the command to end each (read only)",
         help: reclaim::HELP,
         run: reclaim::run,
+    },
+    Command {
+        name: "slm",
+        summary: "probe or run a loopback local model server within its memory budget",
+        help: slm::HELP,
+        run: slm::run,
     },
 ];
 
