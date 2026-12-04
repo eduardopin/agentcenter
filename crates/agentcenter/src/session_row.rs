@@ -576,6 +576,11 @@ fn label(classes: &[&str]) -> gtk::Label {
     l
 }
 
+/// Accessible label for the Handoff due watch warning chip on a session row.
+pub fn handoff_due_a11y_label(pid: u32) -> String {
+    format!("Handoff due for session pid {pid}")
+}
+
 fn is_agent(g: u32) -> bool {
     Group::from_rank(g) != Group::Multiplexer
 }
@@ -614,11 +619,60 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
         .chain_property::<SessionObject>("reason")
         .chain_closure_with_callback(|args| !args[1].get::<String>().unwrap_or_default().is_empty())
         .bind(&reason, "visible", gtk::Widget::NONE);
+    let subline = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    subline.set_valign(gtk::Align::Center);
+    subline.append(&reason);
+
     let namebox = gtk::Box::new(gtk::Orientation::Vertical, 0);
     namebox.set_hexpand(true);
     namebox.set_valign(gtk::Align::Center);
     namebox.append(&name);
-    namebox.append(&reason);
+    namebox.append(&subline);
+
+    let handoff_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    handoff_icon.set_pixel_size(10);
+    let handoff_text = label(&["handoff-due-label"]);
+    handoff_text.set_label("Handoff due");
+    let handoff_chip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    handoff_chip.add_css_class("ac-pill");
+    handoff_chip.add_css_class("rec-error");
+    handoff_chip.add_css_class("handoff-due-chip");
+    handoff_chip.set_halign(gtk::Align::Start);
+    handoff_chip.set_valign(gtk::Align::Center);
+    handoff_chip.set_accessible_role(gtk::AccessibleRole::Status);
+    handoff_chip.append(&handoff_icon);
+    handoff_chip.append(&handoff_text);
+    bind(item, "handoff-due", &handoff_chip, "visible");
+    {
+        let chip_weak = handoff_chip.downgrade();
+        let sub_weak = subline.downgrade();
+        let item_weak = item.downgrade();
+        let sync_watch = Rc::new(move || {
+            let (Some(chip), Some(sub), Some(item)) =
+                (chip_weak.upgrade(), sub_weak.upgrade(), item_weak.upgrade())
+            else {
+                return;
+            };
+            let Some(o) = item.item().and_downcast::<SessionObject>() else {
+                sub.set_visible(false);
+                return;
+            };
+            let chip_in_sub = chip.parent().is_some_and(|p| p == sub);
+            sub.set_visible(!o.reason().is_empty() || (chip_in_sub && o.handoff_due()));
+            let label = handoff_due_a11y_label(o.pid());
+            chip.set_tooltip_text(Some(&label));
+            chip.update_property(&[gtk::accessible::Property::Label(&label)]);
+        });
+        for prop in ["pid", "handoff-due", "reason"] {
+            let sync_watch = sync_watch.clone();
+            item.property_expression("item")
+                .chain_property::<SessionObject>(prop)
+                .watch(gtk::Widget::NONE, move || sync_watch());
+        }
+        let sync_watch_item = sync_watch.clone();
+        item.connect_item_notify(move |_| sync_watch_item());
+        sync_watch();
+    }
 
     // The 30-minute share: a token sparkline (tokens per minute over the
     // last 30 minutes), `34 %`, `2.1k/min`; `no transcript` alone when the
@@ -883,16 +937,65 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
     action_slot.set_hexpand(false);
     action_slot.append(&action);
 
-    let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let main_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    main_row.append(&rank);
+    main_row.append(&glyph);
+    main_row.append(&namebox);
+    main_row.append(&sharecell);
+    main_row.append(&ctx);
+    main_row.append(&figures);
+    main_row.append(&action_slot);
+    main_row.append(&slot);
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.add_css_class("session-row");
-    root.append(&rank);
-    root.append(&glyph);
-    root.append(&namebox);
-    root.append(&sharecell);
-    root.append(&ctx);
-    root.append(&figures);
-    root.append(&action_slot);
-    root.append(&slot);
+    root.append(&main_row);
+    {
+        let chip_weak = handoff_chip.downgrade();
+        let sub_weak = subline.downgrade();
+        let root_weak = root.downgrade();
+        let item_weak = item.downgrade();
+        density.watch_columns(move |c| {
+            let (Some(chip), Some(sub), Some(root), Some(item)) = (
+                chip_weak.upgrade(),
+                sub_weak.upgrade(),
+                root_weak.upgrade(),
+                item_weak.upgrade(),
+            ) else {
+                return;
+            };
+            let want_inline = c.context;
+            let parent = chip.parent();
+            if want_inline {
+                if parent.as_ref().is_none_or(|p| *p != sub) {
+                    if let Some(p) = parent.and_then(|p| p.downcast::<gtk::Box>().ok()) {
+                        p.remove(&chip);
+                    }
+                    sub.prepend(&chip);
+                }
+                chip.remove_css_class("handoff-due-narrow");
+                root.set_spacing(0);
+            } else {
+                if parent.as_ref().is_none_or(|p| *p != root) {
+                    if let Some(p) = parent.and_then(|p| p.downcast::<gtk::Box>().ok()) {
+                        p.remove(&chip);
+                    }
+                    root.append(&chip);
+                }
+                chip.add_css_class("handoff-due-narrow");
+                root.set_spacing(2);
+            }
+            let due = item
+                .item()
+                .and_downcast::<SessionObject>()
+                .is_some_and(|o| o.handoff_due());
+            let has_reason = item
+                .item()
+                .and_downcast::<SessionObject>()
+                .is_some_and(|o| !o.reason().is_empty());
+            sub.set_visible(has_reason || (want_inline && due));
+        });
+    }
     item.set_child(Some(&root));
     // The screen reader hears the whole row in one sentence.
     bind(item, "a11y-label", item, "accessible-label");

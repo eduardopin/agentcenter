@@ -105,6 +105,9 @@ mod imp {
         /// Why the cockpit asks for the action, short: `ctx 92 %`.
         #[property(get, set)]
         reason: RefCell<String>,
+        /// Watch warning: session context is at or above 75%.
+        #[property(get, set)]
+        handoff_due: Cell<bool>,
         /// Weighted tokens of the last 30 minutes; -1 unknown. Set by the
         /// list from the spend tracker, not by `apply`.
         #[property(get, set, default = -1)]
@@ -148,7 +151,7 @@ glib::wrapper! {
 
 /// Propriedades do objeto, na ordem dos bits de [`Changed`] e das chamadas
 /// de `sync!` em [`SessionObject::apply`] (conferido em build de debug).
-pub const PROPS: [&str; 45] = [
+pub const PROPS: [&str; 46] = [
     "pid",
     "agent",
     "name",
@@ -194,6 +197,7 @@ pub const PROPS: [&str; 45] = [
     "sub-tooltip",
     "a11y-label",
     "reason",
+    "handoff-due",
 ];
 
 /// Conjunto de propriedades que mudaram num `apply`, um bit por [`PROPS`].
@@ -317,6 +321,7 @@ impl SessionObject {
         sync!(sub_tooltip, set_sub_tooltip, row.sub_tooltip.as_str());
         sync!(a11y_label, set_a11y_label, row.a11y_label.as_str());
         sync!(reason, set_reason, row.reason.as_str());
+        sync!(handoff_due, set_handoff_due, row.handoff_due);
         debug_assert_eq!(i, PROPS.len());
         changed
     }

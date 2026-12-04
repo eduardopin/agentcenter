@@ -17,6 +17,14 @@ use std::borrow::Cow;
 use std::fmt::Write;
 use std::sync::OnceLock;
 
+/// Context usage threshold (%) at or above which a session shows the Handoff due watch warning.
+pub const HANDOFF_DUE_CTX_PCT: f64 = 75.0;
+
+/// Returns whether a session should show the Handoff due watch warning.
+pub fn handoff_due_for_context(ctx: f64, is_mux: bool) -> bool {
+    !is_mux && ctx.is_finite() && ctx >= HANDOFF_DUE_CTX_PCT
+}
+
 /// Ausente na faixa da maquina (machine_header.rs).
 pub const ABSENT: &str = "-";
 /// Ausente na lista de sessoes.
@@ -461,6 +469,8 @@ pub struct Row {
     pub a11y_label: String,
     /// The cockpit's first reason, short (`ctx 92 %`); empty without one.
     pub reason: String,
+    /// Watch warning: context at or above 75% on an agent session.
+    pub handoff_due: bool,
 }
 
 fn cell<T: Copy>(
@@ -756,7 +766,8 @@ impl Row {
             Some(_) => format!("{burn_pct_text} of budget"),
             None => UNAVAILABLE.to_string(),
         };
-        let a11y_label = if mux {
+        let handoff_due = handoff_due_for_context(ctx, mux);
+        let mut a11y_label = if mux {
             format!("{name}, {agent} multiplexer, memory {mem_text}")
         } else if cockpit.verdict.is_some() {
             format!(
@@ -772,6 +783,9 @@ impl Row {
                 rec_spoken(rec)
             )
         };
+        if handoff_due {
+            a11y_label.push_str(", handoff due");
+        }
         // Chaves de bytes em i64: cabe ate 8 EiB e o -1 de ausente.
         let key_i64 = |k: f64| if k < 0.0 { -1 } else { k as i64 };
         Row {
@@ -824,6 +838,7 @@ impl Row {
                 3..=6 => reason_short(&cockpit.reasons),
                 _ => String::new(),
             },
+            handoff_due,
         }
     }
 }
@@ -1502,5 +1517,35 @@ mod tests {
             "",
             "unknown reads as no transcript instead"
         );
+    }
+
+    #[test]
+    fn handoff_due_boundary_at_75_percent() {
+        let mut s = session();
+        s.pid = 777;
+        s.overlay = Some(SessionOverlay {
+            context_pct: Some(74.9),
+            ..SessionOverlay::default()
+        });
+        let r_below = Row::from_session(&s, IoStallSource::Delayacct, None);
+        assert!(!r_below.handoff_due);
+
+        s.overlay.as_mut().unwrap().context_pct = Some(75.0);
+        let r_at = Row::from_session(&s, IoStallSource::Delayacct, None);
+        assert!(r_at.handoff_due);
+        assert!(
+            r_at.a11y_label.contains("handoff due"),
+            "{}",
+            r_at.a11y_label
+        );
+
+        let mut mux =
+            Session::aggregate("herdr".into(), AgentRole::Multiplexer, 888, 16, Vec::new());
+        mux.overlay = Some(SessionOverlay {
+            context_pct: Some(90.0),
+            ..SessionOverlay::default()
+        });
+        let r_mux = Row::from_session(&mux, IoStallSource::Delayacct, None);
+        assert!(!r_mux.handoff_due);
     }
 }

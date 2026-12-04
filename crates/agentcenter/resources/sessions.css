@@ -272,6 +272,15 @@ listview.session-rack > header {
   color: var(--ac-on-rec-handoff-text);
 }
 
+.handoff-due-chip {
+  padding: 0 5px;
+  font-size: 10px;
+}
+
+.handoff-due-chip.handoff-due-narrow {
+  margin-bottom: var(--ac-space-1);
+}
+
 /* COMPACTAR: contorno carmim, um degrau abaixo do handoff. */
 .ac-pill.rec-warning {
   border-color: var(--ac-mark-rec-compact);
