@@ -23,6 +23,11 @@ pub fn connection_attempts() -> usize {
     CONNECTION_ATTEMPTS.load(Ordering::SeqCst)
 }
 
+/// Registra uma tentativa de conexao TCP feita pelo modulo `slm`.
+pub(crate) fn record_connection_attempt() {
+    CONNECTION_ATTEMPTS.fetch_add(1, Ordering::SeqCst);
+}
+
 /// Falha ao falar com o modelo.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientError {
