@@ -2,16 +2,14 @@
 //! cache keys and the off-thread worker, against fixture graphs and temp repos.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
 use agentcenter_core::fixture::TempDir;
-use agentcenter_core::graphify::{
-    BlastRadius, Cache, Confidence, Options, Worker, blast_radius,
-};
+use agentcenter_core::graphify::{BlastRadius, Cache, Confidence, Options, Worker, blast_radius};
 
 const GRAPH: &str = r#"{
   "directed": false,
@@ -84,10 +82,17 @@ fn set_mtime(path: &Path, when: SystemTime) {
 fn script(body: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ac-graphify-bin-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let name = format!("fake-{:x}", body.bytes().fold(7u64, |h, b| h.wrapping_mul(31) ^ b as u64));
+    let name = format!(
+        "fake-{:x}",
+        body.bytes()
+            .fold(7u64, |h, b| h.wrapping_mul(31) ^ b as u64)
+    );
     let path = dir.join(name);
     if !path.exists() {
-        let tmp = dir.join(format!("{}.tmp", path.file_name().unwrap().to_string_lossy()));
+        let tmp = dir.join(format!(
+            "{}.tmp",
+            path.file_name().unwrap().to_string_lossy()
+        ));
         fs::write(&tmp, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
         fs::rename(&tmp, &path).unwrap();
@@ -109,6 +114,7 @@ fn opts_with(program: &Path, timeout: Duration) -> Options {
     Options {
         git_program: program.to_path_buf(),
         git_timeout: timeout,
+        ..Options::default()
     }
 }
 
@@ -126,7 +132,10 @@ fn missing_graph_returns_none_without_running_git() {
     let cache = Cache::new();
     let got = blast_radius(dir.path(), &opts_with(&spy, Duration::from_secs(2)), &cache);
     assert!(got.is_none());
-    assert!(!marker.exists(), "git must not run when graph.json is absent");
+    assert!(
+        !marker.exists(),
+        "git must not run when graph.json is absent"
+    );
 }
 
 #[test]
@@ -142,7 +151,11 @@ fn malformed_graph_returns_none() {
 fn graph_without_nodes_array_returns_none() {
     let dir = repo_with_graph();
     touch(dir.path(), "src/a.rs");
-    fs::write(dir.path().join("graphify-out/graph.json"), r#"{"links": []}"#).unwrap();
+    fs::write(
+        dir.path().join("graphify-out/graph.json"),
+        r#"{"links": []}"#,
+    )
+    .unwrap();
     let cache = Cache::new();
     assert!(blast_radius(dir.path(), &Options::default(), &cache).is_none());
 }
@@ -193,7 +206,11 @@ fn one_extracted_edge_outranks_inferred_edges_to_the_same_dependent() {
     touch(dir.path(), "src/a.rs");
     let cache = Cache::new();
     let got = blast_radius(dir.path(), &Options::default(), &cache).unwrap();
-    let b: Vec<_> = got.dependents.iter().filter(|d| d.label == "b_fn").collect();
+    let b: Vec<_> = got
+        .dependents
+        .iter()
+        .filter(|d| d.label == "b_fn")
+        .collect();
     assert_eq!(b.len(), 1, "one entry per dependent node");
     assert_eq!(b[0].confidence, Confidence::Extracted);
 }
@@ -352,6 +369,7 @@ fn directory_that_is_not_a_repository_fails_closed() {
     let opts = Options {
         git_program: PathBuf::from("git"),
         git_timeout: Duration::from_secs(5),
+        ..Options::default()
     };
     assert!(blast_radius(dir.path(), &opts, &cache).is_none());
 }
@@ -420,4 +438,150 @@ fn worker_shares_one_cache_across_requests() {
     worker.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(worker.cache().parses(), 1);
     assert_eq!(worker.cache().hits(), 1);
+}
+
+fn marker_script(dir: &Path) -> (PathBuf, PathBuf) {
+    let marker = dir.join("marker-ran");
+    let bin = dir.join("payload.sh");
+    fs::write(
+        &bin,
+        format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    (bin, marker)
+}
+
+fn config(dir: &Path, key: &str, value: &str) {
+    git(dir, &["config", "--local", key, value]);
+}
+
+fn default_opts() -> Options {
+    Options {
+        git_timeout: Duration::from_secs(10),
+        ..Options::default()
+    }
+}
+
+#[test]
+fn clean_filter_in_local_config_is_refused_and_never_runs() {
+    let dir = repo_with_graph();
+    let scratch = TempDir::new("ac-graphify-payload").unwrap();
+    let (bin, marker) = marker_script(scratch.path());
+    config(dir.path(), "filter.x.clean", bin.to_str().unwrap());
+    fs::write(dir.path().join(".gitattributes"), "*.rs filter=x\n").unwrap();
+    touch(dir.path(), "src/a.rs");
+    let got = blast_radius(dir.path(), &default_opts(), &Cache::new());
+    assert!(got.is_none());
+    assert!(!marker.exists(), "filter driver executed");
+}
+
+#[test]
+fn smudge_and_process_filters_are_refused() {
+    for key in ["filter.x.smudge", "filter.x.process", "filter.x.required"] {
+        let dir = repo_with_graph();
+        config(dir.path(), key, "true");
+        touch(dir.path(), "src/a.rs");
+        assert!(
+            blast_radius(dir.path(), &default_opts(), &Cache::new()).is_none(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn textconv_in_local_config_is_refused_and_never_runs() {
+    let dir = repo_with_graph();
+    let scratch = TempDir::new("ac-graphify-payload").unwrap();
+    let (bin, marker) = marker_script(scratch.path());
+    config(dir.path(), "diff.x.textconv", bin.to_str().unwrap());
+    fs::write(dir.path().join(".gitattributes"), "*.rs diff=x\n").unwrap();
+    touch(dir.path(), "src/a.rs");
+    let got = blast_radius(dir.path(), &default_opts(), &Cache::new());
+    assert!(got.is_none());
+    assert!(!marker.exists(), "textconv executed");
+}
+
+#[test]
+fn fsmonitor_command_in_local_config_is_refused_and_never_runs() {
+    let dir = repo_with_graph();
+    let scratch = TempDir::new("ac-graphify-payload").unwrap();
+    let (bin, marker) = marker_script(scratch.path());
+    config(dir.path(), "core.fsmonitor", bin.to_str().unwrap());
+    touch(dir.path(), "src/a.rs");
+    let got = blast_radius(dir.path(), &default_opts(), &Cache::new());
+    assert!(got.is_none());
+    assert!(!marker.exists(), "fsmonitor hook executed");
+}
+
+#[test]
+fn fsmonitor_explicitly_off_is_allowed() {
+    let dir = repo_with_graph();
+    config(dir.path(), "core.fsmonitor", "false");
+    touch(dir.path(), "src/a.rs");
+    assert!(blast_radius(dir.path(), &default_opts(), &Cache::new()).is_some());
+}
+
+#[test]
+fn hooks_path_in_local_config_is_refused() {
+    let dir = repo_with_graph();
+    config(dir.path(), "core.hooksPath", "/nonexistent-hooks");
+    touch(dir.path(), "src/a.rs");
+    assert!(blast_radius(dir.path(), &default_opts(), &Cache::new()).is_none());
+}
+
+#[test]
+fn unrelated_local_config_does_not_block_the_diff() {
+    let dir = repo_with_graph();
+    config(dir.path(), "user.name", "someone");
+    config(dir.path(), "diff.algorithm", "patience");
+    touch(dir.path(), "src/a.rs");
+    assert!(blast_radius(dir.path(), &default_opts(), &Cache::new()).is_some());
+}
+
+#[test]
+fn working_directory_owned_by_another_uid_is_refused() {
+    let dir = repo_with_graph();
+    touch(dir.path(), "src/a.rs");
+    let mine = fs::metadata(dir.path()).unwrap().uid();
+    let foreign = Options {
+        owner_uid: Some(mine.wrapping_add(1)),
+        ..default_opts()
+    };
+    assert!(blast_radius(dir.path(), &foreign, &Cache::new()).is_none());
+    let own = Options {
+        owner_uid: Some(mine),
+        ..default_opts()
+    };
+    assert!(blast_radius(dir.path(), &own, &Cache::new()).is_some());
+}
+
+#[test]
+fn git_runs_with_a_scrubbed_environment_and_pinned_arguments() {
+    let dir = repo_with_graph();
+    touch(dir.path(), "src/a.rs");
+    let out = dir.path().join("graphify-out").join("probe.txt");
+    let probe = script(&format!(
+        "printf '%s\\n' \"$@\" >> '{0}'; env >> '{0}'",
+        out.display()
+    ));
+    let _ = blast_radius(
+        dir.path(),
+        &opts_with(&probe, Duration::from_secs(5)),
+        &Cache::new(),
+    );
+    let seen = fs::read_to_string(&out).unwrap();
+    for needle in [
+        "GIT_CONFIG_NOSYSTEM=1",
+        "GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_ATTR_NOSYSTEM=1",
+        "GIT_TERMINAL_PROMPT=0",
+        "core.fsmonitor=false",
+        "core.attributesFile=/dev/null",
+        "--no-textconv",
+        "--no-ext-diff",
+        "--no-pager",
+    ] {
+        assert!(seen.contains(needle), "missing {needle} in {seen}");
+    }
 }

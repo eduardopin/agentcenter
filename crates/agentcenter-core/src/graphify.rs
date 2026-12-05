@@ -11,10 +11,10 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -116,6 +116,8 @@ pub struct Options {
     pub git_program: PathBuf,
     /// Wall-clock limit for the git subprocess; it is killed past it.
     pub git_timeout: Duration,
+    /// Uid the working directory must belong to; `None` means the current user.
+    pub owner_uid: Option<u32>,
 }
 
 impl Default for Options {
@@ -123,6 +125,7 @@ impl Default for Options {
         Self {
             git_program: PathBuf::from("git"),
             git_timeout: Duration::from_secs(2),
+            owner_uid: None,
         }
     }
 }
@@ -222,7 +225,24 @@ fn fingerprint(changed: &[String]) -> u64 {
 }
 
 fn changed_files(cwd: &Path, opts: &Options) -> Option<Vec<String>> {
-    let raw = run_git_diff(cwd, opts)?;
+    if !owned_by_expected_user(cwd, opts) || !config_is_inert(cwd, opts)? {
+        return None;
+    }
+    let raw = run_git(
+        cwd,
+        opts,
+        &[
+            "--no-pager",
+            "diff",
+            "--name-only",
+            "-z",
+            "--relative",
+            "--no-ext-diff",
+            "--no-textconv",
+            "HEAD",
+            "--",
+        ],
+    )?;
     let mut names: Vec<String> = raw
         .split(|b| *b == 0)
         .filter(|s| !s.is_empty())
@@ -233,26 +253,65 @@ fn changed_files(cwd: &Path, opts: &Options) -> Option<Vec<String>> {
     Some(names)
 }
 
-fn run_git_diff(cwd: &Path, opts: &Options) -> Option<Vec<u8>> {
+fn current_uid() -> Option<u32> {
+    fs::metadata("/proc/self").ok().map(|m| m.uid())
+}
+
+fn owned_by_expected_user(cwd: &Path, opts: &Options) -> bool {
+    let Some(expected) = opts.owner_uid.or_else(current_uid) else {
+        return false;
+    };
+    let owned = |p: &Path| fs::symlink_metadata(p).map(|m| m.uid() == expected);
+    owned(cwd).unwrap_or(false) && owned(&cwd.join(".git")).unwrap_or(true)
+}
+
+/// True when the repository's own config defines nothing git would execute
+/// during a diff. `None` when the config could not be read.
+fn config_is_inert(cwd: &Path, opts: &Options) -> Option<bool> {
+    let raw = run_git(
+        cwd,
+        opts,
+        &["--no-pager", "config", "--local", "--null", "--list"],
+    )?;
+    let inert = raw
+        .split(|b| *b == 0)
+        .filter(|e| !e.is_empty())
+        .all(|entry| {
+            let text = String::from_utf8_lossy(entry);
+            let (key, value) = text.split_once('\n').unwrap_or((text.as_ref(), ""));
+            let key = key.to_ascii_lowercase();
+            let runs_code = key.starts_with("filter.")
+                || (key.starts_with("diff.") && key.ends_with(".textconv"))
+                || key == "core.hookspath"
+                || (key == "core.fsmonitor"
+                    && !matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "false" | "0" | "no" | "off"
+                    ));
+            !runs_code
+        });
+    Some(inert)
+}
+
+fn run_git(cwd: &Path, opts: &Options, args: &[&str]) -> Option<Vec<u8>> {
     let mut child = Command::new(&opts.git_program)
         .args([
-            OsStr::new("-c"),
-            OsStr::new("core.fsmonitor=false"),
-            OsStr::new("--no-pager"),
-            OsStr::new("diff"),
-            OsStr::new("--name-only"),
-            OsStr::new("-z"),
-            OsStr::new("--relative"),
-            OsStr::new("--no-ext-diff"),
-            OsStr::new("HEAD"),
-            OsStr::new("--"),
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.attributesFile=/dev/null",
         ])
+        .args(args)
         .current_dir(cwd)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_CONFIG_PARAMETERS")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -371,9 +430,8 @@ fn resolve(graph: &RawGraph, changed: Vec<String>) -> BlastRadius {
     }
 
     let mut dependents: Vec<Dependent> = dependents.into_values().collect();
-    dependents.sort_by(|a, b| {
-        (a.confidence, &a.label, &a.id).cmp(&(b.confidence, &b.label, &b.id))
-    });
+    dependents
+        .sort_by(|a, b| (a.confidence, &a.label, &a.id).cmp(&(b.confidence, &b.label, &b.id)));
     let truncated = dependents.len() > MAX_DEPENDENTS;
     dependents.truncate(MAX_DEPENDENTS);
 
