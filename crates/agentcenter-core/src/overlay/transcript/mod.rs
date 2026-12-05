@@ -166,22 +166,57 @@ impl Format {
         }
     }
 
+    /// Cache weights of a session of this format: the model's for Claude
+    /// ([`cockpit::cache_weights`]), the standard ones otherwise.
+    pub fn weights(self, model: Option<&str>) -> cockpit::CacheWeights {
+        match self {
+            Self::Claude => cockpit::cache_weights(model),
+            Self::Codex | Self::Pi => cockpit::CacheWeights::default(),
+        }
+    }
+
     /// Aplica uma linha completa (sem o `\n`) ao acumulado. What the line
     /// adds to the weighted burn goes to the spend window at the line's
-    /// timestamp; a Codex total that drops adds nothing.
+    /// timestamp, both sides priced at the weights in force after the line, so
+    /// a model switch does not price earlier lines again; a Codex total that
+    /// drops adds nothing.
     pub fn feed(self, line: &[u8], u: &mut Usage) {
-        let before = u.burn();
+        let prev = u.counts();
         u.line_at_ms = None;
         match self {
             Self::Claude => claude::feed(line, u),
             Self::Codex => codex::feed(line, u),
             Self::Pi => pi::feed(line, u),
         }
-        let added = u.burn() - before;
+        let w = self.weights(u.model.as_deref());
+        let added = u.burn(&w) - prev.burn(&w);
         // A line without a timestamp has no time to put its spend at.
         if let Some(at) = u.line_at_ms.filter(|_| added > 0.0) {
             u.spend.add(at, added);
         }
+    }
+}
+
+/// Token counts that the weighted burn prices.
+#[derive(Clone, Copy)]
+struct Counts {
+    input: u64,
+    cache_write: u64,
+    cache_write_1h: u64,
+    cache_read: u64,
+    output: u64,
+}
+
+impl Counts {
+    fn burn(self, w: &cockpit::CacheWeights) -> f64 {
+        cockpit::weighted_by(
+            self.input,
+            self.cache_write,
+            self.cache_write_1h,
+            self.cache_read,
+            self.output,
+            w,
+        )
     }
 }
 
@@ -239,9 +274,19 @@ pub struct Usage {
 }
 
 impl Usage {
-    /// Cost-weighted tokens so far ([`cockpit::weighted`]).
-    pub fn burn(&self) -> f64 {
-        cockpit::weighted(self.input, self.cache_write, self.cache_read, self.output)
+    /// Cost-weighted tokens so far at `w` ([`cockpit::weighted_by`]).
+    pub fn burn(&self, w: &cockpit::CacheWeights) -> f64 {
+        self.counts().burn(w)
+    }
+
+    fn counts(&self) -> Counts {
+        Counts {
+            input: self.input,
+            cache_write: self.cache_write,
+            cache_write_1h: self.cache_write_1h,
+            cache_read: self.cache_read,
+            output: self.output,
+        }
     }
 
     pub fn tokens_in(&self) -> u64 {
@@ -332,10 +377,7 @@ impl Usage {
             window_inferred,
             cache_write_1h: self.cache_write_1h,
             cache_1h: self.cache_1h,
-            weights: match f {
-                Format::Claude => cockpit::cache_weights(self.model.as_deref()),
-                Format::Codex | Format::Pi => cockpit::CacheWeights::default(),
-            },
+            weights: f.weights(self.model.as_deref()),
             cache_at_ms: self.cache_at_ms,
             cache_miss_turns: self.cache_miss_turns,
             ctx_first: self.ctx_first,

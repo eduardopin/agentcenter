@@ -38,7 +38,6 @@ fn table_a(model: Option<&str>) -> Tokens {
     }
 }
 
-
 #[test]
 fn read_weight_follows_the_price_table() {
     let read = |m: Option<&str>| cache_weights(m).read;
@@ -133,7 +132,6 @@ fn cockpit_uses_the_session_weights() {
     assert_eq!(std.burn_weighted, 651_000, "standard weights unchanged");
 }
 
-
 const T0: u64 = 1_791_000_000_000;
 
 fn cached_at(at: u64, one_hour: bool) -> Tokens {
@@ -192,7 +190,6 @@ fn cockpit_carries_the_cache_expiry_and_the_recache_cost() {
     assert_eq!((none.cache_expires_at_ms, none.recache_usd), (None, None));
 }
 
-
 #[test]
 fn cache_miss_is_over_5pct_and_at_least_2000_tokens_of_the_previous_ctx() {
     assert!(!is_cache_miss(100_000, 95_000), "exactly 5%: not a miss");
@@ -213,7 +210,6 @@ fn cockpit_counts_the_cache_miss_turns() {
     };
     assert_eq!(Cockpit::compute(&th(), &t, None, None).cache_miss_turns, 3);
 }
-
 
 /// ctx 600k growing 50k per turn since the first request at 100k (11 turns),
 /// 2000 output tokens per turn, 1M window: the 90% line is 300k away.
@@ -306,7 +302,6 @@ fn cockpit_carries_the_forecast() {
     let c = Cockpit::compute(&th(), &growing(), None, None);
     assert_eq!(c.forecast, th().forecast(&growing()));
 }
-
 
 fn at(ts: &str) -> u64 {
     parse_iso_ms(ts).unwrap()
@@ -515,5 +510,52 @@ fn pi_and_codex_keep_the_standard_weights() {
     assert_eq!(
         u.tokens(Format::Pi).unwrap().weights,
         CacheWeights::default()
+    );
+}
+
+#[test]
+fn spend_window_and_cockpit_burn_share_the_session_weights() {
+    let mut u = Usage::default();
+    let ts = "2026-10-23T10:00:00.000Z";
+    feed(
+        &mut u,
+        &line(
+            "r1",
+            ts,
+            OPUS,
+            [10, 4_000, 50_000, 100],
+            &split(1_000, 3_000),
+        ),
+    );
+    let burn = th().contas_for(&tokens(&u)).burn;
+    assert_eq!(burn, 10_260, "10 + 1000*1.25 + 3000*2 + 100*5 + 50000*0.05");
+    assert_eq!(u.spend.total(at(ts) + 60_000), burn);
+}
+
+#[test]
+fn a_model_switch_prices_each_line_at_its_own_read_weight() {
+    let mut u = Usage::default();
+    let ts = "2026-10-23T10:00:00.000Z";
+    feed(
+        &mut u,
+        &line("r1", ts, "claude-sonnet-4-5", [0, 0, 100_000, 0], ""),
+    );
+    assert_eq!(u.spend.total(at(ts) + 60_000), 10_000);
+    feed(&mut u, &line("r2", ts, OPUS, [0, 0, 100_000, 0], ""));
+    assert_eq!(
+        u.spend.total(at(ts) + 60_000),
+        15_000,
+        "r1 at 0.1, r2 at 0.05, r1 not priced again"
+    );
+}
+
+#[test]
+fn only_claude_takes_the_model_cache_weights() {
+    let w = CacheWeights::default();
+    assert_eq!(w, Format::Pi.weights(Some(OPUS)));
+    assert_eq!(w, Format::Codex.weights(Some(OPUS)));
+    assert_eq!(
+        Format::Claude.weights(Some(OPUS)),
+        cache_weights(Some(OPUS))
     );
 }

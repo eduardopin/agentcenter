@@ -50,8 +50,8 @@ pub const MISS_MIN_TOKENS: u64 = 2_000;
 pub const W_OUT: f64 = 5.0;
 
 /// Cost-weighted tokens, the `burn` of [`Thresholds::contas`]: input,
-/// cache write, cache read and output by their weights. The one formula the
-/// spend window and the cockpit share.
+/// cache write, cache read and output by the standard weights; equal to
+/// [`weighted_by`] at [`CacheWeights::default`] without 1h writes.
 pub fn weighted(inp: u64, wr: u64, rd: u64, out: u64) -> f64 {
     // Same order of operations as the script's `novo + relei`.
     (inp as f64 + wr as f64 * W_WRITE + out as f64 * W_OUT) + rd as f64 * W_READ
@@ -235,13 +235,7 @@ impl Thresholds {
     }
 
     fn contas_weighted(&self, t: &Tokens, w: &CacheWeights) -> Contas {
-        let wr_1h = t.cache_write_1h.min(t.cache_write);
-        let wr_5m = t.cache_write - wr_1h;
-        let mut novo = t.input as f64 + wr_5m as f64 * w.write_5m;
-        if wr_1h > 0 {
-            novo += wr_1h as f64 * w.write_1h;
-        }
-        novo += t.output as f64 * W_OUT;
+        let novo = novo_by(t.input, t.cache_write, t.cache_write_1h, t.output, w);
         self.contas_from(novo, t.cache_read, t.ctx, t.window, w, t.cache_1h)
     }
 
@@ -370,6 +364,24 @@ pub enum Reason {
     },
     /// Ultimo handoff ha `age_min` minutos (> [`HANDOFF_OLD_MIN`]), com contexto >= 50 %.
     HandoffVelho { age_min: f64 },
+}
+
+/// New tokens at `w`: input, 5m and 1h cache writes apart (`wr_1h` is the
+/// 1h part of `wr`, clamped to it) and output.
+fn novo_by(inp: u64, wr: u64, wr_1h: u64, out: u64, w: &CacheWeights) -> f64 {
+    let wr_1h = wr_1h.min(wr);
+    let mut novo = inp as f64 + (wr - wr_1h) as f64 * w.write_5m;
+    if wr_1h > 0 {
+        novo += wr_1h as f64 * w.write_1h;
+    }
+    novo + out as f64 * W_OUT
+}
+
+/// Cost-weighted tokens at the session's cache weights: the `burn` of
+/// [`Thresholds::contas_for`] and what the spend window adds up, so both
+/// share one formula. Standard weights without 1h writes give [`weighted`].
+pub fn weighted_by(inp: u64, wr: u64, wr_1h: u64, rd: u64, out: u64, w: &CacheWeights) -> f64 {
+    novo_by(inp, wr, wr_1h, out, w) + rd as f64 * w.read
 }
 
 /// Cache weights of a model, relative to one input token.
