@@ -25,6 +25,11 @@ use agentcenter_core::cockpit::{Recommendation, ctx_pct};
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, pango, prelude::*};
 use std::cell::{Cell, RefCell};
+#[cfg(test)]
+thread_local! {
+    /// Repaints the tiles and the map queued, read by the tests.
+    static DRAWS: Cell<u32> = const { Cell::new(0) };
+}
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -401,6 +406,8 @@ impl TokenTile {
             self.imp().spoken.replace(label.to_owned());
             self.update_property(&[gtk::accessible::Property::Label(label)]);
         }
+        #[cfg(test)]
+        DRAWS.with(|d| d.set(d.get() + 1));
         self.queue_draw();
     }
 }
@@ -996,6 +1003,8 @@ impl TokenMap {
                 w.set_focusable(false);
             }
         }
+        #[cfg(test)]
+        DRAWS.with(|d| d.set(d.get() + 1));
         self.queue_draw();
     }
 
@@ -1814,6 +1823,48 @@ mod tests {
                 );
             }
             assert!(captions.iter().any(|c| c == "area = tokens since start"));
+        });
+    }
+
+    #[test]
+    fn a_second_identical_input_queues_no_repaint() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            load_css();
+            let map = TokenMap::new();
+            let win = gtk::Window::new();
+            win.set_default_size(800, 500);
+            win.set_child(Some(&map));
+            win.present();
+            let input = TokenInput {
+                sessions: vec![
+                    sess(1, TileState::Busy, 0, Some(2)),
+                    sess(2, TileState::Waiting, 0, Some(5)),
+                    sess(3, TileState::Idle, 0, None),
+                ],
+                taken_at_ms: 50_000,
+                ..Default::default()
+            };
+            map.set_input(input.clone());
+            wait_allocated(&map);
+            settle();
+            let before = DRAWS.with(Cell::get);
+            map.set_input(input.clone());
+            settle();
+            assert_eq!(
+                DRAWS.with(Cell::get) - before,
+                0,
+                "same input: no tile or map repaint"
+            );
+            let mut changed = input;
+            changed.sessions.pop();
+            let before = DRAWS.with(Cell::get);
+            map.set_input(changed);
+            settle();
+            assert!(
+                DRAWS.with(Cell::get) > before,
+                "a changed input still repaints"
+            );
         });
     }
 }

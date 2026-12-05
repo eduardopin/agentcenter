@@ -429,6 +429,9 @@ mod bar_imp {
         pub height: Cell<i32>,
         /// One child per slot: the four states in map order.
         pub slots: RefCell<Vec<(gtk::Widget, LegendGlyph, gtk::Widget)>>,
+        /// Redraws queued, read by the tests.
+        #[cfg(test)]
+        pub draws: Cell<u32>,
     }
 
     #[glib::object_subclass]
@@ -548,6 +551,11 @@ impl BarStrip {
         strip
     }
 
+    #[cfg(test)]
+    pub fn draws(&self) -> u32 {
+        self.imp().draws.get()
+    }
+
     fn set_segments(&self, segments: Vec<Segment>) {
         let spoken: Vec<String> = segments
             .iter()
@@ -561,6 +569,8 @@ impl BarStrip {
         self.update_property(&[gtk::accessible::Property::Label(label)]);
         self.imp().segments.replace(segments);
         self.queue_allocate();
+        #[cfg(test)]
+        self.imp().draws.set(self.imp().draws.get() + 1);
         self.queue_draw();
     }
 }
@@ -1980,6 +1990,74 @@ mod tests {
             }
             assert_eq!(found, 0);
             win.destroy();
+        });
+    }
+
+    #[test]
+    fn a_second_identical_segment_list_does_not_redraw_the_strip() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let strip = BarStrip::with_height(24);
+            let snap = fixture("tipico-40");
+            let segments = strip_segments(&MapInput::from_snapshot(&snap));
+            strip.set_segments(segments.clone());
+            let before = strip.draws();
+            strip.set_segments(segments.clone());
+            assert_eq!(
+                strip.draws() - before,
+                0,
+                "same segments and label: no redraw"
+            );
+            let mut changed = segments;
+            changed.pop();
+            strip.set_segments(changed);
+            assert_eq!(strip.draws() - before, 1, "changed segments redraw once");
+        });
+    }
+
+    fn layout_count(page: &MapPage) -> Rc<std::cell::Cell<u32>> {
+        let fired = Rc::new(std::cell::Cell::new(0));
+        let f = fired.clone();
+        page.connect_layout_changed(move || f.set(f.get() + 1));
+        fired
+    }
+
+    #[test]
+    fn a_second_identical_tick_fires_no_layout_callback() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let (page, _win) = presented(1100);
+            let fired = layout_count(&page);
+            let snap = fixture("tipico-40");
+            page.set_token_input(page.token_input());
+            page.update(&snap, &Readout::of(&snap));
+            settle();
+            assert_eq!(fired.get(), 0, "same tick: the paned is not re-clamped");
+            let empty = fixture("vazio");
+            page.update(&empty, &Readout::of(&empty));
+            settle();
+            assert!(fired.get() > 0, "a changed tick still re-clamps");
+        });
+    }
+
+    #[test]
+    fn an_unmapped_page_defers_the_tick_and_renders_once_on_map() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let (page, _win) = presented(1100);
+            let fired = layout_count(&page);
+            page.widget().set_visible(false);
+            settle();
+            assert!(!page.widget().is_mapped());
+            for name in ["vazio", "tipico-40", "vazio"] {
+                let snap = fixture(name);
+                page.update(&snap, &Readout::of(&snap));
+            }
+            settle();
+            assert_eq!(fired.get(), 0, "no render while the page is unmapped");
+            page.widget().set_visible(true);
+            settle();
+            assert_eq!(fired.get(), 1, "one flush when the page is mapped again");
         });
     }
 }

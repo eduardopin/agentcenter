@@ -34,6 +34,11 @@ use agentcenter_core::summary::{SessionState, session_state};
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, pango, prelude::*};
 use std::cell::{Cell, RefCell};
+#[cfg(test)]
+thread_local! {
+    /// Repaints the tiles and the map queued, read by the tests.
+    static DRAWS: Cell<u32> = const { Cell::new(0) };
+}
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -395,6 +400,8 @@ impl MapTile {
         if prev.swap_share != now.swap_share || prev.dim != now.dim {
             self.queue_allocate();
         }
+        #[cfg(test)]
+        DRAWS.with(|d| d.set(d.get() + 1));
         self.queue_draw();
     }
 }
@@ -1187,6 +1194,8 @@ impl MemoryMap {
                 w.set_focusable(false);
             }
         }
+        #[cfg(test)]
+        DRAWS.with(|d| d.set(d.get() + 1));
         self.queue_draw();
     }
 
@@ -2014,6 +2023,38 @@ mod tests {
             map.apply();
             settle();
             assert!(!rects(&map).contains("Session(2)"), "applied on leave");
+        });
+    }
+
+    fn drain() {
+        let context = gtk::glib::MainContext::default();
+        while context.iteration(false) {}
+    }
+
+    #[test]
+    fn a_second_identical_input_queues_no_repaint() {
+        gtk::test_synced(|| {
+            let input =
+                MapInput::from_snapshot(&crate::machine_history::tests::fixture("tipico-40"));
+            let (map, _win) = mapped(input.clone());
+            drain();
+            let before = DRAWS.with(Cell::get);
+            feed(&map, input.clone());
+            drain();
+            assert_eq!(
+                DRAWS.with(Cell::get) - before,
+                0,
+                "same input: no tile or map repaint"
+            );
+            let mut changed = input;
+            changed.sessions.pop();
+            let before = DRAWS.with(Cell::get);
+            feed(&map, changed);
+            drain();
+            assert!(
+                DRAWS.with(Cell::get) > before,
+                "a changed input still repaints"
+            );
         });
     }
 }

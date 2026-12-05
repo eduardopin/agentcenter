@@ -125,6 +125,14 @@ fn parse_size(v: &str) -> Option<(i32, i32)> {
     Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
 }
 
+/// `AGENTCENTER_PAINT_LOG=1` turns on the per-frame paint log; unset or any other value
+/// leaves the frame clock without a paint hook.
+#[cfg_attr(not(test), expect(dead_code, reason = "read by tests"))]
+fn paint_log_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    let _ = value;
+    false
+}
+
 impl Probe {
     pub fn from_env(main_start: Instant) -> Self {
         let exit_after_first_frame =
@@ -516,5 +524,19 @@ mod tests {
             .map(|l| l.split('#').next().unwrap_or(""))
             .any(|l| words(l).iter().any(|w| w == "sleep" || w == "usleep"));
         assert!(!slept, "capture-gui.sh must not wait with a fixed sleep");
+    }
+
+    #[test]
+    fn the_paint_log_is_on_only_for_one() {
+        use std::ffi::OsStr;
+        assert!(!paint_log_enabled(None), "unset: no paint hook");
+        assert!(
+            !paint_log_enabled(Some(OsStr::new("0"))),
+            "0: no paint hook"
+        );
+        assert!(
+            paint_log_enabled(Some(OsStr::new("1"))),
+            "1 turns the paint log on"
+        );
     }
 }
