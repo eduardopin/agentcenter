@@ -216,6 +216,11 @@ fn transcript_numbers_match_contexto_py() {
 /// isolado (sem handoff, ocio de 1 min), comando e saida no card C21:
 /// (window, window_inferred, ctx_pct, burn_weighted, reread_share,
 /// reread_ratio, payback_turns, veredito, cache_hit, burn_pct, piso).
+///
+/// Claude row: the fixture's model is `claude-opus-5-5`, so the cache read
+/// weighs 0.05 (prompt-caching price page, 2026-10-23) instead of the
+/// script's flat 0.1; see `tests/cache_economics.rs`. Under the script the
+/// row was 92_811 / 0.166 / 0.2 / 7.3 / 0.5 / 898_143.
 #[allow(clippy::type_complexity)]
 fn expected_cockpit(
     f: Format,
@@ -238,14 +243,14 @@ fn expected_cockpit(
             1_000_000,
             true,
             12.2,
-            92_811,
-            0.166,
-            0.2,
-            Some(7.3),
+            85_088,
+            0.091,
+            0.1,
+            Some(14.6),
             Continuar,
             0.751,
-            0.5,
-            898_143,
+            0.4,
+            898_298,
         ),
         Format::Codex => (
             258_400,

@@ -14,13 +14,19 @@
 //!   brutos, o que o dono pediu para ver;
 //! - [`Contas::share`]: a parcela de releitura do script, ponderada
 //!   (`0,1*cache_read / burn`). E ela, nao o `cache_hit`, que decide o HANDOFF.
+//!
+//! Cache economics (prompt-caching price page, platform.claude.com, read
+//! 2026-10-23): the cache read weight depends on the model ([`cache_weights`]),
+//! and a 1h cache write costs 2x the input instead of 1.25x. With the standard
+//! weights (unknown model, 5m writes) [`Thresholds::contas_for`] is
+//! [`Thresholds::contas`], the script's.
 
 pub mod handoff;
 pub mod session;
 pub mod spend;
 
 pub use handoff::{Handoff, HandoffIndex, latest_handoff};
-pub use session::{Cockpit, Loops, Tokens, clean_name};
+pub use session::{Cockpit, Loops, TTL_1H_MS, TTL_5M_MS, Tokens, clean_name};
 pub use spend::{SPEND_WINDOW_MIN, SpendWindow};
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +35,17 @@ use serde::{Deserialize, Serialize};
 pub const W_WRITE: f64 = 1.25;
 /// Peso do cache read.
 pub const W_READ: f64 = 0.1;
+/// Weight of a cache write with the 1h TTL.
+pub const W_WRITE_1H: f64 = 2.0;
+/// Weight of a cache read on Claude Opus 5.5 and Sonnet 5.5.
+pub const W_READ_55: f64 = 0.05;
+/// Weight of a cache read on Claude Fable 5.1 and Mythos 5.1.
+pub const W_READ_51: f64 = 0.025;
+/// A request misses the cache when more than this share of the previous
+/// context was not read back...
+pub const MISS_SHARE_PCT: u64 = 5;
+/// ...and at least this many tokens.
+pub const MISS_MIN_TOKENS: u64 = 2_000;
 /// Peso de um token de saida.
 pub const W_OUT: f64 = 5.0;
 
@@ -114,9 +131,23 @@ impl Thresholds {
     /// arredondar.
     pub fn contas(&self, inp: u64, wr: u64, rd: u64, out: u64, ctx: u64, window: u64) -> Contas {
         let novo = inp as f64 + wr as f64 * W_WRITE + out as f64 * W_OUT;
-        let relei = rd as f64 * W_READ;
-        let saving = (ctx as i128 - self.ctx_base as i128) as f64 * W_READ;
-        let restart = self.ctx_base as f64 * W_WRITE + HANDOFF_OUT as f64 * W_OUT;
+        self.contas_from(novo, rd, ctx, window, &CacheWeights::default(), false)
+    }
+
+    /// The script's `contas` from `novo` on, with the read weight and the
+    /// restart write weight as parameters.
+    fn contas_from(
+        &self,
+        novo: f64,
+        rd: u64,
+        ctx: u64,
+        window: u64,
+        w: &CacheWeights,
+        cache_1h: bool,
+    ) -> Contas {
+        let relei = rd as f64 * w.read;
+        let saving = (ctx as i128 - self.ctx_base as i128) as f64 * w.read;
+        let restart = self.ctx_base as f64 * w.write(cache_1h) + HANDOFF_OUT as f64 * W_OUT;
         let share = if novo + relei != 0.0 {
             relei / (novo + relei)
         } else {
@@ -142,11 +173,76 @@ impl Thresholds {
             share: round_n(share, 3),
             piso,
             piso_min,
-            turno: (ctx as f64 * W_READ) as u64,
+            turno: (ctx as f64 * w.read) as u64,
             reinicio: restart as u64,
             payback: (saving > 0.0).then(|| round_n(restart / saving, 1)),
             trocar: share >= self.reread_share && ctx >= piso,
         }
+    }
+
+    /// [`Thresholds::contas`] with the session's cache weights: 5m and 1h
+    /// writes apart, the read weight of its model, and the restart priced at
+    /// the write TTL in use. Standard weights give the script's numbers.
+    pub fn contas_for(&self, t: &Tokens) -> Contas {
+        self.contas_weighted(t, &t.weights)
+    }
+
+    /// Turns and weighted tokens until the context reaches the handoff line
+    /// (`SQUAD_CTX_PCT` of the window), growing at the session's average per
+    /// turn since the last compaction; USD at the session's measured rate when
+    /// a cost-state total exists. `None` without a window, or below the line
+    /// without growth to project.
+    pub fn forecast(&self, t: &Tokens) -> Option<Forecast> {
+        if t.window == 0 {
+            return None;
+        }
+        let line = (t.window as u128 * self.handoff_now as u128 / 100) as u64;
+        let rate = self.usd_per_weighted(t);
+        if t.ctx >= line {
+            return Some(Forecast {
+                turns: 0,
+                weighted: 0,
+                usd: rate.map(|_| 0.0),
+            });
+        }
+        if t.turns < 2 || t.ctx <= t.ctx_first {
+            return None;
+        }
+        let growth = (t.ctx - t.ctx_first) as f64 / (t.turns - 1) as f64;
+        let turns = ((line - t.ctx) as f64 / growth).ceil() as u64;
+        let w = &t.weights;
+        let out = t.output as f64 / t.requests.max(1) as f64;
+        let per_turn = w.write(t.cache_1h) * growth + out * W_OUT;
+        let mut weighted = 0.0;
+        for i in 0..turns {
+            weighted += w.read * (t.ctx as f64 + growth * i as f64) + per_turn;
+        }
+        Some(Forecast {
+            turns,
+            weighted: weighted.round() as u64,
+            usd: rate.map(|r| r * weighted),
+        })
+    }
+
+    /// USD per weighted token measured on the session: the cost-state total
+    /// over the weighted burn. `None` without a total or without burn.
+    pub fn usd_per_weighted(&self, t: &Tokens) -> Option<f64> {
+        let burn = self.contas_for(t).burn;
+        t.cost_usd
+            .filter(|c| c.is_finite() && *c >= 0.0)
+            .filter(|_| burn > 0)
+            .map(|c| c / burn as f64)
+    }
+
+    fn contas_weighted(&self, t: &Tokens, w: &CacheWeights) -> Contas {
+        let wr_1h = t.cache_write_1h.min(t.cache_write);
+        let wr_5m = t.cache_write - wr_1h;
+        let mut novo = t.input as f64 + wr_5m as f64 * w.write_5m;
+        if wr_1h > 0 {
+            novo += wr_1h as f64 * w.write_1h;
+        }
+        novo += t.output as f64 * W_OUT;
+        self.contas_from(novo, t.cache_read, t.ctx, t.window, w, t.cache_1h)
     }
 
     /// Veredito e motivos, na precedencia de `analyse()` do script.
@@ -274,6 +370,87 @@ pub enum Reason {
     },
     /// Ultimo handoff ha `age_min` minutos (> [`HANDOFF_OLD_MIN`]), com contexto >= 50 %.
     HandoffVelho { age_min: f64 },
+}
+
+/// Cache weights of a model, relative to one input token.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CacheWeights {
+    pub read: f64,
+    pub write_5m: f64,
+    pub write_1h: f64,
+}
+
+/// The weights are the price table's constants, never NaN: equality is
+/// reflexive, which is what `Eq` on `Tokens` needs.
+impl Eq for CacheWeights {}
+
+impl Default for CacheWeights {
+    fn default() -> Self {
+        Self {
+            read: W_READ,
+            write_5m: W_WRITE,
+            write_1h: W_WRITE_1H,
+        }
+    }
+}
+
+impl CacheWeights {
+    /// Write weight of the TTL in use.
+    pub fn write(&self, one_hour: bool) -> f64 {
+        if one_hour {
+            self.write_1h
+        } else {
+            self.write_5m
+        }
+    }
+}
+
+/// Cache weights of `model` (prompt-caching price page, 2026-10-23): reads
+/// 0.05x on Opus/Sonnet 5.5, 0.025x on Fable/Mythos 5.1, 0.1x otherwise;
+/// writes 1.25x (5m) and 2x (1h) on every model. The id is matched without
+/// case, spaces, a date suffix or the `[1m]` tag.
+pub fn cache_weights(model: Option<&str>) -> CacheWeights {
+    let id = model.unwrap_or_default().trim().to_ascii_lowercase();
+    let id = id.split('[').next().unwrap_or_default();
+    let family = |name: &str| {
+        id.strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    };
+    let read = if ["claude-opus-5-5", "claude-sonnet-5-5"]
+        .iter()
+        .any(|f| family(f))
+    {
+        W_READ_55
+    } else if ["claude-fable-5-1", "claude-mythos-5-1"]
+        .iter()
+        .any(|f| family(f))
+    {
+        W_READ_51
+    } else {
+        W_READ
+    };
+    CacheWeights {
+        read,
+        ..CacheWeights::default()
+    }
+}
+
+/// A request missed the cache: more than [`MISS_SHARE_PCT`] % and at least
+/// [`MISS_MIN_TOKENS`] of the previous request's context were not read back.
+pub fn is_cache_miss(prev_ctx: u64, cache_read: u64) -> bool {
+    let missed = prev_ctx.saturating_sub(cache_read);
+    missed >= MISS_MIN_TOKENS && missed as u128 * 100 > prev_ctx as u128 * MISS_SHARE_PCT as u128
+}
+
+/// Output of [`Thresholds::forecast`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Forecast {
+    /// Turns until the context reaches the handoff line.
+    pub turns: u64,
+    /// Weighted tokens those turns burn.
+    pub weighted: u64,
+    /// Their USD at the session's measured rate; `None` without cost-state.
+    pub usd: Option<f64>,
 }
 
 /// `100.0 * ctx / window`, sem arredondar; 0.0 com janela desconhecida.

@@ -698,6 +698,7 @@ mod tests {
             ctx,
             window,
             window_inferred: false,
+            ..Default::default()
         };
         Cockpit::compute(&Thresholds::default(), &t, Some(idle), handoff)
     }

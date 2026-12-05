@@ -244,6 +244,7 @@ fn gui_cockpit_fixture_matches_the_core_cockpit_of_its_own_numbers() {
             ctx: c.ctx_tokens,
             window: c.window,
             window_inferred: c.window_inferred,
+            ..Default::default()
         };
         let handoff = c.handoff_name.as_deref().zip(c.handoff_age_min);
         // O sinal de loop (C23) entra pelos dois numeros, e o motivo LOOP sai
