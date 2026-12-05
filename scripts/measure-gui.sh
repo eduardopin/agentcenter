@@ -47,6 +47,7 @@ RUNS=${RUNS:-5}
 WARMUP=${WARMUP:-10}
 DURATION=${DURATION:-60}
 CPU_MAX=${CPU_MAX:-2}
+PAINT_MAX=2.0
 PSS_MAX_KB=${PSS_MAX_KB:-81920}
 START_MAX_MS=${START_MAX_MS:-300}
 BIN=${BIN:-target/release/agentcenter}
@@ -104,17 +105,19 @@ data_med=$(printf '%s\n' "${datas[@]}" | median)
 # --detail le dela qual sessao foi aberta.
 mkdir -p target
 outlog=$(mktemp -p target measure-gui.XXXXXX)
-AGENTCENTER_NON_UNIQUE=1 "$BIN" >"$outlog" 2>&1 &
+AGENTCENTER_NON_UNIQUE=1 AGENTCENTER_PAINT_LOG=1 "$BIN" >"$outlog" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; rm -f "$outlog"' EXIT
 sleep "$WARMUP"
 kill -0 "$pid" 2>/dev/null || { echo "measure-gui: the app exited during warmup" >&2; exit 1; }
 warm=$(cpu_ticks "$pid")
+p0=$(grep -c "^paint$" "$outlog" || true)
 ((THREADS)) && warm_threads=$(thread_ticks "$pid")
 t0=$(date +%s.%N)
 sleep "$DURATION"
 t1=$(date +%s.%N)
 end=$(cpu_ticks "$pid")
+p1=$(grep -c "^paint$" "$outlog" || true)
 ((THREADS)) && end_threads=$(thread_ticks "$pid")
 pss=$(rollup_kb "$pid" Pss)
 swap=$(rollup_kb "$pid" SwapPss)
@@ -154,7 +157,8 @@ if ((THREADS)); then
 fi
 awk -v w="$warm" -v e="$end" -v hz="$hz" -v t0="$t0" -v t1="$t1" -v pss="$pss" \
     -v swap="$swap" -v th="$threads" -v cmax="$CPU_MAX" -v pmax="$PSS_MAX_KB" \
-    -v sm="$start_med" -v dm="$data_med" -v smax="$START_MAX_MS" -v runs="$RUNS" -v warmup="$WARMUP" '
+    -v sm="$start_med" -v dm="$data_med" -v smax="$START_MAX_MS" -v runs="$RUNS" -v warmup="$WARMUP" \
+    -v p0="$p0" -v p1="$p1" -v fmax="$PAINT_MAX" '
 BEGIN {
     secs = t1 - t0
     cpu = (e - w) / hz / secs * 100
@@ -162,7 +166,9 @@ BEGIN {
     printf "window: %.1f s after %s s warmup, %d threads\n", secs, warmup, th
     printf "cpu: %.3f %% of one core (%.2f ms per second) budget %s %%\n", cpu, cpu * 10, cmax
     printf "pss: %d kB (%.1f MB), swap pss %d kB, budget %d kB\n", pss, pss / 1024, swap, pmax
-    ok = cpu < cmax && pss < pmax && sm < smax
+    paints = (p1 - p0) / secs
+    printf "paints/s: %.2f budget %s\n", paints, fmax
+    ok = cpu < cmax && pss < pmax && sm < smax && paints <= fmax
     print (ok ? "PASS" : "FAIL")
     exit (ok ? 0 : 1)
 }'

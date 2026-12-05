@@ -118,7 +118,7 @@ const EMPTY_RETRIES: u32 = 10;
 
 /// Sonda compartilhada entre a janela e o laco do feed. Inativa: custo zero.
 #[derive(Clone)]
-pub struct Probe(Option<Rc<State>>);
+pub struct Probe(Option<Rc<State>>, bool);
 
 fn parse_size(v: &str) -> Option<(i32, i32)> {
     let (w, h) = v.split_once('x')?;
@@ -127,21 +127,20 @@ fn parse_size(v: &str) -> Option<(i32, i32)> {
 
 /// `AGENTCENTER_PAINT_LOG=1` turns on the per-frame paint log; unset or any other value
 /// leaves the frame clock without a paint hook.
-#[cfg_attr(not(test), expect(dead_code, reason = "read by tests"))]
 fn paint_log_enabled(value: Option<&std::ffi::OsStr>) -> bool {
-    let _ = value;
-    false
+    value.is_some_and(|v| v == "1")
 }
 
 impl Probe {
     pub fn from_env(main_start: Instant) -> Self {
+        let paint_log = paint_log_enabled(std::env::var_os("AGENTCENTER_PAINT_LOG").as_deref());
         let exit_after_first_frame =
             std::env::var_os("AGENTCENTER_EXIT_AFTER_FIRST_FRAME").is_some_and(|v| v == "1");
         let screenshot = std::env::var("AGENTCENTER_SCREENSHOT")
             .ok()
             .filter(|p| !p.is_empty());
         if !exit_after_first_frame && screenshot.is_none() {
-            return Self(None);
+            return Self(None, paint_log);
         }
         let origin = std::env::var("AGENTCENTER_T0_NS")
             .ok()
@@ -150,21 +149,24 @@ impl Probe {
         let size = std::env::var("AGENTCENTER_SCREENSHOT_SIZE")
             .ok()
             .and_then(|v| parse_size(&v));
-        Self(Some(Rc::new(State {
-            origin,
-            exit_after_first_frame,
-            screenshot,
-            size,
-            frames: screenshot_frames(std::env::var(crate::window::PAGE_ENV).ok().as_deref()),
-            first_frame_ms: Cell::new(None),
-            data_frames: Cell::new(0),
-            empty_tries: Cell::new(0),
-            settle_tries: Cell::new(0),
-            first_data_at: Cell::new(None),
-            settle_outcome: Cell::new((0, false)),
-            done: Cell::new(false),
-            window: RefCell::new(None),
-        })))
+        Self(
+            Some(Rc::new(State {
+                origin,
+                exit_after_first_frame,
+                screenshot,
+                size,
+                frames: screenshot_frames(std::env::var(crate::window::PAGE_ENV).ok().as_deref()),
+                first_frame_ms: Cell::new(None),
+                data_frames: Cell::new(0),
+                empty_tries: Cell::new(0),
+                settle_tries: Cell::new(0),
+                first_data_at: Cell::new(None),
+                settle_outcome: Cell::new((0, false)),
+                done: Cell::new(false),
+                window: RefCell::new(None),
+            })),
+            paint_log,
+        )
     }
 
     pub fn active(&self) -> bool {
@@ -194,6 +196,13 @@ impl Probe {
     }
 
     pub fn attach(&self, window: &adw::ApplicationWindow, app: &adw::Application) {
+        if self.1 {
+            window.connect_realize(|window| {
+                if let Some(clock) = window.frame_clock() {
+                    clock.connect_after_paint(|_| println!("paint"));
+                }
+            });
+        }
         let Some(state) = self.0.clone() else {
             return;
         };

@@ -429,6 +429,8 @@ mod bar_imp {
         pub height: Cell<i32>,
         /// One child per slot: the four states in map order.
         pub slots: RefCell<Vec<(gtk::Widget, LegendGlyph, gtk::Widget)>>,
+        /// The accessible label last set with the segments.
+        pub label: RefCell<String>,
         /// Redraws queued, read by the tests.
         #[cfg(test)]
         pub draws: Cell<u32>,
@@ -566,8 +568,13 @@ impl BarStrip {
     }
 
     fn set_segments_labelled(&self, segments: Vec<Segment>, label: &str) {
+        let imp = self.imp();
+        if *imp.segments.borrow() == segments && *imp.label.borrow() == label {
+            return;
+        }
         self.update_property(&[gtk::accessible::Property::Label(label)]);
-        self.imp().segments.replace(segments);
+        imp.label.replace(label.to_owned());
+        imp.segments.replace(segments);
         self.queue_allocate();
         #[cfg(test)]
         self.imp().draws.set(self.imp().draws.get() + 1);
@@ -725,7 +732,31 @@ pub struct Ui {
     /// The Reclaim page's own list for this tick, when the window has one.
     window_reclaim: RefCell<Option<core_reclaim::Reclaim>>,
     reclaim_text: RefCell<Option<String>>,
+    /// Ticks that arrived while the page was not on screen.
+    pending: RefCell<Pending>,
+    /// What the last render showed; the layout callbacks fire when it changes.
+    rendered: RefCell<Option<RenderKey>>,
     shared: Rc<Shared>,
+}
+
+/// The inputs a hidden page keeps until it is mapped again.
+#[derive(Default)]
+struct Pending {
+    map: Option<(MapInput, Readout, Option<String>)>,
+    token: Option<TokenInput>,
+}
+
+/// Everything a render shows that can change the page's height.
+#[derive(PartialEq)]
+struct RenderKey {
+    strips: bool,
+    tier: Tier,
+    shown: Shown,
+    height: HeightTier,
+    empty: bool,
+    idle_tokens: bool,
+    texts: [String; 6],
+    chips: Vec<(u32, String, String)>,
 }
 
 impl Default for MapPage {
@@ -952,6 +983,8 @@ impl Ui {
             shown_chips: RefCell::default(),
             chip_widgets: RefCell::default(),
             window_reclaim: RefCell::default(),
+            pending: RefCell::default(),
+            rendered: RefCell::default(),
             reclaim_text: RefCell::default(),
             reclaim,
             reclaim_label,
@@ -1012,6 +1045,12 @@ impl Ui {
         ui.bin.add_breakpoint(mid);
         ui.bin.add_breakpoint(narrow);
         let weak = Rc::downgrade(ui);
+        ui.root.connect_map(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.flush();
+            }
+        });
+        let weak = Rc::downgrade(ui);
         ui.toggle.connect_active_name_notify(move |t| {
             if let Some(ui) = weak.upgrade() {
                 ui.set_shown(if t.active_name().as_deref() == Some("memory") {
@@ -1050,28 +1089,52 @@ impl Ui {
     }
 
     /// New snapshot: the map, the bar, the chips and every line of text.
+    /// A page inside a window that is not on screen keeps the tick and
+    /// applies it once when it is mapped again.
     pub fn update(&self, snap: &Snapshot, r: &Readout) {
         let input = MapInput::from_snapshot(snap);
-        self.map.set_input(input.clone());
-        self.bar.update(&input);
-        self.capacity.set_segments(strip_segments(&input));
-        self.set_chips(chips(&input));
         let reclaim = self
             .window_reclaim
             .take()
             .unwrap_or_else(|| reclaim_without_window(snap));
-        self.reclaim_text.replace(reclaim_label(&reclaim));
-        self.last.replace((input, *r));
-        self.render();
+        self.pending.borrow_mut().map = Some((input, *r, reclaim_label(&reclaim)));
+        if !self.deferred() {
+            self.flush();
+        }
     }
 
     /// The token map's input for this tick, built from the spend tracker.
     pub fn set_token_input(&self, input: TokenInput) {
-        self.token_map.set_input(input.clone());
-        let spoken = format!("Tokens: {}", token_heading(&input));
-        self.token_strip
-            .set_segments_labelled(token_segments(&input), &spoken);
-        self.token_input.replace(input);
+        self.pending.borrow_mut().token = Some(input);
+        if !self.deferred() {
+            self.flush();
+        }
+    }
+
+    fn deferred(&self) -> bool {
+        self.root.root().is_some() && !self.root.is_mapped()
+    }
+
+    fn flush(&self) {
+        let Pending { map, token } = self.pending.take();
+        if map.is_none() && token.is_none() {
+            return;
+        }
+        if let Some(input) = token {
+            self.token_map.set_input(input.clone());
+            let spoken = format!("Tokens: {}", token_heading(&input));
+            self.token_strip
+                .set_segments_labelled(token_segments(&input), &spoken);
+            self.token_input.replace(input);
+        }
+        if let Some((input, r, reclaim)) = map {
+            self.map.set_input(input.clone());
+            self.bar.update(&input);
+            self.capacity.set_segments(strip_segments(&input));
+            self.set_chips(chips(&input));
+            self.reclaim_text.replace(reclaim);
+            self.last.replace((input, r));
+        }
         self.render();
     }
 
@@ -1278,20 +1341,19 @@ impl Ui {
         let both = tier == Tier::Wide;
         let show_tokens = strips || both || self.shown.get() == Shown::Tokens;
         let show_memory = strips || both || self.shown.get() == Shown::Memory;
-        if strips {
-            self.heading.set_label(&compact_heading(input));
-            self.heading.set_xalign(1.0);
-            self.token_heading
-                .set_label(&token_compact_heading(&token_input));
-            self.token_heading.set_xalign(1.0);
+        let (heading_text, token_text) = if strips {
+            (compact_heading(input), token_compact_heading(&token_input))
         } else {
-            self.heading
-                .set_label(&format!("\u{b7} {}", heading(input)));
-            self.heading.set_xalign(0.0);
-            self.token_heading
-                .set_label(&format!("\u{b7} {}", token_heading(&token_input)));
-            self.token_heading.set_xalign(0.0);
-        }
+            (
+                format!("\u{b7} {}", heading(input)),
+                format!("\u{b7} {}", token_heading(&token_input)),
+            )
+        };
+        let xalign = if strips { 1.0 } else { 0.0 };
+        self.heading.set_label(&heading_text);
+        self.heading.set_xalign(xalign);
+        self.token_heading.set_label(&token_text);
+        self.token_heading.set_xalign(xalign);
         set_class(&self.heading, "compact", strips);
         set_class(&self.token_heading, "compact", strips);
         let verdict_text = verdict(r);
@@ -1350,10 +1412,30 @@ impl Ui {
         self.capacity.set_visible(!strips && both);
         self.empty_text.set_visible(empty);
         self.bar.widget.set_visible(strips);
-        self.note.set_label(&legend_note(input, r));
+        let note = legend_note(input, r);
+        self.note.set_label(&note);
         self.legend.set_visible(!strips && show_memory && !empty);
-        // Every render, not only a flip: the chips and lines a snapshot brings
-        // change the height the strips need, and the paned follows it.
+        let key = RenderKey {
+            strips,
+            tier,
+            shown: self.shown.get(),
+            height: height_tier(self.height_sp.get()),
+            empty,
+            idle_tokens,
+            texts: [
+                heading_text,
+                token_text,
+                verdict_text.unwrap_or_default(),
+                alert_text.unwrap_or_default(),
+                reclaim.clone().unwrap_or_default(),
+                note,
+            ],
+            chips: self.shown_chips.borrow().clone(),
+        };
+        if self.rendered.borrow().as_ref() == Some(&key) {
+            return;
+        }
+        self.rendered.replace(Some(key));
         let callbacks = self.shared.on_layout.borrow().clone();
         for f in callbacks {
             f();
