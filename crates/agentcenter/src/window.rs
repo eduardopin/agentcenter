@@ -796,13 +796,15 @@ impl Window {
         // Keep the original Reclaim widgets alive: return restores their scroll
         // and the originating button, rather than reconstructing a candidate list.
         let origin: Rc<RefCell<Option<(f64, gtk::Button)>>> = Rc::default();
+        let scroll_suppress: Rc<Cell<u32>> = Rc::default();
         let back: Rc<dyn Fn()> = {
-            let (origin, reclaim, view, button, split) = (
+            let (origin, reclaim, view, button, split, scroll_suppress) = (
                 origin.clone(),
                 reclaim.clone(),
                 view.clone(),
                 reclaim_back.clone(),
                 split.clone(),
+                scroll_suppress.clone(),
             );
             Rc::new(move || {
                 let Some((position, focus)) = origin.borrow_mut().take() else {
@@ -812,17 +814,38 @@ impl Window {
                 // The explicit button must leave detail just like native pop;
                 // otherwise narrow chrome remains hidden on the Reclaim page.
                 split.set_show_content(false);
+                let viewport = reclaim.scroll.child().and_downcast::<gtk::Viewport>();
+                let suppressed = viewport.as_ref().is_some_and(|vp| {
+                    let count = scroll_suppress.get();
+                    if count == 0 {
+                        if !vp.is_scroll_to_focus() {
+                            return false;
+                        }
+                        vp.set_scroll_to_focus(false);
+                    }
+                    scroll_suppress.set(count + 1);
+                    true
+                });
                 view.set_visible_child_name(VIEW_RECLAIM);
                 let scroll = reclaim.scroll.clone();
                 let view = view.clone();
+                let scroll_suppress = scroll_suppress.clone();
                 gtk::glib::idle_add_local_once(move || {
-                    if view.visible_child_name().as_deref() != Some(VIEW_RECLAIM) {
-                        return;
+                    if view.visible_child_name().as_deref() == Some(VIEW_RECLAIM) {
+                        if focus.root().is_some() {
+                            focus.grab_focus();
+                        }
+                        scroll.vadjustment().set_value(position);
                     }
-                    if focus.root().is_some() {
-                        focus.grab_focus();
+                    if suppressed {
+                        let remaining = scroll_suppress.get().saturating_sub(1);
+                        scroll_suppress.set(remaining);
+                        if remaining == 0
+                            && let Some(vp) = viewport
+                        {
+                            vp.set_scroll_to_focus(true);
+                        }
                     }
-                    scroll.vadjustment().set_value(position);
                 });
             })
         };

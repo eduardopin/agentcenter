@@ -89,6 +89,7 @@ fn reclaim_return_scenario(explicit_back: bool) {
             .find(|b| b.tooltip_text().as_deref() == Some("View session"))
             .expect("idle fixture offers a session link");
         assert!(origin.grab_focus());
+        settle();
         let scroll = window.reclaim.scroll.vadjustment().value();
         let same_detail = window.detail.page.clone();
         assert!(origin.activate());
@@ -150,6 +151,130 @@ fn reclaim_return_scenario(explicit_back: bool) {
             Some(origin.upcast())
         );
         assert_eq!(window.reclaim.scroll.vadjustment().value(), scroll);
+        window.window.close();
+        settle();
+    });
+}
+
+/// Returning from detail to Reclaim must restore both focus and the saved
+/// scroll position without `GtkViewport` scroll-to-focus drifting `vadjustment`
+/// during or after the return.
+#[test]
+fn cc2_native_reclaim_return_restores_scroll_without_viewport_drift() {
+    gtk::test_synced(|| {
+        let _look = DesktopLook::set();
+        let app = adw::Application::builder()
+            .application_id("io.agentcenter.CC2ReclaimScrollRestoreQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let window = Rc::new(Window::new(
+            &app,
+            false,
+            &Prefs::from_source(None, None),
+            |_| {},
+        ));
+        window.window.set_default_size(360, 640);
+        let mut fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/snapshots/tipico-40.json"))
+                .unwrap();
+        if let Some(sessions) = fixture["sessions"].as_array_mut() {
+            for s in sessions.iter_mut() {
+                s["cpu_pct"] = serde_json::json!(0.0);
+                if let Some(ov) = s.get_mut("overlay").and_then(|v| v.as_object_mut()) {
+                    ov.insert("status".into(), serde_json::json!("idle"));
+                }
+            }
+        }
+        let snapshot: Snapshot = serde_json::from_value(fixture).unwrap();
+        for tick in 0..crate::reclaim_page::WINDOW_TICKS {
+            let mut sample = snapshot.clone();
+            sample.taken_at_ms += tick as u64 * 1000;
+            window.apply(Ok(Frame {
+                snapshot: Arc::new(sample),
+                history: None,
+            }));
+        }
+        window.window.present();
+        window.view.set_visible_child_name(VIEW_RECLAIM);
+        window.reclaim.refresh(None);
+        settle();
+        let buttons: Vec<gtk::Button> = descendants(window.reclaim.widget.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .filter(|b| b.tooltip_text().as_deref() == Some("View session"))
+            .collect();
+        assert!(buttons.len() >= 10, "expected multiple idle rows");
+        let adj = window.reclaim.scroll.vadjustment();
+        assert!(
+            adj.upper() > adj.page_size() + 100.0,
+            "expected scrollable reclaim list: upper={} page={}",
+            adj.upper(),
+            adj.page_size()
+        );
+        let origin = buttons[8].clone();
+        assert!(origin.grab_focus());
+        settle();
+        for (saved, explicit_back) in [(0.0_f64, false), (40.0_f64, true)] {
+            adj.set_value(saved);
+            settle();
+            assert_eq!(adj.value(), saved);
+            assert!(origin.activate());
+            settle();
+            assert!(window.split.shows_content());
+            let max_drift = Rc::new(Cell::new(0.0_f64));
+            let drift = max_drift.clone();
+            let handler = adj.connect_value_changed(move |a| {
+                let d = (a.value() - saved).abs();
+                if d > drift.get() {
+                    drift.set(d);
+                }
+            });
+            if explicit_back {
+                let back = descendants(window.window.upcast_ref())
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                    .find(|b| b.label().as_deref() == Some("Back to Reclaim"))
+                    .unwrap();
+                assert!(back.activate());
+            } else {
+                window
+                    .detail
+                    .page
+                    .activate_action("navigation.pop", None)
+                    .unwrap();
+            }
+            settle();
+            adj.disconnect(handler);
+            assert_eq!(
+                window.view.visible_child_name().as_deref(),
+                Some(VIEW_RECLAIM)
+            );
+            assert_eq!(
+                gtk::prelude::GtkWindowExt::focus(&window.window),
+                Some(origin.clone().upcast())
+            );
+            assert_eq!(
+                adj.value(),
+                saved,
+                "saved={saved} explicit_back={explicit_back}: final scroll drifted"
+            );
+            assert_eq!(
+                max_drift.get(),
+                0.0,
+                "saved={saved} explicit_back={explicit_back}: viewport drifted during return"
+            );
+            assert_eq!(
+                window
+                    .reclaim
+                    .scroll
+                    .child()
+                    .and_downcast::<gtk::Viewport>()
+                    .map(|v| v.is_scroll_to_focus()),
+                Some(true),
+                "scroll-to-focus must be restored after returning to Reclaim"
+            );
+        }
         window.window.close();
         settle();
     });
