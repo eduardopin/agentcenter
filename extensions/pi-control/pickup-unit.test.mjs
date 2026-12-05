@@ -79,13 +79,14 @@ async function world() {
   w.ops = await createOperations({ getContext: () => ctx, outputRoot: handoffs,
     onChange: async current => { w.onChange?.(current); await listener?.refresh(current); } });
   listener = await listenPrivate(runtimeDir, w.ops.metadata, w.ops.dispatch, w.ops.pickupCapability);
+  w.manifest = async () => JSON.parse(await readFile(listener.manifest, 'utf8'));
   const { session_id, session_file, pid, process_starttime, instance_nonce } = w.ops.metadata();
   w.registry = () => globalThis[REGISTRY];
   w.body = (action, { protocol_version = 3, operation_id = OP, expected = EXPECTED, ...rest } = {}) =>
     ({ protocol_version, operation_id, action, session_id, session_file, pid, process_starttime, instance_nonce, expected: { ...expected }, ...rest });
   w.send = (action, options) => request(listener.socket, w.body(action, options));
   // Fake ExtensionCommandContext: newSession hands a fake replacement to withSession.
-  w.command = ({ parent, sendFails = false, hang = false } = {}) => ({ hasUI: false,
+  w.command = ({ parent, sendFails = false, hang = false, cancelSwitch = false, deferred = false } = {}) => ({ hasUI: false,
     newSession: async ({ parentSession, withSession }) => {
       w.newSession++;
       const entries = [], header = { parentSession: parent ?? parentSession };
@@ -95,6 +96,10 @@ async function world() {
           if (sendFails) throw new Error('synthetic send failure');
           entries.push({ type: 'message', id: 'entry1', message: { role: 'user', content: text } });
         } };
+      if (deferred) {
+        return new Promise(resolve => { w.finishSwitch = value => resolve(value); });
+      }
+      if (cancelSwitch) return { cancelled: true };
       if (hang) { w.late = () => withSession(replacement); return new Promise(() => {}); }
       await withSession(replacement);
       return { cancelled: false };
@@ -349,5 +354,92 @@ test('stuck newSession times out: the process is free again and a late load sett
   } finally {
     if (timeout === undefined) delete process.env.AGENTCENTER_PI_PICKUP_NEW_SESSION_TIMEOUT_MS; else process.env.AGENTCENTER_PI_PICKUP_NEW_SESSION_TIMEOUT_MS = timeout;
     await w.close();
+  }
+});
+
+test('arm that does not become a session returns the manifest from busy to idle without an agent event', { timeout: 10000 }, async () => {
+  const prevTtl = process.env.AGENTCENTER_PI_PICKUP_ARM_TTL_MS;
+  const waitManifest = async (w, wantReason) => {
+    const deadline = Date.now() + 1000;
+    while (Date.now() < deadline) {
+      const m = await w.manifest();
+      if (m.capabilities.handoff.disabled_reason === wantReason) return m;
+      await sleep(10);
+    }
+    return w.manifest();
+  };
+  try {
+    process.env.AGENTCENTER_PI_PICKUP_ARM_TTL_MS = '40';
+    let w = await world();
+    try {
+      assert.equal((await w.send('handoff_pickup')).code, 'armed');
+      assert.equal((await waitManifest(w, 'busy')).capabilities.handoff.disabled_reason, 'busy');
+      const released = await waitManifest(w, null);
+      assert.equal(released.capabilities.handoff.enabled, true);
+      assert.equal(released.capabilities.handoff.disabled_reason, null);
+    } finally { await w.close(); }
+
+    delete process.env.AGENTCENTER_PI_PICKUP_ARM_TTL_MS;
+    w = await world();
+    try {
+      assert.equal((await w.send('handoff_pickup')).code, 'armed');
+      assert.equal((await waitManifest(w, 'busy')).capabilities.handoff.disabled_reason, 'busy');
+      assert.equal((await w.send('cancel')).code, 'cancelled');
+      const released = await waitManifest(w, null);
+      assert.equal(released.capabilities.handoff.enabled, true);
+      assert.equal(released.capabilities.handoff.disabled_reason, null);
+    } finally { await w.close(); }
+
+    w = await world();
+    try {
+      assert.equal((await w.send('handoff_pickup')).code, 'armed');
+      assert.equal((await waitManifest(w, 'busy')).capabilities.handoff.disabled_reason, 'busy');
+      await w.ops.pickup(OP, w.command({ cancelSwitch: true }));
+      const released = await waitManifest(w, null);
+      assert.equal(released.capabilities.handoff.enabled, true);
+      assert.equal(released.capabilities.handoff.disabled_reason, null);
+    } finally { await w.close(); }
+  } finally {
+    if (prevTtl === undefined) delete process.env.AGENTCENTER_PI_PICKUP_ARM_TTL_MS; else process.env.AGENTCENTER_PI_PICKUP_ARM_TTL_MS = prevTtl;
+  }
+});
+
+test('a second arm after the newSession deadline creates at most one new session', { timeout: 10000 }, async () => {
+  const prevTimeout = process.env.AGENTCENTER_PI_PICKUP_NEW_SESSION_TIMEOUT_MS;
+  try {
+    process.env.AGENTCENTER_PI_PICKUP_NEW_SESSION_TIMEOUT_MS = '50';
+    let w = await world();
+    try {
+      assert.equal((await w.send('handoff_pickup')).code, 'armed');
+      await w.ops.pickup(OP, w.command({ hang: true }));
+      assert.equal(w.newSession, 1);
+
+      const second = randomUUID();
+      assert.equal((await w.send('handoff_pickup', { operation_id: second })).code, 'armed');
+      await w.ops.pickup(second, w.command());
+      assert.equal(w.newSession, 1);
+      const secondStatus = w.ops.dispatch(w.body('status', { operation_id: second }));
+      assert.deepEqual([secondStatus.state, secondStatus.code], ['rejected', 'busy']);
+
+      await w.late();
+      assert.equal(w.newSession, 1);
+      const firstSettled = w.ops.dispatch(w.body('status'));
+      assert.deepEqual([firstSettled.state, firstSettled.code], ['completed', 'pickup_loaded']);
+    } finally { await w.close(); }
+
+    w = await world();
+    try {
+      assert.equal((await w.send('handoff_pickup')).code, 'armed');
+      await w.ops.pickup(OP, w.command({ deferred: true }));
+      assert.equal(w.newSession, 1);
+      w.finishSwitch({ cancelled: true });
+      await sleep(10);
+      const retry = randomUUID();
+      assert.equal((await w.send('handoff_pickup', { operation_id: retry })).code, 'armed');
+      await w.ops.pickup(retry, w.command());
+      assert.equal(w.newSession, 2);
+    } finally { await w.close(); }
+  } finally {
+    if (prevTimeout === undefined) delete process.env.AGENTCENTER_PI_PICKUP_NEW_SESSION_TIMEOUT_MS; else process.env.AGENTCENTER_PI_PICKUP_NEW_SESSION_TIMEOUT_MS = prevTimeout;
   }
 });

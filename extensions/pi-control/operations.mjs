@@ -37,7 +37,7 @@ const newSessionTimeout = () => shortened('AGENTCENTER_PI_PICKUP_NEW_SESSION_TIM
 // stay queryable from the replacement endpoint. Plain data only.
 const REGISTRY = Symbol.for('agentcenter.pi-control.pickups.v1');
 function pickupRegistry() {
-  globalThis[REGISTRY] ??= { ops: new Map(), active: undefined };
+  globalThis[REGISTRY] ??= { ops: new Map(), active: undefined, switching: undefined };
   return globalThis[REGISTRY];
 }
 export function pickupMessage(path, sha256) {
@@ -112,8 +112,13 @@ export async function createOperations({ getContext, outputRoot, onChange }) {
     finishPickup(record, 'rejected', 'arm_expired');
   }
   function finishPickup(record, state, code) {
+    if (record.armTimer) {
+      clearTimeout(record.armTimer);
+      record.armTimer = undefined;
+    }
     record.state = state; record.code = code; record.finished = Date.now();
     if (registry.active === record) registry.active = undefined;
+    if (!closed) Promise.resolve().then(() => onChange?.(metadata())).catch(() => {});
   }
   // The registry outlives every session of the process, so finished records
   // are evidence to evict, not tombstones: otherwise the process would refuse
@@ -282,6 +287,10 @@ export async function createOperations({ getContext, outputRoot, onChange }) {
     const refuse = () => { if (command?.hasUI) command.ui.notify('agentcenter-pickup: no armed request for this operation', 'warning'); };
     if (!record || closed || record.instance !== instance.instance_nonce || record.state !== 'accepted') return refuse();
     if (Date.now() - record.armed > armTtl()) { expire(record); return refuse(); }
+    if (record.armTimer) {
+      clearTimeout(record.armTimer);
+      record.armTimer = undefined;
+    }
     record.state = 'running'; record.code = 'generating';
     const op = { action: 'handoff', controller: new AbortController(), result: reply(record.request, 'running', 'generating') };
     active = op;
@@ -297,17 +306,30 @@ export async function createOperations({ getContext, outputRoot, onChange }) {
     const reason = precondition(record.request);
     if (reason) return finishPickup(record, 'rejected', reason);
     const parentSession = instance.session_file;
+    if (registry.switching && registry.switching.parentSession === parentSession) {
+      return finishPickup(record, 'rejected', 'busy');
+    }
     const text = pickupMessage(record.handoff.path, record.handoff.sha256);
     record.stage = 'clearing'; record.code = 'new_session_requested';
+    const switchToken = { parentSession, operationId: record.request.operation_id };
+    registry.switching = switchToken;
     let result, timer;
     const timedOut = Symbol('timeout');
     try {
       const switching = command.newSession({ parentSession,
         withSession: replacement => loadPickup(record, replacement, parentSession, text) });
-      switching.catch(() => {});
+      switching.then(
+        res => {
+          if (res?.cancelled && registry.switching === switchToken) registry.switching = undefined;
+        },
+        () => {
+          if (registry.switching === switchToken) registry.switching = undefined;
+        },
+      );
       result = await Promise.race([switching,
         new Promise(resolve => { timer = setTimeout(() => resolve(timedOut), newSessionTimeout()); })]);
     } catch {
+      if (registry.switching === switchToken) registry.switching = undefined;
       if (!record.new) record.stage = 'handoff_persisted';
       return record.finished ? undefined : finishPickup(record, 'failed', record.new ? 'pickup_failed' : 'new_session_failed');
     } finally { clearTimeout(timer); }
@@ -318,6 +340,7 @@ export async function createOperations({ getContext, outputRoot, onChange }) {
     }
     if (result?.cancelled) {
       // session_before_switch cancelled: the old session stays active and intact.
+      if (registry.switching === switchToken) registry.switching = undefined;
       record.stage = 'handoff_persisted';
       return finishPickup(record, 'failed', 'new_session_cancelled');
     }
@@ -371,6 +394,10 @@ export async function createOperations({ getContext, outputRoot, onChange }) {
         old: { session_id: instance.session_id, session_file: instance.session_file } };
       registry.ops.set(request.operation_id, armed);
       registry.active = armed;
+      armed.armTimer = setTimeout(() => {
+        if (armed.state === 'accepted') expire(armed);
+      }, armTtl());
+      armed.armTimer.unref?.();
       Promise.resolve().then(() => onChange?.(metadata())).catch(() => {});
       return pickupReply(request, armed);
     }
@@ -397,6 +424,10 @@ export async function createOperations({ getContext, outputRoot, onChange }) {
   }
   return { metadata, dispatch, pickup, pickupCapability, async close() {
     closed = true;
+    if (registry.active?.instance === instance.instance_nonce && registry.active.armTimer) {
+      clearTimeout(registry.active.armTimer);
+      registry.active.armTimer = undefined;
+    }
     const previous = active;
     previous?.controller.abort('closed');
     // Native compact awaits extension hooks, which may themselves reload/shutdown.
