@@ -7,7 +7,6 @@
 //! means Herdr typed it, never that the agent acted on it.
 use crate::overlay::herdr::{adapter_id, client::MAX_LINE, parse_agent_list, parse_process_info};
 use serde_json::{Value, json};
-use std::os::unix::ffi::OsStrExt;
 use std::{
     fs,
     io::{Read, Write},

@@ -325,11 +325,7 @@ fn node_to_rust_pi_identity_kind_path_matches_for_ascii_spaces_unicode_and_unnor
         None,
         false,
     );
-    assert_node_to_rust_identity_roundtrip(
-        "'/private/sessão-日本語/π-session.jsonl'",
-        None,
-        false,
-    );
+    assert_node_to_rust_identity_roundtrip("'/private/sessão-日本語/π-session.jsonl'", None, false);
     assert_node_to_rust_identity_roundtrip(
         "'/private/pi/../pi/session.jsonl'",
         Some((
@@ -370,7 +366,9 @@ fn node_to_rust_pi_identity_kind_path_handles_non_utf8_os_path_and_rejects_inval
     let socket = bad_dir.join("s");
     let write_manifest = |marker: u8| {
         let mut raw = Vec::new();
-        raw.extend_from_slice(b"{\"protocol_version\":2,\"session_id\":\"s\",\"session_file\":\"/bad/");
+        raw.extend_from_slice(
+            b"{\"protocol_version\":2,\"session_id\":\"s\",\"session_file\":\"/bad/",
+        );
         raw.push(marker);
         raw.extend_from_slice(
             format!(
