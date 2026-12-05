@@ -141,7 +141,7 @@ fn start_fake_herdr(
 fn with_node_published_identity(
     runtime: &Path,
     node_session_expr: &str,
-    check: impl FnOnce(u32, u64, &[u8]),
+    check: impl FnOnce(u32, u64, &[u8], &str),
 ) {
     let script = format!(
         r#"
@@ -172,6 +172,7 @@ process.stdout.write(JSON.stringify({{
   pid: process.pid,
   starttime,
   session_file_hex: Buffer.from(sessionFile, 'utf8').toString('hex'),
+  agent_session: JSON.stringify({{ kind: 'path', value: sessionFile }}),
 }}) + '\n');
 await new Promise(resolve => {{
   process.stdin.resume();
@@ -191,7 +192,7 @@ await ep.close();
         .env("AC_RUNTIME", runtime)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::inherit())
         .spawn()
         .expect("node must be available on PATH");
 
@@ -204,7 +205,9 @@ await ep.close();
     let starttime: u64 = info["starttime"].as_str().unwrap().parse().unwrap();
     let expected_bytes = decode_hex(info["session_file_hex"].as_str().unwrap());
 
-    check(pid, starttime, &expected_bytes);
+    let agent_session = info["agent_session"].as_str().unwrap().to_owned();
+
+    check(pid, starttime, &expected_bytes, &agent_session);
 
     drop(child.stdin.take());
     let status = child.wait().unwrap();
@@ -221,13 +224,24 @@ fn decode_hex(hex: &str) -> Vec<u8> {
 
 fn assert_node_to_rust_identity_roundtrip(
     node_session_expr: &str,
-    extra_mismatch_path: Option<&Path>,
+    extra_mismatch: Option<(&Path, &str)>,
+    expect_lossy: bool,
 ) {
     let tmp = TempPrivate::new();
     with_node_published_identity(
         &tmp.runtime,
         node_session_expr,
-        |pid, starttime, expected| {
+        |pid, starttime, expected, node_agent_session| {
+            if expect_lossy {
+                assert!(
+                    expected.windows(3).any(|w| w == [0xEF, 0xBF, 0xBD]),
+                    "published bytes must carry U+FFFD where the OS name had invalid bytes"
+                );
+                assert!(
+                    !expected.contains(&0xff) && !expected.contains(&0xfe),
+                    "published bytes must not carry the raw invalid bytes"
+                );
+            }
             let discovered = pi::discover(&tmp.runtime).unwrap();
             assert_eq!(discovered.len(), 1, "expected exactly one Pi endpoint");
             let endpoint = &discovered[0];
@@ -248,12 +262,10 @@ fn assert_node_to_rust_identity_roundtrip(
 
             let herdr_sock = tmp.root.join("herdr-ok.sock");
             let stop = Arc::new(AtomicBool::new(false));
-            let server = start_fake_herdr(
-                &herdr_sock,
-                pid,
-                json!({"source":"hook","agent":"pi","kind":"path","value":endpoint.session_file}),
-                Arc::clone(&stop),
-            );
+            let mut reported: Value = serde_json::from_str(node_agent_session).unwrap();
+            reported["source"] = json!("hook");
+            reported["agent"] = json!("pi");
+            let server = start_fake_herdr(&herdr_sock, pid, reported, Arc::clone(&stop));
             let herdr_ep = herdr::Endpoint {
                 socket: herdr_sock,
                 server_pid: std::process::id(),
@@ -292,11 +304,11 @@ fn assert_node_to_rust_identity_roundtrip(
                 Err(herdr::Error::Session),
                 "different path must fail closed with Session"
             );
-            if let Some(mismatch) = extra_mismatch_path {
+            if let Some((mismatch, message)) = extra_mismatch {
                 assert_eq!(
-                    herdr_ep.check_agent(&target, herdr::AgentSession::Path(mismatch), TIMEOUT,),
+                    herdr_ep.check_agent(&target, herdr::AgentSession::Path(mismatch), TIMEOUT),
                     Err(herdr::Error::Session),
-                    "raw non-UTF-8 OS path bytes must fail closed against lossy UTF-8 JSON value"
+                    "{message}"
                 );
             }
             stop.store(true, Ordering::Relaxed);
@@ -306,16 +318,25 @@ fn assert_node_to_rust_identity_roundtrip(
 }
 
 #[test]
-fn node_to_rust_pi_identity_kind_path_matches_for_ascii_spaces_and_unicode() {
-    assert_node_to_rust_identity_roundtrip("'/private/pi/session-ascii.jsonl'", None);
+fn node_to_rust_pi_identity_kind_path_matches_for_ascii_spaces_unicode_and_unnormalized_paths() {
+    assert_node_to_rust_identity_roundtrip("'/private/pi/session-ascii.jsonl'", None, false);
     assert_node_to_rust_identity_roundtrip(
         "'/private/my workspace/session 01 with spaces.jsonl'",
         None,
+        false,
     );
-    assert_node_to_rust_identity_roundtrip("'/private/sessão-日本語/π-session.jsonl'", None);
+    assert_node_to_rust_identity_roundtrip(
+        "'/private/sessão-日本語/π-session.jsonl'",
+        None,
+        false,
+    );
     assert_node_to_rust_identity_roundtrip(
         "'/private/pi/../pi/session.jsonl'",
-        Some(Path::new("/private/pi/session.jsonl")),
+        Some((
+            Path::new("/private/pi/session.jsonl"),
+            "the normalized form must not match the unnormalized reported path",
+        )),
+        false,
     );
 }
 
@@ -332,23 +353,50 @@ fn node_to_rust_pi_identity_kind_path_handles_non_utf8_os_path_and_rejects_inval
         "join({dir}, readdirSync({dir})[0])",
         dir = serde_json::to_string(dir.to_str().unwrap()).unwrap()
     );
-    assert_node_to_rust_identity_roundtrip(&expr, Some(&raw_file));
+    assert_node_to_rust_identity_roundtrip(
+        &expr,
+        Some((
+            &raw_file,
+            "raw non-UTF-8 OS path bytes must fail closed against lossy UTF-8 JSON value",
+        )),
+        true,
+    );
 
-    let bad_dir = tmp.runtime.join("ac-raw-nonutf8");
+    let entry = "ac-raw-nonutf8";
+    let bad_dir = tmp.runtime.join(entry);
     fs::create_dir(&bad_dir).unwrap();
     fs::set_permissions(&bad_dir, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut raw_manifest = Vec::new();
-    raw_manifest.extend_from_slice(
-        b"{\"protocol_version\":2,\"session_id\":\"s\",\"session_file\":\"/bad/",
-    );
-    raw_manifest.push(0xff);
-    raw_manifest
-        .extend_from_slice(b".jsonl\",\"pid\":1,\"process_starttime\":\"1\",\"instance_nonce\":\"");
-    raw_manifest.extend_from_slice("a".repeat(64).as_bytes());
-    raw_manifest.extend_from_slice(b"\",\"socket\":\"/s\",\"capabilities\":{\"handoff\":{\"enabled\":false,\"disabled_reason\":\"x\"},\"compact\":{\"enabled\":false,\"disabled_reason\":\"x\"}}}");
     let manifest_path = bad_dir.join("manifest.json");
-    fs::write(&manifest_path, &raw_manifest).unwrap();
-    fs::set_permissions(&manifest_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let socket = bad_dir.join("s");
+    let write_manifest = |marker: u8| {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"{\"protocol_version\":2,\"session_id\":\"s\",\"session_file\":\"/bad/");
+        raw.push(marker);
+        raw.extend_from_slice(
+            format!(
+                ".jsonl\",\"pid\":{},\"process_starttime\":\"{}\",\"instance_nonce\":\"{}\",\"socket\":{},",
+                std::process::id(),
+                self_starttime(),
+                "a".repeat(64),
+                serde_json::to_string(socket.to_str().unwrap()).unwrap(),
+            )
+            .as_bytes(),
+        );
+        raw.extend_from_slice(b"\"capabilities\":{\"handoff\":{\"enabled\":false,\"disabled_reason\":\"x\"},\"compact\":{\"enabled\":false,\"disabled_reason\":\"x\"}}}");
+        let _ = fs::remove_file(&manifest_path);
+        fs::write(&manifest_path, raw).unwrap();
+        fs::set_permissions(&manifest_path, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+
+    write_manifest(b'x');
+    let control = pi::discover(&tmp.runtime).unwrap();
+    assert_eq!(
+        control.len(),
+        1,
+        "the same manifest with a valid byte must be discovered"
+    );
+
+    write_manifest(0xff);
     let discovered = pi::discover(&tmp.runtime).unwrap();
     assert!(
         discovered.is_empty(),

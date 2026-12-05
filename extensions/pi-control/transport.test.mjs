@@ -113,6 +113,7 @@ test('manifest session_file round-trips byte-equal for ASCII, spaces, unicode an
     const rawName = Buffer.from([0x73, 0x2d, 0xff, 0x2e, 0x6a, 0x73, 0x6f, 0x6e, 0x6c]);
     await writeFile(Buffer.concat([Buffer.from(`${scratch}/`), rawName]), '{}\n');
     const [diskEntry] = await readdir(scratch);
+    assert.ok(diskEntry.includes('\uFFFD'), 'the OS name must decode lossily to U+FFFD');
     const cases = [
       '/synthetic/ascii-session.jsonl',
       '/synthetic/dir with spaces/session 01.jsonl',
