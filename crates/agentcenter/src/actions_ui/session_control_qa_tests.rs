@@ -1596,8 +1596,7 @@ fn gtk_rejected_confirmation_is_shown_beside_a_completed_operation() {
             sha256: SHA.into(),
         });
         p.controller.borrow_mut().operation.as_mut().unwrap().1 = saved.clone();
-        p.notice
-            .replace(Some("Action is unavailable".into()));
+        p.notice.replace(Some("Action is unavailable".into()));
         p.render();
         let text = p.reason.text();
         assert!(text.contains(&saved.text()), "{text}");

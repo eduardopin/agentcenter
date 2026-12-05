@@ -1163,9 +1163,12 @@ impl Panel {
         let mut lines = Vec::new();
         let pickup = self.visible_pickup();
         self.render_stages(pickup.as_ref());
+        let mut beside = false;
         if let Some((progress, status, session)) = &pickup {
             lines.extend(pickup_lines(progress, status, session));
+            beside = true;
         } else if let Some(s) = c.visible_status() {
+            beside = true;
             lines.push(s.text());
             if matches!(s, Status::Completed(_))
                 && let Some(date) = self.completed_at.borrow().as_ref()
@@ -1176,11 +1179,12 @@ impl Panel {
                 lines.push("Cancellation requested; waiting for acknowledgement.".into());
             }
         } else if let Some(request) = open {
+            beside = true;
             lines.push(format!(
                 "Unresolved operation for {}. Query it before starting another.",
                 request.session.name
             ));
-        } else if busy {
+        } else if busy && selection_blocker(self.live, self.native.borrow().as_ref()).is_empty() {
             lines.push("Checking what this session supports…".into());
         } else if let Some(notice) = self.notice.borrow().as_ref() {
             lines.push(notice.clone());
@@ -1194,6 +1198,9 @@ impl Panel {
             if !why.is_empty() {
                 lines.push(why.into());
             }
+        }
+        if beside && let Some(notice) = self.notice.borrow().as_ref() {
+            lines.push(notice.clone());
         }
         self.reason.set_text(&lines.join("\n"));
         self.reason.set_visible(!lines.is_empty());
@@ -1370,6 +1377,7 @@ impl Panel {
             p.busy.set(false);
             p.discovering.set(false);
             if epoch != p.epoch.get() {
+                p.render();
                 p.refresh();
                 return;
             }

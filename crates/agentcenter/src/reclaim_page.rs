@@ -1936,18 +1936,34 @@ mod tests {
             win.present();
             page.refresh(None);
             settle(300);
-            let views: Vec<gtk::Button> =
-                page.inner.rows.borrow().iter().map(|r| r.view.clone()).collect();
+            let views: Vec<gtk::Button> = page
+                .inner
+                .rows
+                .borrow()
+                .iter()
+                .map(|r| r.view.clone())
+                .collect();
             assert!(views.len() >= 2);
             views[1].emit_clicked();
             assert_eq!(seen.borrow().len(), 1);
             assert!(seen.borrow()[0].0, "the link names a live session");
-            assert!(&seen.borrow()[0].1 == &views[1], "return target is the clicked button");
+            assert!(
+                seen.borrow()[0].1 == views[1],
+                "return target is the clicked button"
+            );
             page.refresh(None);
             settle(100);
-            let after: Vec<gtk::Button> =
-                page.inner.rows.borrow().iter().map(|r| r.view.clone()).collect();
-            assert!(&after[1] == &views[1], "the button to return to is the same widget");
+            let after: Vec<gtk::Button> = page
+                .inner
+                .rows
+                .borrow()
+                .iter()
+                .map(|r| r.view.clone())
+                .collect();
+            assert!(
+                after[1] == views[1],
+                "the button to return to is the same widget"
+            );
             assert!(views[1].is_mapped() && views[1].is_sensitive());
             assert!(views[1].grab_focus(), "focus can come back to it");
             win.close();
