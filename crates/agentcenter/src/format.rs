@@ -8,7 +8,7 @@
 //! ausente e -1, abaixo de qualquer medida.
 
 use agentcenter_core::adapters::AgentRole;
-use agentcenter_core::cockpit::{self, Family, Reason, Recommendation, Thresholds};
+use agentcenter_core::cockpit::{self, Family, Forecast, Reason, Recommendation, Thresholds};
 use agentcenter_core::overlay::SessionOverlay;
 use agentcenter_core::session::Metric;
 use agentcenter_core::snapshot::Machine;
@@ -105,6 +105,9 @@ pub struct Scale {
     /// `Some(0)`: a maquina nao tem swap (sem barra, texto "no swap").
     pub swap_total: Option<u64>,
     pub thresholds: Thresholds,
+    /// Wall clock of the tick (ms since the epoch) for the cache TTL
+    /// countdown; `None` shows no countdown.
+    pub now_ms: Option<u64>,
 }
 
 impl Scale {
@@ -114,6 +117,7 @@ impl Scale {
             mem_total: machine.mem_total_bytes,
             swap_total: machine.swap_total_bytes,
             thresholds: process_thresholds(),
+            now_ms: Some(wall_ms()),
         }
     }
 
@@ -123,8 +127,30 @@ impl Scale {
             mem_total: None,
             swap_total: None,
             thresholds: process_thresholds(),
+            now_ms: Some(wall_ms()),
         }
     }
+}
+
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Cache TTL countdown: `cold in 3m` from a minute up (whole minutes left),
+/// `cold in 40s` under it, `cold` once lapsed.
+pub fn ttl_text(left_ms: u64) -> String {
+    match left_ms {
+        0 => "cold".to_string(),
+        ms if ms < 60_000 => format!("cold in {}s", ms.div_ceil(1000)),
+        ms => format!("cold in {}m", ms / 60_000),
+    }
+}
+
+/// USD with cents: `$8.20`.
+pub fn usd(v: f64) -> String {
+    format!("${v:.2}")
 }
 
 /// Marcas da barra de contexto, em %: o piso da releitura (nunca acima do
@@ -361,6 +387,15 @@ pub struct CockpitView {
     pub handoff_age_min: Option<f64>,
     /// Arquivo do ultimo handoff do projeto, ja saneado pelo core.
     pub handoff_name: Option<String>,
+    /// When the prompt cache lapses, ms since the epoch.
+    pub cache_expires_at_ms: Option<u64>,
+    /// Cost to re-cache the context: weighted tokens and USD.
+    pub recache_tokens: u64,
+    pub recache_usd: Option<f64>,
+    pub cache_miss_turns: u32,
+    pub forecast: Option<Forecast>,
+    /// Cost-state total of the transcript, USD.
+    pub cost_usd: Option<f64>,
 }
 
 impl CockpitView {
@@ -383,6 +418,12 @@ impl CockpitView {
             cache_hit: c.cache_hit,
             handoff_age_min: c.handoff_age_min,
             handoff_name: c.handoff_name.as_deref().map(|n| sanitize(n).into_owned()),
+            cache_expires_at_ms: c.cache_expires_at_ms,
+            recache_tokens: c.recache_tokens,
+            recache_usd: c.recache_usd.filter(|v| v.is_finite()),
+            cache_miss_turns: c.cache_miss_turns,
+            forecast: c.forecast,
+            cost_usd: c.cost_usd.filter(|v| v.is_finite()),
         }
     }
 }
@@ -654,10 +695,13 @@ impl Row {
                 .collect::<Vec<_>>()
                 .join("\n"),
         };
-        let burn_text = format!(
+        let mut burn_text = format!(
             "burn {}",
             cockpit.burn.map_or_else(|| DASH.to_string(), human)
         );
+        if let Some(c) = cockpit.cost_usd {
+            let _ = write!(burn_text, " · {}", usd(c));
+        }
         let th = &scale.thresholds;
         let burn_tooltip = match (cockpit.burn, cockpit.burn_pct) {
             (Some(b), Some(p)) => format!(
@@ -676,8 +720,29 @@ impl Row {
             .map(|p| p.max(0.0));
         let burn_pct_text = burn_pct.map_or_else(|| DASH.to_string(), pct_short);
         let cache_pct = cockpit.cache_hit.map(|c| format!("{:.0}%", c * 100.0));
-        let cache_text = format!("cache {}", cache_pct.as_deref().unwrap_or(DASH));
-        let cache_tooltip = match cockpit.cache_hit {
+        // The TTL clock: the countdown in the cell, the re-cache cost in the
+        // tooltip. The tick redraws the row, so minutes are fine-grained enough.
+        let ttl_left = cockpit
+            .cache_expires_at_ms
+            .zip(scale.now_ms)
+            .map(|(end, now)| end.saturating_sub(now));
+        let mut cache_text = format!("cache {}", cache_pct.as_deref().unwrap_or(DASH));
+        if let Some(left) = ttl_left {
+            let _ = write!(cache_text, " · {}", ttl_text(left));
+        }
+        let misses = cockpit.cache_miss_turns;
+        if misses > 0 {
+            let _ = write!(
+                cache_text,
+                " · {misses} miss{}",
+                if misses == 1 { "" } else { "es" }
+            );
+        }
+        let recache_usd = cockpit
+            .recache_usd
+            .map(|v| format!(" (~{})", usd(v)))
+            .unwrap_or_default();
+        let mut cache_tooltip = match cockpit.cache_hit {
             Some(c) => format!(
                 "Prompt cache hit {:.1}%: cache reads over all input tokens",
                 c * 100.0
@@ -685,12 +750,42 @@ impl Row {
             None if cockpit.verdict.is_some() => "Prompt cache hit: no input tokens yet".into(),
             None => "Prompt cache hit: no cockpit data yet".into(),
         };
-        let handoff_text = format!(
+        match ttl_left {
+            Some(0) => {
+                let _ = write!(
+                    cache_tooltip,
+                    "\nThe cache is cold: the next request writes {} weighted tokens again{recache_usd}",
+                    human(cockpit.recache_tokens)
+                );
+            }
+            Some(left) => {
+                let _ = write!(
+                    cache_tooltip,
+                    "\nCache {} (TTL restarted by the last request that used it); \
+                     re-caching costs {} weighted tokens{recache_usd}",
+                    ttl_text(left),
+                    human(cockpit.recache_tokens)
+                );
+            }
+            None => {}
+        }
+        if misses > 0 {
+            let _ = write!(
+                cache_tooltip,
+                "\n{misses} cache-miss turn{}: context written again instead of read back",
+                if misses == 1 { "" } else { "s" }
+            );
+        }
+        let mut handoff_text = format!(
             "handoff {}",
             cockpit
                 .handoff_age_min
                 .map_or_else(|| DASH.to_string(), age)
         );
+        let turns_word = |n: u64| if n == 1 { "turn" } else { "turns" };
+        if let Some(f) = cockpit.forecast {
+            let _ = write!(handoff_text, " · ~{} {}", f.turns, turns_word(f.turns));
+        }
         let handoff_spoken = match (cockpit.handoff_age_min, cockpit.verdict) {
             (Some(m), _) => format!("last handoff {}", age_spoken(m)),
             (None, Some(_)) => "no handoff in this project".to_string(),
@@ -704,6 +799,29 @@ impl Row {
             }
             _ => "Handoff: no cockpit data yet".to_string(),
         };
+        let mut handoff_tooltip = handoff_tooltip;
+        if let Some(f) = cockpit.forecast {
+            let line = th.handoff_now;
+            let _ = if f.turns == 0 {
+                write!(
+                    handoff_tooltip,
+                    "\nAt the handoff line ({line}% of the window)"
+                )
+            } else {
+                write!(
+                    handoff_tooltip,
+                    "\n~{} {} to handoff ({line}% of the window) at the current growth: \
+                     ~{} weighted tokens{}",
+                    f.turns,
+                    turns_word(f.turns),
+                    human(f.weighted),
+                    f.usd
+                        .filter(|v| v.is_finite())
+                        .map(|v| format!(", ~{}", usd(v)))
+                        .unwrap_or_default()
+                )
+            };
+        }
 
         let open = ov.and_then(|o| o.tool_calls_open);
         let tools_text = format!(
@@ -748,9 +866,21 @@ impl Row {
         let a11y_label = if mux {
             format!("{name}, {agent} multiplexer, memory {mem_text}")
         } else if cockpit.verdict.is_some() {
+            let mut extra = String::new();
+            if let Some(f) = cockpit.forecast.filter(|f| f.turns > 0) {
+                let _ = write!(
+                    extra,
+                    ", about {} {} to handoff",
+                    f.turns,
+                    turns_word(f.turns)
+                );
+            }
+            if let Some(left) = ttl_left {
+                let _ = write!(extra, ", cache {}", ttl_text(left));
+            }
             format!(
                 "{name}, {agent}, {status}, recommendation {}, {handoff_spoken}, \
-                 context {ctx_spoken}, burn {burn_spoken}, cache hit {}, memory {mem_text}",
+                 context {ctx_spoken}, burn {burn_spoken}, cache hit {}{extra}, memory {mem_text}",
                 rec_spoken(rec),
                 cache_pct.as_deref().unwrap_or("unknown"),
             )
@@ -1214,6 +1344,7 @@ mod tests {
             mem_total: mem,
             swap_total: swap,
             thresholds: th(&[]),
+            now_ms: None,
         }
     }
 
@@ -1399,5 +1530,142 @@ mod tests {
             "{}",
             r.a11y_label
         );
+    }
+
+    // --- cache economics: TTL countdown, misses, forecast, USD --------------
+
+    const T0: u64 = 1_791_000_000_000;
+
+    /// A Claude session on Opus 5.5 whose cache was last used at `T0`.
+    fn cached(cost_usd: Option<f64>, misses: u32) -> Session {
+        use agentcenter_core::cockpit::{Cockpit, Tokens, cache_weights};
+        let t = Tokens {
+            input: 10_000,
+            cache_write: 400_000,
+            cache_read: 4_000_000,
+            output: 22_000,
+            ctx: 600_000,
+            ctx_first: 100_000,
+            turns: 11,
+            requests: 11,
+            window: 1_000_000,
+            weights: cache_weights(Some("claude-opus-5-5")),
+            cache_at_ms: Some(T0),
+            cache_miss_turns: misses,
+            cost_usd,
+            ..Default::default()
+        };
+        let mut s = session();
+        s.overlay = Some(SessionOverlay {
+            cockpit: Some(Cockpit::compute(&th(&[]), &t, None, Some(("h.md", 35.0)))),
+            ..SessionOverlay::default()
+        });
+        s
+    }
+
+    fn at(s: &Session, now_ms: u64) -> Row {
+        let sc = Scale {
+            now_ms: Some(now_ms),
+            ..scale(None, None)
+        };
+        Row::from_session_in(s, IoStallSource::Delayacct, None, &sc)
+    }
+
+    #[test]
+    fn ttl_countdown_reads_cache_cold_in() {
+        assert_eq!(ttl_text(200_000), "cold in 3m");
+        assert_eq!(ttl_text(60_000), "cold in 1m");
+        assert_eq!(ttl_text(59_000), "cold in 59s");
+        assert_eq!(ttl_text(3_540_000), "cold in 59m");
+        assert_eq!(ttl_text(0), "cold");
+    }
+
+    #[test]
+    fn cache_cell_counts_down_to_cold_and_prices_the_recache() {
+        let s = cached(None, 0);
+        let r = at(&s, T0 + 100_000);
+        assert_eq!(r.cache_text, "cache 91% · cold in 3m");
+        assert!(
+            r.cache_tooltip
+                .contains("re-caching costs 750.0k weighted tokens"),
+            "{}",
+            r.cache_tooltip
+        );
+        assert!(!r.cache_tooltip.contains('$'), "no cost-state, no USD");
+        let cold = at(&s, T0 + 400_000);
+        assert_eq!(cold.cache_text, "cache 91% · cold");
+        assert!(
+            cold.cache_tooltip.contains("The cache is cold"),
+            "{}",
+            cold.cache_tooltip
+        );
+        assert!(
+            cold.a11y_label.contains("cache cold"),
+            "{}",
+            cold.a11y_label
+        );
+    }
+
+    #[test]
+    fn cache_cell_counts_the_miss_turns() {
+        let r = at(&cached(None, 3), T0);
+        assert_eq!(r.cache_text, "cache 91% · cold in 5m · 3 misses");
+        assert!(
+            r.cache_tooltip.contains("3 cache-miss turns"),
+            "{}",
+            r.cache_tooltip
+        );
+        assert_eq!(
+            at(&cached(None, 1), T0).cache_text,
+            "cache 91% · cold in 5m · 1 miss"
+        );
+    }
+
+    #[test]
+    fn forecast_shows_the_turns_to_handoff() {
+        let r = at(&cached(None, 0), T0);
+        assert_eq!(r.handoff_text, "handoff 35m · ~6 turns");
+        assert!(
+            r.handoff_tooltip.contains("~6 turns to handoff"),
+            "{}",
+            r.handoff_tooltip
+        );
+        assert!(!r.handoff_tooltip.contains('$'), "{}", r.handoff_tooltip);
+        assert!(
+            r.a11y_label.contains("6 turns to handoff"),
+            "{}",
+            r.a11y_label
+        );
+    }
+
+    #[test]
+    fn usd_appears_only_with_a_cost_state() {
+        let r = at(&cached(Some(8.2), 0), T0);
+        assert_eq!(r.burn_text, "burn 820.0k · $8.20");
+        assert!(r.handoff_tooltip.contains("~$6.5"), "{}", r.handoff_tooltip);
+        assert!(r.cache_tooltip.contains("~$7.50"), "{}", r.cache_tooltip);
+        let none = at(&cached(None, 0), T0);
+        assert_eq!(none.burn_text, "burn 820.0k");
+    }
+
+    #[test]
+    fn sessions_without_cache_economics_keep_the_old_texts() {
+        use agentcenter_core::cockpit::{Cockpit, Tokens};
+        let t = Tokens {
+            input: 1_000,
+            cache_read: 3_000,
+            ctx: 4_000,
+            window: 1_000_000,
+            ..Default::default()
+        };
+        let mut s = session();
+        s.overlay = Some(SessionOverlay {
+            cockpit: Some(Cockpit::compute(&th(&[]), &t, None, None)),
+            ..SessionOverlay::default()
+        });
+        let r = at(&s, T0);
+        assert_eq!(r.cache_text, "cache 75%");
+        assert_eq!(r.handoff_text, "handoff \u{2014}");
+        assert_eq!(r.burn_text, "burn 1.3k");
     }
 }

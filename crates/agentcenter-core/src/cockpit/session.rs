@@ -7,14 +7,25 @@
 //! idade do handoff de [`super::HandoffIndex`]. O LOOP (C23) vem de
 //! [`Loops`], as ultimas chamadas de ferramenta do transcript.
 
-use super::{LOOP_REPEATS, Reason, Recommendation, Thresholds, cache_hit, ctx_pct};
+use super::{
+    CacheWeights, Forecast, LOOP_REPEATS, Reason, Recommendation, Thresholds, cache_hit, ctx_pct,
+};
 use serde::{Deserialize, Serialize};
 
 /// Tamanho maximo de [`Cockpit::handoff_name`], em caracteres.
 pub const HANDOFF_NAME_MAX: usize = 120;
 
+/// Cache TTL of a 5m write, in ms.
+pub const TTL_5M_MS: u64 = 5 * 60_000;
+/// Cache TTL of a 1h write, in ms.
+pub const TTL_1H_MS: u64 = 60 * 60_000;
+
 /// Tokens de um transcript, crus, como o script os acumula.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+///
+/// `Eq` holds although two fields are floats: the weights come from the
+/// price table and `cost_usd` from a total the parser keeps only when finite
+/// and non-negative, so no NaN reaches here.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Tokens {
     /// Entrada sem cache.
     pub input: u64,
@@ -27,6 +38,54 @@ pub struct Tokens {
     pub window: u64,
     /// A janela nao veio do transcript (ou o contexto passou dela).
     pub window_inferred: bool,
+    /// Part of `cache_write` written with the 1h TTL (<= `cache_write`).
+    pub cache_write_1h: u64,
+    /// The last cache write used the 1h TTL.
+    pub cache_1h: bool,
+    /// Cache weights of the session's model ([`super::cache_weights`]).
+    pub weights: CacheWeights,
+    /// Last request that read or wrote the cache (ms since the epoch): a hit
+    /// refreshes the TTL, so the clock restarts there.
+    pub cache_at_ms: Option<u64>,
+    /// Requests that missed the cache ([`super::is_cache_miss`]), skipping the
+    /// first one and the first after each compaction.
+    pub cache_miss_turns: u32,
+    /// Context of the first request since the last compaction.
+    pub ctx_first: u64,
+    /// Requests since the last compaction (the first one included).
+    pub turns: u64,
+    /// Requests in the whole transcript.
+    pub requests: u64,
+    /// Last cost-state `totalCostUSD`; interactive transcripts lack it.
+    pub cost_usd: Option<f64>,
+}
+
+impl Eq for Tokens {}
+
+impl Tokens {
+    /// TTL of the last cache write.
+    pub fn cache_ttl_ms(&self) -> u64 {
+        if self.cache_1h { TTL_1H_MS } else { TTL_5M_MS }
+    }
+
+    /// When the cache lapses (ms since the epoch); `None` without cache use.
+    pub fn cache_expires_at_ms(&self) -> Option<u64> {
+        self.cache_at_ms
+            .map(|at| at.saturating_add(self.cache_ttl_ms()))
+    }
+
+    /// Ms until the cache lapses at `now_ms`, 0 once lapsed, never more than
+    /// the TTL (a clock behind the transcript); `None` without cache use.
+    pub fn cache_ttl_left_ms(&self, now_ms: u64) -> Option<u64> {
+        self.cache_expires_at_ms()
+            .map(|end| end.saturating_sub(now_ms).min(self.cache_ttl_ms()))
+    }
+
+    /// Weighted tokens to write the current context into the cache again,
+    /// at the write weight of the TTL in use.
+    pub fn recache_tokens(&self) -> u64 {
+        (self.ctx as f64 * self.weights.write(self.cache_1h)) as u64
+    }
 }
 
 /// Sinal de loop (C23): o `loops()` do script sobre as ultimas
@@ -96,6 +155,27 @@ pub struct Cockpit {
     pub repeated_max: u32,
     pub recommendation: Recommendation,
     pub reasons: Vec<Reason>,
+    /// When the prompt cache lapses (ms since the epoch); `None` without
+    /// cache use. JSON without the field reads `None`.
+    #[serde(default)]
+    pub cache_expires_at_ms: Option<u64>,
+    /// Weighted tokens to re-cache the context ([`Tokens::recache_tokens`]);
+    /// 0 without cache use.
+    #[serde(default)]
+    pub recache_tokens: u64,
+    /// The same in USD at the session's measured rate; `None` without a
+    /// cost-state total.
+    #[serde(default)]
+    pub recache_usd: Option<f64>,
+    /// [`Tokens::cache_miss_turns`].
+    #[serde(default)]
+    pub cache_miss_turns: u32,
+    /// Turns and cost to the handoff line ([`Thresholds::forecast`]).
+    #[serde(default)]
+    pub forecast: Option<Forecast>,
+    /// Last cost-state total of the transcript, USD.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
 }
 
 impl Cockpit {
@@ -118,14 +198,10 @@ impl Cockpit {
         idle_min: Option<f64>,
         handoff: Option<(&str, f64)>,
     ) -> Self {
-        let c = th.contas(
-            t.input,
-            t.cache_write,
-            t.cache_read,
-            t.output,
-            t.ctx,
-            t.window,
-        );
+        let c = th.contas_for(t);
+        let rate = th.usd_per_weighted(t);
+        // Without a cache clock there is no cache to lose.
+        let recache_tokens = t.cache_at_ms.map_or(0, |_| t.recache_tokens());
         let age = handoff.map(|(_, age)| age);
         let (recommendation, reasons) =
             th.recommend(ctx_pct(t.ctx, t.window), &c, idle_min, age, loops.repeats());
@@ -149,6 +225,12 @@ impl Cockpit {
             repeated_max: loops.repeated_max,
             recommendation,
             reasons,
+            cache_expires_at_ms: t.cache_expires_at_ms(),
+            recache_tokens,
+            recache_usd: rate.map(|r| r * recache_tokens as f64),
+            cache_miss_turns: t.cache_miss_turns,
+            forecast: th.forecast(t),
+            cost_usd: t.cost_usd.filter(|c| c.is_finite() && *c >= 0.0),
         }
     }
 }

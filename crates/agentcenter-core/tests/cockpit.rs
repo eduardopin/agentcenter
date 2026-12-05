@@ -414,6 +414,7 @@ fn tokens(ctx: u64) -> Tokens {
         ctx,
         window: 1_000_000,
         window_inferred: false,
+        ..Default::default()
     }
 }
 

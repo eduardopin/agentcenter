@@ -12,9 +12,17 @@
 //! Do bloco sao lidos `type` e o id; do `tool_use`, tambem `name` e `input`,
 //! que viram so o hash do sinal de loop ([`tools::call_key`], C23, com o
 //! `input or {}` do script). `content` nao.
+//!
+//! Cache economics: `usage.cache_creation.ephemeral_1h_input_tokens` splits
+//! the 1h writes out of `cache_creation_input_tokens` (the last write decides
+//! the TTL); every request that reads or writes the cache restarts its clock;
+//! a `system` line with `subtype: compact_boundary` starts a new segment
+//! (turns, first context, and no cache-miss on the request after it); a
+//! `cost-state` line carries `totalCostUSD`, the last one wins.
 
 use super::tools::{self, Args, Empty};
 use super::{Usage, lenient, parse_line};
+use crate::cockpit;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +34,10 @@ struct Line {
     timestamp: Option<String>,
     #[serde(rename = "requestId", default, deserialize_with = "lenient::string")]
     request_id: Option<String>,
+    #[serde(default, deserialize_with = "lenient::string")]
+    subtype: Option<String>,
+    #[serde(rename = "totalCostUSD", default, deserialize_with = "lenient::float")]
+    total_cost_usd: Option<f64>,
     #[serde(default, deserialize_with = "lenient::object")]
     message: Option<Message>,
 }
@@ -65,6 +77,15 @@ struct Tokens {
     cache_read_input_tokens: u64,
     #[serde(default, deserialize_with = "lenient::count")]
     output_tokens: u64,
+    #[serde(default, deserialize_with = "lenient::object")]
+    cache_creation: Option<Split>,
+}
+
+/// `usage.cache_creation`: the write split by TTL.
+#[derive(Deserialize)]
+struct Split {
+    #[serde(default, deserialize_with = "lenient::count")]
+    ephemeral_1h_input_tokens: u64,
 }
 
 /// Aplica uma linha do transcript.
@@ -73,6 +94,19 @@ pub fn feed(line: &[u8], u: &mut Usage) {
         return;
     };
     let at = u.set_timestamp(d.timestamp.as_deref());
+    match d.kind.as_deref() {
+        Some("system") if d.subtype.as_deref() == Some("compact_boundary") => {
+            u.turns = 0;
+            return;
+        }
+        Some("cost-state") => {
+            if let Some(c) = d.total_cost_usd.filter(|c| c.is_finite() && *c >= 0.0) {
+                u.cost_usd = Some(c);
+            }
+            return;
+        }
+        _ => {}
+    }
     let Some(m) = d.message else {
         return;
     };
@@ -109,11 +143,27 @@ pub fn feed(line: &[u8], u: &mut Usage) {
         u.cache_write = u.cache_write.saturating_add(t.cache_creation_input_tokens);
         u.cache_read = u.cache_read.saturating_add(t.cache_read_input_tokens);
         u.output = u.output.saturating_add(t.output_tokens);
-        u.set_context(
-            t.input_tokens
-                .saturating_add(t.cache_creation_input_tokens)
-                .saturating_add(t.cache_read_input_tokens),
-        );
+        let (wr, rd) = (t.cache_creation_input_tokens, t.cache_read_input_tokens);
+        let one_hour = t
+            .cache_creation
+            .map_or(0, |c| c.ephemeral_1h_input_tokens)
+            .min(wr);
+        u.cache_write_1h = u.cache_write_1h.saturating_add(one_hour);
+        if wr > 0 {
+            u.cache_1h = one_hour > 0;
+        }
+        if wr > 0 || rd > 0 {
+            u.cache_at_ms = at.or(u.cache_at_ms);
+        }
+        let ctx = t.input_tokens.saturating_add(wr).saturating_add(rd);
+        // The first request of a segment writes its prefix: not a miss.
+        if u.turns == 0 {
+            u.ctx_first = ctx;
+        } else if cockpit::is_cache_miss(u.context, rd) {
+            u.cache_miss_turns = u.cache_miss_turns.saturating_add(1);
+        }
+        u.turns = u.turns.saturating_add(1);
+        u.set_context(ctx);
     }
 }
 
