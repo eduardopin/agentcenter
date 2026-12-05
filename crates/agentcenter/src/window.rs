@@ -474,7 +474,10 @@ impl Window {
         // The maps' strips turn on at 560 sp of window height or less. The
         // surface notifies on every resize, so nothing runs while idle. Its
         // height is read, not the widget's, which settles a frame later.
+        let dpi_signal: Rc<RefCell<Option<(gtk::Settings, gtk::glib::SignalHandlerId)>>> =
+            Rc::default();
         let mp = map.clone();
+        let dpi_on_realize = dpi_signal.clone();
         window.connect_realize(move |w| {
             let Some(surface) = w.surface() else { return };
             let feed = {
@@ -483,6 +486,24 @@ impl Window {
             };
             feed(&surface);
             surface.connect_height_notify(feed);
+            if let Some(settings) = gtk::Settings::default() {
+                if let Some((prev_settings, prev_id)) = dpi_on_realize.borrow_mut().take() {
+                    prev_settings.disconnect(prev_id);
+                }
+                let weak_surface = surface.downgrade();
+                let weak_mp = Rc::downgrade(&mp);
+                let id = settings.connect_gtk_xft_dpi_notify(move |_| {
+                    if let (Some(s), Some(m)) = (weak_surface.upgrade(), weak_mp.upgrade()) {
+                        m.set_height_sp(f64::from(s.height()) / text_scale());
+                    }
+                });
+                *dpi_on_realize.borrow_mut() = Some((settings, id));
+            }
+        });
+        window.connect_unrealize(move |_| {
+            if let Some((settings, id)) = dpi_signal.borrow_mut().take() {
+                settings.disconnect(id);
+            }
         });
 
         // Any dialog the window shows (confirmations, the delay-accounting

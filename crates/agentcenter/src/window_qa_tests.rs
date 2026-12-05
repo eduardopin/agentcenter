@@ -967,9 +967,55 @@ fn the_maps_follow_the_window_height_across_the_560_sp_threshold() {
     });
 }
 
+/// Changing `gtk-xft-dpi` changes `height_sp` even when the surface pixel
+/// height stays constant, so the maps tier must switch without a resize.
+#[test]
+fn the_maps_follow_text_scale_changes_without_a_window_resize() {
+    gtk::test_synced(|| {
+        struct DpiGuard {
+            settings: gtk::Settings,
+            prev: i32,
+        }
+        impl Drop for DpiGuard {
+            fn drop(&mut self) {
+                self.settings.set_gtk_xft_dpi(self.prev);
+            }
+        }
+        let window = open(
+            "io.agentcenter.LayoutTextScaleFollowQA",
+            1800,
+            700,
+            &tipico(),
+        );
+        let settings = gtk::Settings::default().expect("default settings");
+        let _guard = DpiGuard {
+            prev: settings.gtk_xft_dpi(),
+            settings: settings.clone(),
+        };
+        settings.set_gtk_xft_dpi(96 * 1024);
+        assert!(
+            settle_until(|| mapped_tokens_and_memory(&window) == (true, true)),
+            "at 1.0x text scale an 1800x700 window shows both maps"
+        );
+        settings.set_gtk_xft_dpi(144 * 1024);
+        assert!(
+            settle_until(|| mapped_tokens_and_memory(&window) == (false, false)),
+            "at 1.5x text scale (1200x467 sp) the maps must switch to strips without resizing"
+        );
+        settings.set_gtk_xft_dpi(96 * 1024);
+        assert!(
+            settle_until(|| mapped_tokens_and_memory(&window) == (true, true)),
+            "returning to 1.0x text scale must bring both maps back without resizing"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
 /// The height reaches the maps from a signal, not from a callback run on
 /// every frame: that callback kept the GPU clock awake while idle (3.35 %
-/// of a core against a 2 % budget).
+/// of a core against a 2 % budget). `window.rs` must not register any
+/// `add_tick_callback(`.
 #[test]
 fn the_height_check_registers_no_per_frame_tick_callback() {
     let source = include_str!("window.rs");
@@ -980,11 +1026,14 @@ fn the_height_check_registers_no_per_frame_tick_callback() {
         })
         .collect();
     assert!(!sets.is_empty(), "window.rs still feeds the maps a height");
-    for i in sets {
-        let near = &lines[i.saturating_sub(8)..=i];
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") {
+            continue;
+        }
         assert!(
-            !near.iter().any(|l| l.contains("add_tick_callback")),
-            "line {}: the height is fed from a per-frame tick callback",
+            !line.contains("add_tick_callback("),
+            "line {}: window.rs must not register a per-frame tick callback",
             i + 1
         );
     }
