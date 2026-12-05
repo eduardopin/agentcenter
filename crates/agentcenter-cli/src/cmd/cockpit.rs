@@ -871,8 +871,13 @@ mod tests {
 
     #[test]
     fn sample_gives_up_with_the_last_tick_when_the_deadline_passes_between_ticks() {
-        let snap = sample_with(fake_tick(vec![], vec![1; 1000]), MS(1), MS(20), MS(150)).unwrap();
-        assert!(snap.summary.cockpit_pending == 1 && snap.taken_at_ms > 2);
+        let snap = sample_with(fake_tick(vec![], vec![1; 1000]), MS(1), MS(5), MS(300)).unwrap();
+        assert!(
+            snap.summary.cockpit_pending == 1 && snap.taken_at_ms > 2 && snap.taken_at_ms < 1000,
+            "pending={} taken_at_ms={}",
+            snap.summary.cockpit_pending,
+            snap.taken_at_ms
+        );
     }
 
     #[test]
