@@ -1917,7 +1917,9 @@ mod tests {
     fn cc2_view_button_hands_over_its_own_link_and_button_and_survives_a_refresh() {
         gtk::test_synced(|| {
             adw::init().expect("GTK display (Broadway)");
-            let (page, win, snap) = shown("tipico-40.json");
+            load_css();
+            let page = ReclaimPage::new();
+            let snap = fixture("tipico-40.json");
             let seen: Rc<RefCell<Vec<(bool, gtk::Button)>>> = Rc::default();
             let log = seen.clone();
             let reference = snap.clone();
@@ -1925,8 +1927,15 @@ mod tests {
                 log.borrow_mut()
                     .push((link.matches(&reference), button.clone()));
             });
+            for _ in 0..WINDOW_TICKS {
+                page.observe(&snap);
+            }
+            let win = adw::Window::new();
+            win.set_default_size(1000, 700);
+            win.set_content(Some(&page.widget));
+            win.present();
             page.refresh(None);
-            settle(100);
+            settle(300);
             let views: Vec<gtk::Button> =
                 page.inner.rows.borrow().iter().map(|r| r.view.clone()).collect();
             assert!(views.len() >= 2);
