@@ -9,7 +9,12 @@ tarball="$(cd "$(dirname "$tarball")" && pwd)/$(basename "$tarball")"
 dist="${RELEASE_DIST:-dist}"
 
 APP_ID=io.github.eduardopin.AgentCenter
-version="$(basename "$tarball" | sed -E 's/^agentcenter-(.+)-[^-]+-linux\.tar\.gz$/\1/')"
+tarball_name="$(basename "$tarball")"
+if ! [[ "$tarball_name" =~ ^agentcenter-(.+)-[^-]+-linux\.tar\.gz$ ]]; then
+    echo "release-deb: invalid tarball filename: $tarball_name" >&2
+    exit 2
+fi
+version="${BASH_REMATCH[1]}"
 deb_version="${version/-/\~}"
 case "$(uname -m)" in
     x86_64) arch=amd64 ;;
@@ -33,6 +38,19 @@ install -d "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/doc/agentcenter" \
     "$pkg/usr/share/glib-2.0/schemas" "$pkg/usr/share/man/man1"
 install -m 0755 "$src/agentcenter" "$src/agentcenter-cli" "$pkg/usr/bin/"
 install -m 0644 "$src/THIRD_PARTY_LICENSES.html" "$src/LICENSE" "$src/NOTICE" "$pkg/usr/share/doc/agentcenter/"
+cat > "$pkg/usr/share/doc/agentcenter/copyright" <<'COPYRIGHT'
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: AgentCenter
+Source: https://github.com/eduardopin/agentcenter
+
+Files: *
+Copyright: AgentCenter contributors
+License: AGPL-3.0-or-later
+ See /usr/share/doc/agentcenter/LICENSE, /usr/share/doc/agentcenter/NOTICE,
+ and /usr/share/doc/agentcenter/THIRD_PARTY_LICENSES.html for the full
+ license text and bundled third-party notices.
+COPYRIGHT
+chmod 0644 "$pkg/usr/share/doc/agentcenter/copyright"
 install -m 0644 "$root/data/$APP_ID.desktop" "$pkg/usr/share/applications/"
 install -m 0644 "$root/data/$APP_ID.metainfo.xml" "$pkg/usr/share/metainfo/"
 install -m 0644 "$root/data/$APP_ID.gschema.xml" "$pkg/usr/share/glib-2.0/schemas/"

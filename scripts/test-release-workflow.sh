@@ -149,7 +149,8 @@ for path in ./usr/bin/agentcenter ./usr/bin/agentcenter-cli \
     ./usr/share/applications/io.github.eduardopin.AgentCenter.desktop \
     ./usr/share/metainfo/io.github.eduardopin.AgentCenter.metainfo.xml \
     ./usr/share/glib-2.0/schemas/io.github.eduardopin.AgentCenter.gschema.xml \
-    ./usr/share/doc/agentcenter/THIRD_PARTY_LICENSES.html; do
+    ./usr/share/doc/agentcenter/THIRD_PARTY_LICENSES.html \
+    ./usr/share/doc/agentcenter/copyright; do
     echo "$listing" | grep -Eq "[[:space:]]${path}\$" || fail ".deb does not list $path"
 done
 echo "$listing" | grep -E '[[:space:]]\./usr/bin/agentcenter$' | grep -q '^-rwxr-xr-x root/root' \
@@ -183,6 +184,27 @@ if ! RELEASE_SKIP_BUILD=1 RELEASE_DIST="$dist" CARGO_TARGET_DIR="$work/none" \
     cat "$work/paths.log"; fail "test-release-paths.sh fails on a clean dist"
 fi
 grep -q 'strings on the .deb' "$work/paths.log" || fail "test-release-paths.sh does not look inside the .deb"
+
+echo "release workflow: stale dist files and invalid tarball names"
+mkdir -p "$work/dist-stale"
+printf 'stale-tar\n' > "$work/dist-stale/agentcenter-0.0.1-x86_64-linux.tar.gz"
+printf 'stale-deb\n' > "$work/dist-stale/agentcenter_0.0.1_amd64.deb"
+CARGO_TARGET_DIR="$work/target" RELEASE_DIST="$work/dist-stale" SOURCE_DATE_EPOCH=1700000000 \
+    bash scripts/release.sh --package-only >/dev/null 2>&1 \
+    || fail "release.sh failed when dist held stale files"
+if grep -q '0\.0\.1' "$work/dist-stale/SHA256SUMS"; then
+    fail "SHA256SUMS included stale artifacts from dist"
+fi
+if [ -e "$work/dist-stale/agentcenter-0.0.1-x86_64-linux.tar.gz" ] || [ -e "$work/dist-stale/agentcenter_0.0.1_amd64.deb" ]; then
+    fail "release.sh left stale artifacts in dist"
+fi
+cp "$tarball" "$work/not-a-release.tar.gz"
+if RELEASE_DIST="$work/dist-bad-name" bash scripts/release-deb.sh "$work/not-a-release.tar.gz" >/dev/null 2>&1; then
+    fail "release-deb.sh accepted a tarball with an unexpected filename"
+fi
+rc=0
+RELEASE_DIST="$work/dist-bad-name" bash scripts/release-deb.sh "$work/not-a-release.tar.gz" >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] || fail "release-deb.sh exited $rc instead of 2 on an unexpected tarball filename"
 
 if [ "$fails" -ne 0 ]; then
     echo "FAIL ($fails)"

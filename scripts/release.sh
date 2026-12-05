@@ -14,10 +14,13 @@ if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
     fi
 fi
 
+rm -f "$dist"/agentcenter-*.tar.gz "$dist"/agentcenter_*.deb "$dist/SHA256SUMS"
 bash scripts/release-build.sh "$@"
 tarball="$(find "$dist" -maxdepth 1 -name 'agentcenter-*.tar.gz' | sort | tail -n1)"
 [ -n "$tarball" ] || { echo "release: no tarball in $dist" >&2; exit 1; }
 bash scripts/release-deb.sh "$tarball"
+deb="$(find "$dist" -maxdepth 1 -name 'agentcenter_*.deb' | sort | tail -n1)"
+[ -n "$deb" ] || { echo "release: no .deb in $dist" >&2; exit 1; }
 
-(cd "$dist" && LC_ALL=C sha256sum agentcenter-*.tar.gz agentcenter_*.deb > SHA256SUMS)
+(cd "$dist" && LC_ALL=C sha256sum "$(basename "$tarball")" "$(basename "$deb")" > SHA256SUMS)
 echo "release: $dist/SHA256SUMS"
