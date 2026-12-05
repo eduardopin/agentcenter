@@ -7,6 +7,7 @@ pub mod briefing;
 pub mod cockpit;
 pub mod control;
 pub mod fixture;
+pub mod graphify;
 pub mod history;
 pub mod insights;
 pub mod machine;
