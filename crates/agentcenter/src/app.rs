@@ -8,8 +8,9 @@ use adw::prelude::*;
 use agentcenter_core::{ProcRoot, Registry, Sampler, SamplerConfig};
 use futures_util::StreamExt;
 use gtk::{gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Id da aplicacao (D-Bus, .desktop, metainfo, icone).
@@ -70,33 +71,54 @@ fn follow_style(provider: &gtk::CssProvider, style: &adw::StyleManager) {
     });
 }
 
+type OnceCallback = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+
+fn attach_after_paint(window: &adw::ApplicationWindow, callback: OnceCallback) {
+    if callback.borrow().is_none() {
+        return;
+    }
+    let Some(clock) = window.frame_clock() else {
+        if let Some(cb) = callback.borrow_mut().take() {
+            glib::idle_add_local_once(cb);
+        }
+        return;
+    };
+    let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+    let handler_cb = Rc::clone(&handler);
+    let id = clock.connect_after_paint(move |clock| {
+        if let Some(id) = handler_cb.borrow_mut().take() {
+            clock.disconnect(id);
+        }
+        if let Some(cb) = callback.borrow_mut().take() {
+            glib::idle_add_local_once(cb);
+        }
+    });
+    *handler.borrow_mut() = Some(id);
+}
+
+/// Runs `f` once on the main loop right after `window` finishes painting its
+/// first frame, disconnecting the frame-clock handler immediately.
+pub(crate) fn after_first_paint(window: &adw::ApplicationWindow, f: impl FnOnce() + 'static) {
+    let callback: OnceCallback = Rc::new(RefCell::new(Some(Box::new(f))));
+    if window.is_realized() {
+        attach_after_paint(window, callback);
+    } else {
+        window.connect_realize(move |w| attach_after_paint(w, Rc::clone(&callback)));
+    }
+}
+
 pub fn run(main_start: Instant) -> glib::ExitCode {
-    // O sampler sobe antes do GTK: o primeiro tick (que le o smaps_rollup de
-    // todos os processos de sessao) corre enquanto a janela e montada. No modo
-    // fixture (scripts/capture-gui.sh) nao ha sampler: o feed repete o arquivo.
-    // A selecao da lista vai ao sampler pelo `feed::Selection` (C11); no modo
-    // fixture nao ha sampler e ela nao vai a lugar nenhum.
-    // C19: o intervalo vem do GSettings (sem schema, 1 s), e o frame leva o
-    // historico para as faixas do detalhe.
     let prefs = Prefs::load();
-    let feed = match feed::Fixture::from_env() {
-        Some(Ok(fixture)) => (feed::spawn(fixture, feed::Fixture::next), None),
+    let fixture = match feed::Fixture::from_env() {
+        Some(Ok(fixture)) => Some(fixture),
         Some(Err(e)) => {
             eprintln!("agentcenter: {}: {e}", feed::SNAPSHOT_ENV);
             return glib::ExitCode::from(2);
         }
-        None => {
-            let config = SamplerConfig {
-                interval: prefs.interval(),
-                ..SamplerConfig::default()
-            };
-            let handle =
-                Sampler::with_config(Registry::from_env(), config).spawn(ProcRoot::default(), true);
-            let (live, selection) = feed::Live::new(handle);
-            (feed::spawn(live, feed::Live::next), Some(selection))
-        }
+        None => None,
     };
-    let feed = RefCell::new(Some(feed));
+    let live = fixture.is_none();
+    let fixture = RefCell::new(fixture);
 
     let probe = Probe::from_env(main_start);
     let mut flags = gio::ApplicationFlags::empty();
@@ -124,37 +146,65 @@ pub fn run(main_start: Instant) -> glib::ExitCode {
         crate::menu::install(app, &p, capturing);
     });
 
+    let activated = Cell::new(false);
     app.connect_activate(move |app| {
-        if let Some(w) = app.active_window() {
+        if let Some(w) = app
+            .active_window()
+            .or_else(|| app.windows().into_iter().next())
+        {
             w.present();
             return;
         }
-        let Some(((latest, mut wake), selection)) = feed.take() else {
+        if activated.replace(true) {
             return;
-        };
-        let live = selection.is_some();
+        }
+        let selection = live.then(|| Arc::new(feed::Selection::default()));
         if let Some(s) = &selection {
-            let s = s.clone();
+            let s = Arc::clone(s);
             prefs.connect_interval(move |d| s.request_interval(d));
         }
+        let selection_for_win = selection.clone();
         let win = Rc::new(Window::new(app, live, &prefs, move |pid| {
-            if let Some(s) = &selection {
+            if let Some(s) = &selection_for_win {
                 s.request(pid);
             }
         }));
         let probe = probe.clone();
         probe.attach(&win.window, app);
-        let w = Rc::clone(&win);
-        glib::spawn_future_local(async move {
-            // Um aviso por slot cheio; o slot ja tem o frame mais novo.
-            while wake.next().await.is_some() {
-                if let Some(frame) = latest.take() {
-                    w.apply(frame);
-                    probe.data_applied();
-                }
+        let pending_fixture = fixture.take();
+        let interval = prefs.interval();
+        let probe_for_feed = probe.clone();
+        let window_handle = win.window.clone();
+        after_first_paint(&window_handle, move || {
+            if win.window.application().is_none() {
+                return;
             }
+            let (latest, mut wake) = match pending_fixture {
+                Some(f) => feed::spawn(f, feed::Fixture::next),
+                None => {
+                    let config = SamplerConfig {
+                        interval,
+                        ..SamplerConfig::default()
+                    };
+                    let handle = Sampler::with_config(Registry::from_env(), config)
+                        .spawn(ProcRoot::default(), true);
+                    let live_feed = feed::Live::with_selection(
+                        handle,
+                        selection.expect("live mode allocates selection"),
+                    );
+                    feed::spawn(live_feed, feed::Live::next)
+                }
+            };
+            glib::spawn_future_local(async move {
+                while wake.next().await.is_some() {
+                    if let Some(frame) = latest.take() {
+                        win.apply(frame);
+                        probe_for_feed.data_applied();
+                    }
+                }
+            });
         });
-        win.window.present();
+        window_handle.present();
     });
     app.run()
 }
