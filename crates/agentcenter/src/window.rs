@@ -223,7 +223,8 @@ impl Window {
         divider.set_valign(gtk::Align::Center);
         divider.set_margin_end(4);
         menus.append(&divider);
-        for (label, model) in crate::menu::parts() {
+        let menu_model = crate::menu::model();
+        for (label, model) in crate::menu::parts_of(&menu_model) {
             let button = gtk::MenuButton::builder()
                 .label(label)
                 .use_underline(true)
@@ -238,7 +239,7 @@ impl Window {
             .icon_name("open-menu-symbolic")
             .tooltip_text("Main Menu")
             .primary(true)
-            .menu_model(&crate::menu::model())
+            .menu_model(&menu_model)
             .visible(false)
             .build();
         headerbar.pack_end(&primary_menu);
@@ -264,6 +265,8 @@ impl Window {
         let narrow = Rc::new(Cell::new(false));
         let map = Rc::new(MapPage::new());
         let content = gtk::Stack::new();
+        content.set_hhomogeneous(false);
+        content.set_vhomogeneous(false);
         // The strips ask for more height than the paned top may take (a chip
         // per waiting session): the page scrolls instead of being cut off.
         // Automatic, so a page that fits shows no bar.
@@ -329,6 +332,8 @@ impl Window {
             .build();
 
         let stack = gtk::Stack::new();
+        stack.set_hhomogeneous(false);
+        stack.set_vhomogeneous(false);
         // O split nao propaga o expand dos filhos: sem isto lista e detalhe
         // ficavam na altura natural, com a janela vazia embaixo.
         stack.set_vexpand(true);

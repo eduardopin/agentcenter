@@ -98,10 +98,9 @@ pub fn model() -> gio::Menu {
     bar
 }
 
-/// The menu bar's three menus as (label with mnemonic, model), in bar order:
-/// the header shows them as buttons, built from the same [`model`].
-pub fn parts() -> Vec<(String, gio::MenuModel)> {
-    let bar = model();
+/// The menu bar's three menus as (label with mnemonic, model), in bar order,
+/// extracted from an already-built [`model`].
+pub fn parts_of(bar: &gio::Menu) -> Vec<(String, gio::MenuModel)> {
     (0..bar.n_items())
         .filter_map(|i| {
             let label = bar

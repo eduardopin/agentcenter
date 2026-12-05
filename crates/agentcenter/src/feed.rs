@@ -119,15 +119,17 @@ pub struct Live {
 }
 
 impl Live {
+    #[cfg(test)]
     pub fn new(handle: SamplerHandle) -> (Self, Arc<Selection>) {
         let selection = Arc::new(Selection::default());
         (
-            Self {
-                handle,
-                selection: Arc::clone(&selection),
-            },
+            Self::with_selection(handle, Arc::clone(&selection)),
             selection,
         )
+    }
+
+    pub fn with_selection(handle: SamplerHandle, selection: Arc<Selection>) -> Self {
+        Self { handle, selection }
     }
 
     pub fn next(&self) -> Option<Result<Frame, ReadError>> {

@@ -1039,6 +1039,65 @@ fn the_height_check_registers_no_per_frame_tick_callback() {
     }
 }
 
+/// Hidden stack pages (Detail and error StatusPage) must not be measured
+/// during the initial layout pass before the first frame paints.
+#[test]
+fn startup_stacks_are_not_homogeneous() {
+    gtk::test_synced(|| {
+        let window = open("io.agentcenter.StartupStacksQA", 1280, 800, &tipico());
+        assert!(
+            !window.stack.is_hhomogeneous() && !window.stack.is_vhomogeneous(),
+            "outer page stack must not measure hidden error status page on first layout"
+        );
+        let content_stack = descendants(window.split.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Stack>().ok())
+            .find(|s| s.child_by_name("overview").is_some() && s.child_by_name("detail").is_some())
+            .expect("overview/detail content stack");
+        assert!(
+            !content_stack.is_hhomogeneous() && !content_stack.is_vhomogeneous(),
+            "overview/detail stack must not measure hidden detail page on first layout"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+/// Deferred startup work registered via `app::after_first_paint` must not run
+/// before the window presents and must execute exactly once after painting.
+#[test]
+fn after_first_paint_runs_once_after_window_paints() {
+    gtk::test_synced(|| {
+        adw::init().expect("isolated Broadway display required");
+        let app = adw::Application::builder()
+            .application_id("io.agentcenter.AfterFirstPaintQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let window = Window::new(&app, false, &Prefs::from_source(None, None), |_| {});
+        let calls = Rc::new(Cell::new(0u32));
+        let counter = calls.clone();
+        crate::app::after_first_paint(&window.window, move || {
+            counter.set(counter.get() + 1);
+        });
+        assert_eq!(calls.get(), 0, "callback must not run before present");
+        window.window.present();
+        assert!(
+            settle_until(|| calls.get() == 1),
+            "callback must run after the first frame paints"
+        );
+        window.window.queue_draw();
+        settle();
+        assert_eq!(
+            calls.get(),
+            1,
+            "callback must run only once across repaints"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
 #[test]
 fn chips_verdict_and_reclaim_share_one_row_spanning_both_maps() {
     gtk::test_synced(|| {
