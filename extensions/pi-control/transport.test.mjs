@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, chmod, lstat, readFile, symlink, rm } from 'node:fs/promises';
+import { mkdtemp, chmod, lstat, readFile, symlink, rm, writeFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { connect } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { listenPrivate, privateDirectory } from './transport.mjs';
@@ -103,6 +104,39 @@ test('a process_starttime or session identity that differs is stale_instance', {
       assert.equal((await query(endpoint, { [key]: 'other' })).code, 'stale_instance', key);
     }
   } finally { await endpoint.close(); }
+});
+
+test('manifest session_file round-trips byte-equal for ASCII, spaces, unicode and lossy UTF-8 decoded OS filenames', { timeout: 10_000 }, async () => {
+  const scratch = await mkdtemp(`${runtime}/ac-path-`);
+  try {
+    await chmod(scratch, 0o700);
+    const rawName = Buffer.from([0x73, 0x2d, 0xff, 0x2e, 0x6a, 0x73, 0x6f, 0x6e, 0x6c]);
+    await writeFile(Buffer.concat([Buffer.from(`${scratch}/`), rawName]), '{}\n');
+    const [diskEntry] = await readdir(scratch);
+    const cases = [
+      '/synthetic/ascii-session.jsonl',
+      '/synthetic/dir with spaces/session 01.jsonl',
+      '/synthetic/sessão-日本語/π.jsonl',
+      join(scratch, diskEntry),
+    ];
+    for (const sessionFile of cases) {
+      const id = {
+        ...identity,
+        session_file: sessionFile,
+        expected: { ...identity.expected, sessionFile },
+      };
+      const endpoint = await listenPrivate(runtime, id);
+      try {
+        const published = JSON.parse(await readFile(endpoint.manifest, 'utf8'));
+        assert.deepEqual(
+          Buffer.from(published.session_file, 'utf8'),
+          Buffer.from(sessionFile, 'utf8'),
+          sessionFile
+        );
+        assert.equal(published.expected.sessionFile, sessionFile);
+      } finally { await endpoint.close(); }
+    }
+  } finally { await rm(scratch, { recursive: true, force: true }); }
 });
 
 test('frame limit is 16 KiB including the newline: exactly that is answered, one more byte is dropped', { timeout: 10_000 }, async () => {
