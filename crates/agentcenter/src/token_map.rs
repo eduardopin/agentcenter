@@ -1843,7 +1843,6 @@ mod tests {
                     sess(3, TileState::Idle, 0, None),
                 ],
                 taken_at_ms: 50_000,
-                ..Default::default()
             };
             map.set_input(input.clone());
             wait_allocated(&map);
