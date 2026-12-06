@@ -87,7 +87,9 @@ impl ReportedSession {
     fn is(&self, expected: AgentSession<'_>) -> bool {
         match (self, expected) {
             (Self::Id(a), AgentSession::Id(b)) => a == b,
-            (Self::Path(a), AgentSession::Path(b)) => a == b,
+            (Self::Path(a), AgentSession::Path(b)) => {
+                a.as_os_str().as_bytes() == b.as_os_str().as_bytes()
+            }
             _ => false,
         }
     }
