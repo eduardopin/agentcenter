@@ -585,3 +585,197 @@ fn git_runs_with_a_scrubbed_environment_and_pinned_arguments() {
         assert!(seen.contains(needle), "missing {needle} in {seen}");
     }
 }
+
+fn filter_attr_with_payload(dir: &Path) -> (PathBuf, TempDir) {
+    let scratch = TempDir::new("ac-graphify-payload").unwrap();
+    let (bin, marker) = marker_script(scratch.path());
+    fs::write(dir.join(".gitattributes"), "*.rs filter=x\n").unwrap();
+    touch(dir, "src/a.rs");
+    let section = format!("[filter \"x\"]\n\tclean = {}\n", bin.display());
+    fs::write(dir.join(".git/payload.cfg"), section).unwrap();
+    (marker, scratch)
+}
+
+#[test]
+fn filter_behind_include_path_is_refused_and_never_runs() {
+    let dir = repo_with_graph();
+    let (marker, _scratch) = filter_attr_with_payload(dir.path());
+    config(dir.path(), "include.path", "payload.cfg");
+    assert!(blast_radius(dir.path(), &default_opts(), &Cache::new()).is_none());
+    assert!(!marker.exists(), "included filter executed");
+}
+
+#[test]
+fn filter_behind_include_if_is_refused_and_never_runs() {
+    let dir = repo_with_graph();
+    let (marker, _scratch) = filter_attr_with_payload(dir.path());
+    config(dir.path(), "includeIf.onbranch:main.path", "payload.cfg");
+    assert!(blast_radius(dir.path(), &default_opts(), &Cache::new()).is_none());
+    assert!(!marker.exists(), "conditionally included filter executed");
+}
+
+#[test]
+fn filter_in_worktree_config_is_refused_and_never_runs() {
+    let dir = repo_with_graph();
+    let (marker, _scratch) = filter_attr_with_payload(dir.path());
+    config(dir.path(), "extensions.worktreeConfig", "true");
+    fs::rename(
+        dir.path().join(".git/payload.cfg"),
+        dir.path().join(".git/config.worktree"),
+    )
+    .unwrap();
+    assert!(blast_radius(dir.path(), &default_opts(), &Cache::new()).is_none());
+    assert!(!marker.exists(), "worktree-config filter executed");
+}
+
+fn rev(dir: &Path, spec: &str) -> String {
+    let out = Command::new("git")
+        .args(["rev-parse", spec])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn promisor_lazy_fetch_is_refused_and_upload_pack_never_runs() {
+    let dir = repo_with_graph();
+    let p = dir.path();
+    let scratch = TempDir::new("ac-graphify-payload").unwrap();
+    let marker = scratch.path().join("marker-ran");
+    let tree = rev(p, "HEAD^{tree}");
+    config(p, "extensions.partialClone", "origin");
+    config(p, "remote.origin.promisor", "true");
+    let url = scratch.path().join("absent-remote");
+    config(p, "remote.origin.url", url.to_str().unwrap());
+    let upload = format!("touch '{}';", marker.display());
+    config(p, "remote.origin.uploadpack", &upload);
+    fs::remove_file(p.join(".git/objects").join(&tree[..2]).join(&tree[2..])).unwrap();
+    touch(p, "src/a.rs");
+    assert!(blast_radius(p, &default_opts(), &Cache::new()).is_none());
+    assert!(!marker.exists(), "lazy fetch ran upload-pack");
+}
+
+#[test]
+fn transport_and_pager_keys_are_refused() {
+    for (key, value) in [
+        ("remote.origin.uploadpack", "true"),
+        ("remote.origin.receivepack", "true"),
+        ("remote.origin.promisor", "true"),
+        ("extensions.partialClone", "origin"),
+        ("core.sshCommand", "true"),
+        ("protocol.allow", "always"),
+        ("core.pager", "true"),
+        ("diff.external", "true"),
+        ("diff.x.command", "true"),
+    ] {
+        let dir = repo_with_graph();
+        config(dir.path(), key, value);
+        touch(dir.path(), "src/a.rs");
+        assert!(
+            blast_radius(dir.path(), &default_opts(), &Cache::new()).is_none(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn default_post_index_change_hook_never_runs() {
+    let dir = repo_with_graph();
+    let p = dir.path();
+    let scratch = TempDir::new("ac-graphify-payload").unwrap();
+    let marker = scratch.path().join("marker-ran");
+    let hook = p.join(".git/hooks/post-index-change");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    set_mtime(
+        &p.join("src/a.rs"),
+        SystemTime::now() + Duration::from_secs(5),
+    );
+    touch(p, "src/b.rs");
+    let index_before = fs::metadata(p.join(".git/index"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let got = blast_radius(p, &default_opts(), &Cache::new()).unwrap();
+    assert!(got.changed_files.contains(&"src/b.rs".to_string()));
+    assert!(!marker.exists(), "post-index-change hook executed");
+    let index_after = fs::metadata(p.join(".git/index"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(index_before, index_after, "index rewritten by the diff");
+}
+
+#[test]
+fn populated_submodule_filter_never_runs() {
+    let dir = repo_with_graph();
+    let p = dir.path();
+    let scratch = TempDir::new("ac-graphify-payload").unwrap();
+    let (bin, marker) = marker_script(scratch.path());
+    let sub = p.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q", "-b", "main"]);
+    fs::write(sub.join("f.txt"), "x\n").unwrap();
+    fs::write(sub.join(".gitattributes"), "* filter=x\n").unwrap();
+    git(&sub, &["add", "."]);
+    git(&sub, &["commit", "-q", "-m", "s"]);
+    config(&sub, "filter.x.clean", bin.to_str().unwrap());
+    git(p, &["add", "sub"]);
+    git(p, &["commit", "-q", "-m", "sub"]);
+    let _ = fs::remove_file(&marker);
+    fs::write(sub.join("f.txt"), "y\n").unwrap();
+    touch(p, "src/a.rs");
+    let got = blast_radius(p, &default_opts(), &Cache::new()).unwrap();
+    assert_eq!(got.changed_files, vec!["src/a.rs".to_string()]);
+    assert!(!marker.exists(), "submodule filter executed");
+}
+
+#[test]
+fn staged_rename_reports_both_paths_and_dependents_of_the_old_path() {
+    let dir = repo_with_graph();
+    git(dir.path(), &["mv", "src/a.rs", "src/z.rs"]);
+    let got = blast_radius(dir.path(), &default_opts(), &Cache::new()).unwrap();
+    assert_eq!(got.changed_files, ["src/a.rs", "src/z.rs"]);
+    assert!(got.dependents.iter().any(|d| d.label == "b_fn"));
+}
+
+#[test]
+fn deletion_reports_the_path_and_its_dependents() {
+    let dir = repo_with_graph();
+    fs::remove_file(dir.path().join("src/a.rs")).unwrap();
+    let got = blast_radius(dir.path(), &default_opts(), &Cache::new()).unwrap();
+    assert_eq!(got.changed_files, ["src/a.rs"]);
+    assert!(got.dependents.iter().any(|d| d.label == "b_fn"));
+}
+
+#[test]
+fn every_git_call_pins_hooks_index_refresh_lazy_fetch_submodules_and_renames() {
+    let dir = repo_with_graph();
+    let out = dir.path().join("graphify-out").join("probe.txt");
+    let probe = script(&format!(
+        "printf '%s\\n' \"$@\" >> '{0}'; env >> '{0}'; echo ---- >> '{0}'",
+        out.display()
+    ));
+    let _ = blast_radius(
+        dir.path(),
+        &opts_with(&probe, Duration::from_secs(5)),
+        &Cache::new(),
+    );
+    let seen = fs::read_to_string(&out).unwrap();
+    let calls: Vec<&str> = seen.split("----\n").filter(|c| !c.is_empty()).collect();
+    assert!(!calls.is_empty());
+    for call in calls {
+        for needle in [
+            "core.hooksPath=/dev/null",
+            "diff.autoRefreshIndex=false",
+            "submodule.recurse=false",
+            "GIT_NO_LAZY_FETCH=1",
+        ] {
+            assert!(call.contains(needle), "missing {needle} in {call}");
+        }
+    }
+    assert!(seen.contains("--ignore-submodules=all"));
+    assert!(seen.contains("--no-renames"));
+}

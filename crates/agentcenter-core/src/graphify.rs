@@ -239,6 +239,8 @@ fn changed_files(cwd: &Path, opts: &Options) -> Option<Vec<String>> {
             "--relative",
             "--no-ext-diff",
             "--no-textconv",
+            "--no-renames",
+            "--ignore-submodules=all",
             "HEAD",
             "--",
         ],
@@ -265,32 +267,62 @@ fn owned_by_expected_user(cwd: &Path, opts: &Options) -> bool {
     owned(cwd).unwrap_or(false) && owned(&cwd.join(".git")).unwrap_or(true)
 }
 
-/// True when the repository's own config defines nothing git would execute
-/// during a diff. `None` when the config could not be read.
+/// True when the effective repository config, includes and worktree config
+/// resolved, defines nothing git would execute or fetch during a diff.
+/// `None` when the config could not be read.
 fn config_is_inert(cwd: &Path, opts: &Options) -> Option<bool> {
     let raw = run_git(
         cwd,
         opts,
-        &["--no-pager", "config", "--local", "--null", "--list"],
+        &[
+            "--no-pager",
+            "config",
+            "--list",
+            "--show-scope",
+            "--includes",
+            "--null",
+        ],
     )?;
-    let inert = raw
-        .split(|b| *b == 0)
-        .filter(|e| !e.is_empty())
-        .all(|entry| {
-            let text = String::from_utf8_lossy(entry);
+    let fields: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
+    let inert = fields
+        .chunks(2)
+        .filter(|pair| pair.len() == 2 && pair[0] != b"command")
+        .all(|pair| {
+            let text = String::from_utf8_lossy(pair[1]);
             let (key, value) = text.split_once('\n').unwrap_or((text.as_ref(), ""));
-            let key = key.to_ascii_lowercase();
-            let runs_code = key.starts_with("filter.")
-                || (key.starts_with("diff.") && key.ends_with(".textconv"))
-                || key == "core.hookspath"
-                || (key == "core.fsmonitor"
-                    && !matches!(
-                        value.to_ascii_lowercase().as_str(),
-                        "false" | "0" | "no" | "off"
-                    ));
-            !runs_code
+            !runs_code(&key.to_ascii_lowercase(), value)
         });
     Some(inert)
+}
+
+/// True when a lowercased config key names a command, a hook location, a
+/// transport or an include that a diff could act on.
+fn runs_code(key: &str, value: &str) -> bool {
+    const PREFIXES: [&str; 4] = ["filter.", "include.", "includeif.", "protocol."];
+    const EXACT: [&str; 6] = [
+        "extensions.worktreeconfig",
+        "extensions.partialclone",
+        "core.sshcommand",
+        "core.pager",
+        "diff.external",
+        "core.hookspath",
+    ];
+    let remote = key.starts_with("remote.")
+        && [".promisor", ".uploadpack", ".receivepack"]
+            .iter()
+            .any(|s| key.ends_with(s));
+    let diff_driver =
+        key.starts_with("diff.") && (key.ends_with(".textconv") || key.ends_with(".command"));
+    let fsmonitor = key == "core.fsmonitor"
+        && !matches!(
+            value.to_ascii_lowercase().as_str(),
+            "false" | "0" | "no" | "off"
+        );
+    PREFIXES.iter().any(|p| key.starts_with(p))
+        || EXACT.contains(&key)
+        || remote
+        || diff_driver
+        || fsmonitor
 }
 
 fn run_git(cwd: &Path, opts: &Options, args: &[&str]) -> Option<Vec<u8>> {
@@ -300,6 +332,12 @@ fn run_git(cwd: &Path, opts: &Options, args: &[&str]) -> Option<Vec<u8>> {
             "core.fsmonitor=false",
             "-c",
             "core.attributesFile=/dev/null",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "-c",
+            "submodule.recurse=false",
         ])
         .args(args)
         .current_dir(cwd)
@@ -308,10 +346,12 @@ fn run_git(cwd: &Path, opts: &Options, args: &[&str]) -> Option<Vec<u8>> {
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
