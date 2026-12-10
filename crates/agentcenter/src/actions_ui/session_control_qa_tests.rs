@@ -1519,3 +1519,87 @@ fn awaiting_permission_maps_polls_and_offers_query() {
         assert!(p.buttons.iter().all(|(_, b)| !b.is_visible()));
     });
 }
+
+/// Discovery that takes long enough for the selection to change under it.
+fn slow_matrix_discovery(
+    native: &agentcenter_core::Session,
+) -> Result<(Backend, Session), &'static str> {
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    matrix_discovery(native)
+}
+
+/// Leaving a session whose capability read is in flight for one without
+/// control must end on that session's reason, never on the checking line.
+#[test]
+fn gtk_switching_to_an_uncontrollable_session_mid_read_never_sticks_on_checking() {
+    gtk::test_synced(|| {
+        adw::init().unwrap();
+        let controls = SessionControls::new(true);
+        controls.set_discovery(slow_matrix_discovery);
+        let p = controls.panel.clone();
+        controls.set_session(Some(&sampled("pi", "pi-idle-herdr", true)));
+        assert!(p.busy.get(), "the first read is in flight");
+        controls.set_session(Some(&sampled("codex", "codex-1", true)));
+        assert!(
+            !p.reason.text().contains("Checking"),
+            "no read can start for this session: {}",
+            p.reason.text()
+        );
+        settle(&p);
+        let root = controls.widget.upcast_ref();
+        assert!(visible_buttons(root).is_empty());
+        let lines = visible_lines(root);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("no control channel"), "{lines:?}");
+        assert!(!lines[0].contains("Checking"), "{lines:?}");
+    });
+}
+
+/// A confirmation the controller rejects after an operation finished must
+/// still be told to the owner next to the finished operation's status.
+#[test]
+fn gtk_rejected_confirmation_is_shown_beside_a_visible_status() {
+    gtk::test_synced(|| {
+        adw::init().unwrap();
+        let p = running_panel();
+        assert!(p.controller.borrow_mut().update(
+            "op-a",
+            "session-a",
+            Status::Failed("quota".into())
+        ));
+        p.notice
+            .replace(Some("Session changed; review a new confirmation.".into()));
+        p.render();
+        let text = p.reason.text();
+        assert!(text.contains("Failed: quota"), "{text}");
+        assert!(
+            text.contains("Session changed; review a new confirmation."),
+            "rejection hidden by the status: {text}"
+        );
+        assert!(p.reason.is_visible());
+        p.notice.replace(None);
+        p.render();
+        assert!(!p.reason.text().contains("Session changed"));
+    });
+}
+
+/// The same rule for a finished handoff with persistence evidence, which is
+/// the status the owner sees right after a completed operation.
+#[test]
+fn gtk_rejected_confirmation_is_shown_beside_a_completed_operation() {
+    gtk::test_synced(|| {
+        adw::init().unwrap();
+        let p = running_panel();
+        let saved = Status::Completed(Evidence::Persisted {
+            path: "/private/h.md".into(),
+            size: 12,
+            sha256: SHA.into(),
+        });
+        p.controller.borrow_mut().operation.as_mut().unwrap().1 = saved.clone();
+        p.notice.replace(Some("Action is unavailable".into()));
+        p.render();
+        let text = p.reason.text();
+        assert!(text.contains(&saved.text()), "{text}");
+        assert!(text.contains("Action is unavailable"), "{text}");
+    });
+}

@@ -1912,4 +1912,61 @@ mod tests {
             win.close();
         });
     }
+
+    #[test]
+    fn cc2_view_button_hands_over_its_own_link_and_button_and_survives_a_refresh() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            load_css();
+            let page = ReclaimPage::new();
+            let snap = fixture("tipico-40.json");
+            let seen: Rc<RefCell<Vec<(bool, gtk::Button)>>> = Rc::default();
+            let log = seen.clone();
+            let reference = snap.clone();
+            page.connect_open(move |link, button| {
+                log.borrow_mut()
+                    .push((link.matches(&reference), button.clone()));
+            });
+            for _ in 0..WINDOW_TICKS {
+                page.observe(&snap);
+            }
+            let win = adw::Window::new();
+            win.set_default_size(1000, 700);
+            win.set_content(Some(&page.widget));
+            win.present();
+            page.refresh(None);
+            settle(300);
+            let views: Vec<gtk::Button> = page
+                .inner
+                .rows
+                .borrow()
+                .iter()
+                .map(|r| r.view.clone())
+                .collect();
+            assert!(views.len() >= 2);
+            views[1].emit_clicked();
+            assert_eq!(seen.borrow().len(), 1);
+            assert!(seen.borrow()[0].0, "the link names a live session");
+            assert!(
+                seen.borrow()[0].1 == views[1],
+                "return target is the clicked button"
+            );
+            page.refresh(None);
+            settle(100);
+            let after: Vec<gtk::Button> = page
+                .inner
+                .rows
+                .borrow()
+                .iter()
+                .map(|r| r.view.clone())
+                .collect();
+            assert!(
+                after[1] == views[1],
+                "the button to return to is the same widget"
+            );
+            assert!(views[1].is_mapped() && views[1].is_sensitive());
+            assert!(views[1].grab_focus(), "focus can come back to it");
+            win.close();
+        });
+    }
 }
