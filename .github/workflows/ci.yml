@@ -51,6 +51,11 @@ jobs:
         if: env.GUI_DEPS == 'true'
         run: |
           sudo apt-get update
+          if ! apt-cache policy libgtk-4-dev | grep -q 'Candidate: [^ (]'; then
+            printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: resolute resolute-updates resolute-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+              | sudo tee /etc/apt/sources.list.d/ubuntu-resolute-fallback.sources >/dev/null
+            sudo apt-get update
+          fi
           sudo apt-get install -y --no-install-recommends pkgconf libgtk-4-dev libgtk-4-bin libadwaita-1-dev desktop-file-utils appstream nodejs fontconfig fonts-ubuntu fonts-dejavu-core python3-yaml binutils
           # O CSS pede "Ubuntu Sans" (fonts-ubuntu); sem ela o GTK cai em outra fonte e a
           # linha da maquina deixa de caber em 840 px. Registra qual fonte valeu.
