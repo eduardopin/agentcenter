@@ -5,11 +5,12 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
 use agentcenter_core::fixture::TempDir;
-use agentcenter_core::graphify::{BlastRadius, Cache, Confidence, Options, Worker, blast_radius};
+use agentcenter_core::graphify::{
+    BlastRadius, Cache, Confidence, MAX_GRAPH_BYTES, Options, Worker, blast_radius,
+};
 
 const GRAPH: &str = r#"{
   "directed": false,
@@ -79,17 +80,17 @@ fn set_mtime(path: &Path, when: SystemTime) {
         .unwrap();
 }
 
-fn script(body: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ac-graphify-bin-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+fn script(dir: &Path, body: &str) -> PathBuf {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
     let name = format!(
         "fake-{:x}",
         body.bytes()
             .fold(7u64, |h, b| h.wrapping_mul(31) ^ b as u64)
     );
-    let path = dir.join(name);
+    let path = bin.join(name);
     if !path.exists() {
-        let tmp = dir.join(format!(
+        let tmp = bin.join(format!(
             "{}.tmp",
             path.file_name().unwrap().to_string_lossy()
         ));
@@ -98,16 +99,6 @@ fn script(body: &str) -> PathBuf {
         fs::rename(&tmp, &path).unwrap();
     }
     path
-}
-
-fn sleeper() -> &'static Path {
-    static P: OnceLock<PathBuf> = OnceLock::new();
-    P.get_or_init(|| script("exec sleep 30"))
-}
-
-fn failing() -> &'static Path {
-    static P: OnceLock<PathBuf> = OnceLock::new();
-    P.get_or_init(|| script("echo boom >&2; exit 3"))
 }
 
 fn opts_with(program: &Path, timeout: Duration) -> Options {
@@ -128,7 +119,7 @@ fn names<T, F: Fn(&T) -> &str>(items: &[T], f: F) -> Vec<String> {
 fn missing_graph_returns_none_without_running_git() {
     let dir = TempDir::new("ac-graphify-none").unwrap();
     let marker = dir.path().join("ran");
-    let spy = script(&format!("touch {}; exit 0", marker.display()));
+    let spy = script(dir.path(), &format!("touch {}; exit 0", marker.display()));
     let cache = Cache::new();
     let got = blast_radius(dir.path(), &opts_with(&spy, Duration::from_secs(2)), &cache);
     assert!(got.is_none());
@@ -145,6 +136,25 @@ fn malformed_graph_returns_none() {
     fs::write(dir.path().join("graphify-out/graph.json"), "{ not json").unwrap();
     let cache = Cache::new();
     assert!(blast_radius(dir.path(), &Options::default(), &cache).is_none());
+}
+
+#[test]
+fn oversized_graph_is_refused_before_the_diff_runs() {
+    let dir = TempDir::new("ac-graphify-oversize").unwrap();
+    fs::create_dir_all(dir.path().join("graphify-out")).unwrap();
+    fs::File::create(dir.path().join("graphify-out/graph.json"))
+        .unwrap()
+        .set_len(MAX_GRAPH_BYTES + 1)
+        .unwrap();
+    let marker = dir.path().join("ran");
+    let spy = script(dir.path(), &format!("touch {}; exit 0", marker.display()));
+    let got = blast_radius(
+        dir.path(),
+        &opts_with(&spy, Duration::from_secs(2)),
+        &Cache::new(),
+    );
+    assert!(got.is_none());
+    assert!(!marker.exists(), "git ran for an oversized graph");
 }
 
 #[test]
@@ -321,9 +331,10 @@ fn subprocess_timeout_fails_closed_and_kills_the_child() {
     touch(dir.path(), "src/a.rs");
     let cache = Cache::new();
     let started = Instant::now();
+    let sleeper = script(dir.path(), "exec sleep 30");
     let got = blast_radius(
         dir.path(),
-        &opts_with(sleeper(), Duration::from_millis(300)),
+        &opts_with(&sleeper, Duration::from_millis(300)),
         &cache,
     );
     assert!(got.is_none());
@@ -335,13 +346,48 @@ fn subprocess_timeout_fails_closed_and_kills_the_child() {
 }
 
 #[test]
+fn timeout_kills_a_descendant_that_holds_stdout_open() {
+    let dir = repo_with_graph();
+    let scratch = TempDir::new("ac-graphify-descendant").unwrap();
+    let pidfile = scratch.path().join("descendant.pid");
+    let git = script(
+        scratch.path(),
+        &format!(
+            "sh -c 'echo $$ > \"{}\"; exec sleep 30' &\nwhile [ ! -s \"{0}\" ]; do sleep 0.01; done\nexec sleep 30",
+            pidfile.display()
+        ),
+    );
+    let started = Instant::now();
+    let got = blast_radius(
+        dir.path(),
+        &opts_with(&git, Duration::from_millis(300)),
+        &Cache::new(),
+    );
+    assert!(got.is_none());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
+    let pid = fs::read_to_string(&pidfile).expect("descendant wrote its pid");
+    let pid = pid.trim();
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let running = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .is_some_and(|state| state != "Z");
+    assert!(!running, "descendant {pid} survived the timeout");
+}
+
+#[test]
 fn subprocess_failure_fails_closed() {
     let dir = repo_with_graph();
     touch(dir.path(), "src/a.rs");
     let cache = Cache::new();
+    let failing = script(dir.path(), "echo boom >&2; exit 3");
     let got = blast_radius(
         dir.path(),
-        &opts_with(failing(), Duration::from_secs(2)),
+        &opts_with(&failing, Duration::from_secs(2)),
         &cache,
     );
     assert!(got.is_none());
@@ -382,7 +428,10 @@ fn failures_are_not_cached() {
     assert!(
         blast_radius(
             dir.path(),
-            &opts_with(failing(), Duration::from_secs(2)),
+            &opts_with(
+                &script(dir.path(), "echo boom >&2; exit 3"),
+                Duration::from_secs(2)
+            ),
             &cache
         )
         .is_none()
@@ -394,7 +443,10 @@ fn failures_are_not_cached() {
 fn worker_request_never_blocks_the_caller() {
     let dir = repo_with_graph();
     touch(dir.path(), "src/a.rs");
-    let worker = Worker::spawn(opts_with(sleeper(), Duration::from_millis(600)));
+    let worker = Worker::spawn(opts_with(
+        &script(dir.path(), "exec sleep 30"),
+        Duration::from_millis(600),
+    ));
     let started = Instant::now();
     worker.request(dir.path().to_path_buf());
     assert!(
@@ -561,10 +613,13 @@ fn git_runs_with_a_scrubbed_environment_and_pinned_arguments() {
     let dir = repo_with_graph();
     touch(dir.path(), "src/a.rs");
     let out = dir.path().join("graphify-out").join("probe.txt");
-    let probe = script(&format!(
-        "printf '%s\\n' \"$@\" >> '{0}'; env >> '{0}'",
-        out.display()
-    ));
+    let probe = script(
+        dir.path(),
+        &format!(
+            "printf '%s\\n' \"$@\" >> '{0}'; env >> '{0}'",
+            out.display()
+        ),
+    );
     let _ = blast_radius(
         dir.path(),
         &opts_with(&probe, Duration::from_secs(5)),
@@ -738,7 +793,19 @@ fn staged_rename_reports_both_paths_and_dependents_of_the_old_path() {
     git(dir.path(), &["mv", "src/a.rs", "src/z.rs"]);
     let got = blast_radius(dir.path(), &default_opts(), &Cache::new()).unwrap();
     assert_eq!(got.changed_files, ["src/a.rs", "src/z.rs"]);
-    assert!(got.dependents.iter().any(|d| d.label == "b_fn"));
+    let b = got
+        .dependents
+        .iter()
+        .find(|d| d.label == "b_fn")
+        .expect("b_fn depends on the old path");
+    assert_eq!(b.file, "src/b.rs");
+    assert_eq!(b.confidence, Confidence::Extracted);
+    assert!(
+        got.dependents
+            .iter()
+            .any(|d| d.label == "c_fn" && d.is_lead()),
+        "the inferred dependent of the old path is kept as a lead"
+    );
 }
 
 #[test]
@@ -754,10 +821,13 @@ fn deletion_reports_the_path_and_its_dependents() {
 fn every_git_call_pins_hooks_index_refresh_lazy_fetch_submodules_and_renames() {
     let dir = repo_with_graph();
     let out = dir.path().join("graphify-out").join("probe.txt");
-    let probe = script(&format!(
-        "printf '%s\\n' \"$@\" >> '{0}'; env >> '{0}'; echo ---- >> '{0}'",
-        out.display()
-    ));
+    let probe = script(
+        dir.path(),
+        &format!(
+            "printf '%s\\n' \"$@\" >> '{0}'; env >> '{0}'; echo ---- >> '{0}'",
+            out.display()
+        ),
+    );
     let _ = blast_radius(
         dir.path(),
         &opts_with(&probe, Duration::from_secs(5)),

@@ -13,8 +13,9 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +25,16 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
+
+mod sys {
+    unsafe extern "C" {
+        pub fn setpgid(pid: i32, pgid: i32) -> i32;
+        pub fn kill(pid: i32, sig: i32) -> i32;
+    }
+}
+
+/// SIGKILL is 9 on every Linux architecture.
+const SIGKILL: i32 = 9;
 
 /// Directory graphify writes into, relative to the session cwd.
 pub const GRAPH_DIR: &str = "graphify-out";
@@ -42,6 +53,8 @@ pub const MAX_DEPENDENTS: usize = 500;
 const MAX_CACHE_ENTRIES: usize = 64;
 /// Interval at which a running git is polled for exit.
 const POLL: Duration = Duration::from_millis(5);
+/// Longest the reply thread waits for stdout to reach EOF after git is gone.
+const READ_GRACE: Duration = Duration::from_secs(1);
 
 /// How graphify came to believe an edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -325,8 +338,17 @@ fn runs_code(key: &str, value: &str) -> bool {
         || fsmonitor
 }
 
+fn kill_group(pgid: i32) {
+    if pgid > 0 {
+        unsafe {
+            let _ = sys::kill(-pgid, SIGKILL);
+        }
+    }
+}
+
 fn run_git(cwd: &Path, opts: &Options, args: &[&str]) -> Option<Vec<u8>> {
-    let mut child = Command::new(&opts.git_program)
+    let mut command = Command::new(&opts.git_program);
+    command
         .args([
             "-c",
             "core.fsmonitor=false",
@@ -354,18 +376,27 @@ fn run_git(cwd: &Path, opts: &Options, args: &[&str]) -> Option<Vec<u8>> {
         .env_remove("GIT_CONFIG_COUNT")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    unsafe {
+        command.pre_exec(|| {
+            if sys::setpgid(0, 0) == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+    }
+    let mut child = command.spawn().ok()?;
+    let pgid = child.id() as i32;
     let mut stdout = child.stdout.take()?;
-    let reader = thread::spawn(move || {
-        let mut buf = Vec::new();
-        stdout
+    let (tx, rx) = mpsc::channel();
+    let _ = thread::spawn(move || {
+        let mut buf = Vec::with_capacity(64 * 1024);
+        let read = stdout
             .by_ref()
             .take(MAX_DIFF_BYTES as u64 + 1)
-            .read_to_end(&mut buf)
-            .ok()
-            .map(|_| buf)
+            .read_to_end(&mut buf);
+        let _ = tx.send(read.ok().map(|_| buf));
     });
     let deadline = Instant::now() + opts.git_timeout;
     let status = loop {
@@ -373,13 +404,17 @@ fn run_git(cwd: &Path, opts: &Options, args: &[&str]) -> Option<Vec<u8>> {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
             _ => {
-                let _ = child.kill();
+                kill_group(pgid);
                 let _ = child.wait();
+                let _ = rx.recv_timeout(READ_GRACE);
                 return None;
             }
         }
     };
-    let buf = reader.join().ok()??;
+    let Some(Some(buf)) = rx.recv_timeout(READ_GRACE).ok() else {
+        kill_group(pgid);
+        return None;
+    };
     (status.success() && buf.len() <= MAX_DIFF_BYTES).then_some(buf)
 }
 
@@ -414,7 +449,15 @@ struct RawLink {
 }
 
 fn parse_graph(path: &Path) -> Option<RawGraph> {
-    let bytes = fs::read(path).ok()?;
+    let mut bytes = Vec::with_capacity(1024 * 1024);
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_GRAPH_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_GRAPH_BYTES {
+        return None;
+    }
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -558,5 +601,33 @@ impl Worker {
     /// The cache the worker thread fills.
     pub fn cache(&self) -> &Cache {
         &self.cache
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_GRAPH_BYTES, parse_graph};
+    use crate::fixture::TempDir;
+    use std::fs;
+
+    /// A sparse file of `len` bytes; reading it yields zeros without writing them.
+    fn sparse(path: &std::path::Path, len: u64) {
+        fs::File::create(path).unwrap().set_len(len).unwrap();
+    }
+
+    #[test]
+    fn parse_graph_rejects_a_file_over_the_byte_cap() {
+        let dir = TempDir::new("ac-graphify-cap").unwrap();
+        let path = dir.path().join("graph.json");
+        sparse(&path, MAX_GRAPH_BYTES + 1);
+        assert!(parse_graph(&path).is_none());
+    }
+
+    #[test]
+    fn parse_graph_accepts_a_small_valid_file() {
+        let dir = TempDir::new("ac-graphify-small").unwrap();
+        let path = dir.path().join("graph.json");
+        fs::write(&path, r#"{"nodes": [], "links": []}"#).unwrap();
+        assert!(parse_graph(&path).is_some());
     }
 }
