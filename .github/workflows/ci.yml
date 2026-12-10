@@ -96,3 +96,53 @@ jobs:
             ~/.cargo/git/db
             target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  # Installs, upgrades and purges the .deb inside a clean ubuntu:26.04
+  # container. Builds release binaries first so the package ships real ELF
+  # files and agentcenter-cli --version runs inside the image.
+  install-smoke:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      RUST_TOOLCHAIN: "1.99.0"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+          cargo --version
+
+      - name: GTK4 + libadwaita
+        run: |
+          sudo apt-get update
+          if ! apt-cache policy libgtk-4-dev | grep -q 'Candidate: [^ (]'; then
+            printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: resolute resolute-updates resolute-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+              | sudo tee /etc/apt/sources.list.d/ubuntu-resolute-fallback.sources >/dev/null
+            sudo apt-get update
+          fi
+          sudo apt-get install -y --no-install-recommends pkgconf libgtk-4-dev libadwaita-1-dev
+
+      - name: Cargo cache (restore)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-cargo-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ env.RUST_TOOLCHAIN }}-
+
+      - name: Release binaries
+        run: cargo build --release --locked -p agentcenter -p agentcenter-cli
+
+      - name: .deb install, upgrade and purge in a clean container
+        run: bash scripts/test-deb-smoke.sh
