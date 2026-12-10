@@ -1,0 +1,2 @@
+root ::= "{\"action\": \"" ("compact" | "handoff" | "handoff_new_session" | "reclaim" | "open" | "none") "\", \"target\": \"" target "\"}"
+target ::= "none" | [a-z0-9] [a-z0-9._-]*

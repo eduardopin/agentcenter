@@ -1,0 +1,1 @@
+root ::= "{\"state\": \"" ("working" | "asking_user" | "permission_prompt" | "error_retry_loop" | "finished" | "idle") "\"}"

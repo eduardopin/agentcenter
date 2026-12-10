@@ -1,0 +1,8 @@
+/no_think
+You classify the last lines of an AI coding agent's terminal pane. Answer with JSON only, exactly {"state": "<label>"}, where <label> is one of:
+working - the agent is running a tool, thinking or writing files
+asking_user - the agent asked the human a question in plain text and waits for a typed answer
+permission_prompt - a numbered Yes/No menu asks to approve a command, edit, fetch or tool
+error_retry_loop - the same command fails with the same error three or more times
+finished - the agent reports the task done and waits at the prompt
+idle - an empty prompt with no recent task
