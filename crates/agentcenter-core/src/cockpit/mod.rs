@@ -48,6 +48,9 @@ pub const MISS_SHARE_PCT: u64 = 5;
 pub const MISS_MIN_TOKENS: u64 = 2_000;
 /// Peso de um token de saida.
 pub const W_OUT: f64 = 5.0;
+/// Cap on the turns of a forecast: the closed form is O(1), and a tiny growth
+/// must not report a turn count larger than anything the display can show.
+pub const MAX_FORECAST_TURNS: u64 = 1_000_000;
 
 /// Cost-weighted tokens, the `burn` of [`Thresholds::contas`]: input,
 /// cache write, cache read and output by the standard weights; equal to
@@ -192,6 +195,12 @@ impl Thresholds {
     /// turn since the last compaction; USD at the session's measured rate when
     /// a cost-state total exists. `None` without a window, or below the line
     /// without growth to project.
+    ///
+    /// The series sums to its closed form in O(1): `turns * (read * ctx +
+    /// per_turn) + read * growth * turns * (turns - 1) / 2`, so a tiny growth
+    /// that projects millions of turns costs one evaluation. `turns` is capped
+    /// at [`MAX_FORECAST_TURNS`], and a non-finite series (overflow on an
+    /// absurd count) yields `None` instead of a poisoned number.
     pub fn forecast(&self, t: &Tokens) -> Option<Forecast> {
         if t.window == 0 {
             return None;
@@ -209,13 +218,19 @@ impl Thresholds {
             return None;
         }
         let growth = (t.ctx - t.ctx_first) as f64 / (t.turns - 1) as f64;
-        let turns = ((line - t.ctx) as f64 / growth).ceil() as u64;
+        let projected = ((line - t.ctx) as f64 / growth).ceil();
+        if !projected.is_finite() || projected < 1.0 {
+            return None;
+        }
+        let turns = (projected as u64).min(MAX_FORECAST_TURNS);
         let w = &t.weights;
         let out = t.output as f64 / t.requests.max(1) as f64;
         let per_turn = w.write(t.cache_1h) * growth + out * W_OUT;
-        let mut weighted = 0.0;
-        for i in 0..turns {
-            weighted += w.read * (t.ctx as f64 + growth * i as f64) + per_turn;
+        let n = turns as f64;
+        let weighted =
+            n * (w.read * t.ctx as f64 + per_turn) + w.read * growth * n * (n - 1.0) / 2.0;
+        if !weighted.is_finite() || weighted < 0.0 {
+            return None;
         }
         Some(Forecast {
             turns,
@@ -226,6 +241,11 @@ impl Thresholds {
 
     /// USD per weighted token measured on the session: the cost-state total
     /// over the weighted burn. `None` without a total or without burn.
+    ///
+    /// The rate assumes a session-wide `totalCostUSD` (subagents included)
+    /// divided by the main transcript's burn, so it is an upper bound for the
+    /// main transcript and for a session whose subagents report cost without
+    /// the tokens that paid for it.
     pub fn usd_per_weighted(&self, t: &Tokens) -> Option<f64> {
         let burn = self.contas_for(t).burn;
         t.cost_usd

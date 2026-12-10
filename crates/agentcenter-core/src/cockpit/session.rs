@@ -159,6 +159,11 @@ pub struct Cockpit {
     /// cache use. JSON without the field reads `None`.
     #[serde(default)]
     pub cache_expires_at_ms: Option<u64>,
+    /// TTL of the last cache write, ms ([`Tokens::cache_ttl_ms`]); 0 without
+    /// cache use. Not serialized: it clamps the displayed countdown to the
+    /// TTL in use, so a clock behind the transcript cannot show more than it.
+    #[serde(skip)]
+    pub cache_ttl_ms: u64,
     /// Weighted tokens to re-cache the context ([`Tokens::recache_tokens`]);
     /// 0 without cache use.
     #[serde(default)]
@@ -225,6 +230,7 @@ impl Cockpit {
             recommendation,
             reasons,
             cache_expires_at_ms: t.cache_expires_at_ms(),
+            cache_ttl_ms: t.cache_at_ms.map_or(0, |_| t.cache_ttl_ms()),
             recache_tokens,
             recache_usd: rate.map(|r| r * recache_tokens as f64),
             cache_miss_turns: t.cache_miss_turns,

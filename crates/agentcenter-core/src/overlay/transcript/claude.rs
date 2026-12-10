@@ -14,8 +14,10 @@
 //! `input or {}` do script). `content` nao.
 //!
 //! Cache economics: `usage.cache_creation.ephemeral_1h_input_tokens` splits
-//! the 1h writes out of `cache_creation_input_tokens` (the last write decides
-//! the TTL); every request that reads or writes the cache restarts its clock;
+//! the 1h writes out of `cache_creation_input_tokens`; a write that carries
+//! both 5m and 1h parts keeps the shorter 5m TTL active, and a write with only
+//! 1h parts gives the 1h TTL. Every request that reads or writes the cache
+//! restarts its clock;
 //! a `system` line with `subtype: compact_boundary` starts a new segment
 //! (turns, first context, and no cache-miss on the request after it); a
 //! `cost-state` line carries `totalCostUSD`, the last one wins.
@@ -85,7 +87,22 @@ struct Tokens {
 #[derive(Deserialize)]
 struct Split {
     #[serde(default, deserialize_with = "lenient::count")]
+    ephemeral_5m_input_tokens: u64,
+    #[serde(default, deserialize_with = "lenient::count")]
     ephemeral_1h_input_tokens: u64,
+}
+
+/// Synthetic interrupt/error lines and lines whose usage is all zero: the
+/// parser skips them so they never count a request, reset the model (and its
+/// cache weights) or record a zero context.
+fn synthetic(model: Option<&str>, usage: Option<&Tokens>) -> bool {
+    model == Some("<synthetic>")
+        || usage.is_some_and(|t| {
+            t.input_tokens == 0
+                && t.output_tokens == 0
+                && t.cache_creation_input_tokens == 0
+                && t.cache_read_input_tokens == 0
+        })
 }
 
 /// Aplica uma linha do transcript.
@@ -111,7 +128,11 @@ pub fn feed(line: &[u8], u: &mut Usage) {
         return;
     };
     match d.kind.as_deref() {
-        Some("assistant") => {}
+        Some("assistant") => {
+            if synthetic(m.model.as_deref(), m.usage.as_ref()) {
+                return;
+            }
+        }
         Some("user") => {
             for b in &m.content {
                 if b.kind.as_deref() == Some("tool_result")
@@ -146,11 +167,19 @@ pub fn feed(line: &[u8], u: &mut Usage) {
         let (wr, rd) = (t.cache_creation_input_tokens, t.cache_read_input_tokens);
         let one_hour = t
             .cache_creation
+            .as_ref()
             .map_or(0, |c| c.ephemeral_1h_input_tokens)
             .min(wr);
+        let five_min = t.cache_creation.map_or(wr, |c| {
+            if c.ephemeral_5m_input_tokens > 0 {
+                c.ephemeral_5m_input_tokens
+            } else {
+                wr.saturating_sub(one_hour)
+            }
+        });
         u.cache_write_1h = u.cache_write_1h.saturating_add(one_hour);
         if wr > 0 {
-            u.cache_1h = one_hour > 0;
+            u.cache_1h = one_hour > 0 && five_min == 0;
         }
         if wr > 0 || rd > 0 {
             u.cache_at_ms = at.or(u.cache_at_ms);
@@ -326,5 +355,28 @@ mod tests {
         feed(b"not json", &mut u);
         feed(br#"{"type":"assistant","message":"texto"}"#, &mut u);
         assert_eq!(u.requests, 1);
+    }
+
+    #[test]
+    fn synthetic_and_zero_usage_assistant_lines_never_count() {
+        let mut u = Usage::default();
+        let line = |rid: &str, model: &str, input: u64, output: u64| {
+            format!(
+                "{{\"type\":\"assistant\",\"requestId\":\"{rid}\",\"message\":\
+                 {{\"model\":\"{model}\",\"content\":[{{\"type\":\"text\",\"text\":\"x\"}}],\
+                 \"usage\":{{\"input_tokens\":{input},\"cache_creation_input_tokens\":0,\
+                 \"cache_read_input_tokens\":0,\"output_tokens\":{output}}}}}}}"
+            )
+        };
+        feed(line("r1", "claude-opus-5-5", 10, 5).as_bytes(), &mut u);
+        assert_eq!((u.requests, u.context), (1, 10));
+        feed(line("syn", "<synthetic>", 120, 0).as_bytes(), &mut u);
+        feed(line("zero", "claude-opus-5-5", 0, 0).as_bytes(), &mut u);
+        assert_eq!(
+            (u.requests, u.context, u.turns, u.ctx_first),
+            (1, 10, 1, 10),
+            "synthetic and all-zero lines skipped"
+        );
+        assert_eq!(u.model.as_deref(), Some("claude-opus-5-5"));
     }
 }

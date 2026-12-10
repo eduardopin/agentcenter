@@ -12,7 +12,8 @@
 //! parity of `tests/cockpit.rs`: `Thresholds::contas` stays the script's.
 
 use agentcenter_core::cockpit::{
-    CacheWeights, Cockpit, Forecast, Loops, Thresholds, Tokens, cache_weights, is_cache_miss,
+    CacheWeights, Cockpit, Forecast, Loops, MAX_FORECAST_TURNS, Thresholds, Tokens, cache_weights,
+    is_cache_miss,
 };
 use agentcenter_core::overlay::transcript::{Format, Transcripts, Usage, parse_iso_ms};
 use std::path::Path;
@@ -298,6 +299,27 @@ fn forecast_needs_growth_and_a_window() {
 }
 
 #[test]
+fn forecast_is_closed_form_with_a_tiny_growth() {
+    let t = Tokens {
+        ctx_first: 100_000,
+        ctx: 100_001,
+        turns: 1000,
+        requests: 1000,
+        window: 1_000_000,
+        weights: cache_weights(Some(OPUS)),
+        ..Default::default()
+    };
+    let started = std::time::Instant::now();
+    let c = Cockpit::compute(&th(), &t, None, None);
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    let f = c.forecast.expect("ctx below the line grows");
+    assert_eq!(f.turns, MAX_FORECAST_TURNS, "huge projections are capped");
+    assert!(f.weighted > 0 && f.weighted < u64::MAX, "{}", f.weighted);
+    assert!(f.usd.is_none(), "no cost-state");
+}
+
+#[test]
 fn cockpit_carries_the_forecast() {
     let c = Cockpit::compute(&th(), &growing(), None, None);
     assert_eq!(c.forecast, th().forecast(&growing()));
@@ -370,6 +392,22 @@ fn the_last_write_decides_the_ttl() {
         &line("r3", ts, OPUS, [2, 40, 1002, 10], &split(40, 0)),
     );
     assert!(!tokens(&u).cache_1h);
+}
+
+#[test]
+fn mixed_5m_and_1h_writes_use_the_shortest_active_ttl() {
+    let mut u = Usage::default();
+    let ts = "2026-10-23T10:00:00.000Z";
+    feed(
+        &mut u,
+        &line("r1", ts, OPUS, [2, 1000, 0, 10], &split(400, 600)),
+    );
+    assert!(!tokens(&u).cache_1h, "a 5m+1h write keeps the 5m TTL");
+    feed(
+        &mut u,
+        &line("r2", ts, OPUS, [2, 900, 0, 10], &split(0, 900)),
+    );
+    assert!(tokens(&u).cache_1h, "a pure 1h write gives the 1h TTL");
 }
 
 #[test]

@@ -506,6 +506,35 @@ fn transcript_content_never_reaches_the_snapshot() {
     assert_eq!(filled, 3, "overlay ran nas tres sessoes");
     assert!(!serde_json::to_string(&snap).unwrap().contains(CANARY));
     assert!(!format!("{snap:?}").contains(CANARY));
+
+    let t2 = TempDir::new("ac-transcript-canary-lines").unwrap();
+    let w = writable(&t2);
+    let compact = format!(
+        "{{\"type\":\"system\",\"subtype\":\"compact_boundary\",\
+         \"timestamp\":\"2026-10-15T10:03:00.000Z\",\"content\":\"{CANARY}\",\
+         \"compactMetadata\":{{\"trigger\":\"auto\",\"preTokens\":123456,\
+         \"content\":\"{CANARY}\"}}}}\n"
+    );
+    let cost = format!(
+        "{{\"type\":\"cost-state\",\"timestamp\":\"2026-10-15T10:03:01.000Z\",\
+         \"totalCostUSD\":1.5,\"modelUsage\":{{\"claude-opus-5-5\":\
+         {{\"inputTokens\":10,\"costUSD\":0.5,\"note\":\"{CANARY}\"}}}}}}\n"
+    );
+    let cache = format!(
+        "{{\"type\":\"assistant\",\"timestamp\":\"2026-10-15T10:03:02.000Z\",\
+         \"requestId\":\"req_canary\",\"message\":{{\"model\":\"claude-opus-5-5\",\
+         \"content\":[{{\"type\":\"text\",\"text\":\"{CANARY}\"}}],\
+         \"usage\":{{\"input_tokens\":1,\"cache_creation_input_tokens\":2000,\
+         \"cache_read_input_tokens\":0,\"output_tokens\":7,\
+         \"cache_creation\":{{\"ephemeral_5m_input_tokens\":1000,\
+         \"ephemeral_1h_input_tokens\":1000,\"note\":\"{CANARY}\"}}}}}}}}\n"
+    );
+    append(&w.file, &compact);
+    append(&w.file, &cost);
+    append(&w.file, &cache);
+    let snap = tick(&w.fp, &w.ov);
+    assert!(!serde_json::to_string(&snap).unwrap().contains(CANARY));
+    assert!(!format!("{snap:?}").contains(CANARY));
 }
 
 #[test]

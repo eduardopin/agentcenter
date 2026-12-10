@@ -129,6 +129,17 @@ fn wall_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// Cache TTL left at `now_ms`, clamped to the TTL in use (`ttl_ms`): a clock
+/// behind the transcript cannot show a countdown longer than the cache lives.
+/// A `ttl_ms` of 0 (a snapshot from before the field) leaves the expiry as
+/// given.
+pub fn ttl_left_ms(expires_at_ms: Option<u64>, ttl_ms: u64, now_ms: Option<u64>) -> Option<u64> {
+    expires_at_ms.zip(now_ms).map(|(end, now)| {
+        let left = end.saturating_sub(now);
+        if ttl_ms > 0 { left.min(ttl_ms) } else { left }
+    })
+}
+
 /// Cache TTL countdown: `cold in 3m` from a minute up (whole minutes left),
 /// `cold in 40s` under it, `cold` once lapsed.
 pub fn ttl_text(left_ms: u64) -> String {
@@ -411,6 +422,9 @@ pub struct CockpitView {
     pub handoff_name: Option<String>,
     /// When the prompt cache lapses, ms since the epoch.
     pub cache_expires_at_ms: Option<u64>,
+    /// TTL of the cache write in use, ms; 0 when the snapshot does not carry
+    /// it, which leaves the countdown unclamped.
+    pub cache_ttl_ms: u64,
     /// Cost to re-cache the context: weighted tokens and USD.
     pub recache_tokens: u64,
     pub recache_usd: Option<f64>,
@@ -441,6 +455,7 @@ impl CockpitView {
             handoff_age_min: c.handoff_age_min,
             handoff_name: c.handoff_name.as_deref().map(|n| sanitize(n).into_owned()),
             cache_expires_at_ms: c.cache_expires_at_ms,
+            cache_ttl_ms: c.cache_ttl_ms,
             recache_tokens: c.recache_tokens,
             recache_usd: c.recache_usd.filter(|v| v.is_finite()),
             cache_miss_turns: c.cache_miss_turns,
@@ -741,10 +756,11 @@ impl Row {
             .map(|p| p.max(0.0));
         let burn_pct_text = burn_pct.map_or_else(|| DASH.to_string(), pct_short);
         let cache_pct = cockpit.cache_hit.map(|c| format!("{:.0}%", c * 100.0));
-        let ttl_left = cockpit
-            .cache_expires_at_ms
-            .zip(scale.now_ms)
-            .map(|(end, now)| end.saturating_sub(now));
+        let ttl_left = ttl_left_ms(
+            cockpit.cache_expires_at_ms,
+            cockpit.cache_ttl_ms,
+            scale.now_ms,
+        );
         let mut cache_text = format!("cache {}", cache_pct.as_deref().unwrap_or(DASH));
         if let Some(left) = ttl_left {
             let _ = write!(cache_text, " · {}", ttl_text(left));
@@ -1722,6 +1738,25 @@ mod tests {
         assert_eq!(ttl_text(59_000), "cold in 59s");
         assert_eq!(ttl_text(3_540_000), "cold in 59m");
         assert_eq!(ttl_text(0), "cold");
+    }
+
+    #[test]
+    fn ttl_countdown_is_clamped_to_the_ttl_in_use() {
+        let end = T0 + 300_000;
+        assert_eq!(
+            ttl_left_ms(Some(end), 300_000, Some(T0 - 120_000)),
+            Some(300_000)
+        );
+        assert_eq!(
+            ttl_text(ttl_left_ms(Some(end), 300_000, Some(T0 - 120_000)).unwrap()),
+            "cold in 5m"
+        );
+        assert_eq!(
+            ttl_left_ms(Some(end), 300_000, Some(T0 + 60_000)),
+            Some(240_000)
+        );
+        assert_eq!(ttl_left_ms(Some(end), 0, Some(T0 - 120_000)), Some(420_000));
+        assert_eq!(ttl_left_ms(None, 300_000, Some(T0)), None);
     }
 
     #[test]
