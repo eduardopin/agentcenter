@@ -311,4 +311,25 @@ for reserved in "'" ';' '(' ')' '&' '#' '<' '>' '~' '|' '*' '?' "a';()&#<>~|*?z"
 done
 ok "$exec_cases reserved Exec regression scenarios"
 
+# --- 7. .deb: install/upgrade/purge smoke -------------------------------------------------
+# Static mode builds the previous and current .debs from stub binaries and
+# checks their metadata and file list with dpkg-deb; the container smoke that
+# runs dpkg is the install-smoke CI job.
+bash -n scripts/test-deb-smoke.sh || fail "scripts/test-deb-smoke.sh has a syntax error"
+ok "scripts/test-deb-smoke.sh parses"
+if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck scripts/test-deb-smoke.sh || fail "shellcheck scripts/test-deb-smoke.sh"
+    ok "shellcheck scripts/test-deb-smoke.sh"
+else
+    echo "skip: shellcheck not found (apt install shellcheck)"
+fi
+bash scripts/test-deb-smoke.sh --static || fail "scripts/test-deb-smoke.sh --static"
+ok "scripts/test-deb-smoke.sh --static"
+if [[ ${AGENTCENTER_DEB_SMOKE_CONTAINER:-0} == 1 ]]; then
+    bash scripts/test-deb-smoke.sh || fail "scripts/test-deb-smoke.sh"
+    ok "scripts/test-deb-smoke.sh in a clean container"
+else
+    echo "skip: .deb container smoke (AGENTCENTER_DEB_SMOKE_CONTAINER=1 to run it)"
+fi
+
 echo "test-install: ok"
