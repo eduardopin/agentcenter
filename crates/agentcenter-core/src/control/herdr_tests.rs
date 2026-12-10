@@ -161,6 +161,30 @@ fn herdr_pi_pane_is_identified_by_its_session_file() {
             Err(Error::Invalid),
             0,
         ),
+        (
+            "path",
+            AgentSession::Path(Path::new(
+                "/home/u/.pi/agent/sessions//--w--/2026-10-22_pi.jsonl",
+            )),
+            Err(Error::Session),
+            0,
+        ),
+        (
+            "path",
+            AgentSession::Path(Path::new(
+                "/home/u/.pi/agent/sessions/./--w--/2026-10-22_pi.jsonl",
+            )),
+            Err(Error::Session),
+            0,
+        ),
+        (
+            "path",
+            AgentSession::Path(Path::new(
+                "/home/u/.pi/agent/sessions/--w--/2026-10-22_pi.jsonl/",
+            )),
+            Err(Error::Session),
+            0,
+        ),
     ] {
         let (e, t, h, _root) = fixture(mode);
         let r = e.prompt(
