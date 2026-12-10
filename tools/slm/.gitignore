@@ -1,0 +1,15 @@
+data/raw_panes.jsonl
+data/raw_*.jsonl
+data/train_raw.jsonl
+data/heldout_raw.jsonl
+data/*labeled*.jsonl
+data/synth_cache_*.jsonl
+data/*.failed.*.jsonl
+data/*.local.jsonl
+out/
+__pycache__/
+*.pyc
+*.gguf
+*.safetensors
+*.onnx
+*.bin

@@ -1,0 +1,24 @@
+{"input": "PANE TAIL:\n● Update(src/api/routes.rs)\n  ⎿  Updated src/api/routes.rs with 12 additions\n● Bash(cargo test -p api)\n  ⎿  Running…", "expected": {"state": "working"}}
+{"input": "PANE TAIL:\n✻ Thinking… (34s · ↓ 1.2k tokens · esc to interrupt)", "expected": {"state": "working"}}
+{"input": "PANE TAIL:\n● Read(crates/core/src/lib.rs)\n  ⎿  Read 420 lines\n✽ Reticulating… (12s · esc to interrupt)", "expected": {"state": "working"}}
+{"input": "PANE TAIL:\n● I found two ways to fix the flaky test. Should I (a) add a retry or (b) wait for the child's exec? Which do you prefer?\n\n> ", "expected": {"state": "asking_user"}}
+{"input": "PANE TAIL:\n● Before I delete the old migration files, can you confirm the prod database already ran migration 0042?\n\n> ", "expected": {"state": "asking_user"}}
+{"input": "PANE TAIL:\n● Qual nome você quer para o novo bucket? Sugestões: example-app-exports-stg ou example-app-dealer-exports.\n\n> ", "expected": {"state": "asking_user"}}
+{"input": "PANE TAIL:\nBash command\n\n  rm -rf target/ .cache/\n  Remove build caches\n\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again for rm commands\n  3. No, and tell Claude what to do differently (esc)", "expected": {"state": "permission_prompt"}}
+{"input": "PANE TAIL:\nEdit file\n src/main.rs\nDo you want to make this edit to main.rs?\n❯ 1. Yes\n  2. Yes, allow all edits during this session (shift+tab)\n  3. No, and tell Claude what to do differently (esc)", "expected": {"state": "permission_prompt"}}
+{"input": "PANE TAIL:\nBash command\n\n  git push origin fix/360-chips-clip\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No", "expected": {"state": "permission_prompt"}}
+{"input": "PANE TAIL:\nFetch\n  https://docs.rs/gtk4\nClaude wants to fetch content from docs.rs\nDo you want to allow Claude to fetch this content?\n❯ 1. Yes\n  2. No", "expected": {"state": "permission_prompt"}}
+{"input": "PANE TAIL:\n● Bash(cargo build)\n  ⎿  error[E0308]: mismatched types\n● Update(src/a.rs)\n● Bash(cargo build)\n  ⎿  error[E0308]: mismatched types\n● Update(src/a.rs)\n● Bash(cargo build)\n  ⎿  error[E0308]: mismatched types", "expected": {"state": "error_retry_loop"}}
+{"input": "PANE TAIL:\n● Bash(npm test)\n  ⎿  FAIL tests/login.spec.ts (1 failed)\n● Let me try a different approach.\n● Bash(npm test)\n  ⎿  FAIL tests/login.spec.ts (1 failed)\n● Let me try another approach.\n● Bash(npm test)\n  ⎿  FAIL tests/login.spec.ts (1 failed)", "expected": {"state": "error_retry_loop"}}
+{"input": "PANE TAIL:\n● Bash(terraform plan)\n  ⎿  Error: ExpiredToken\n● Bash(terraform plan)\n  ⎿  Error: ExpiredToken\n● Bash(terraform plan)\n  ⎿  Error: ExpiredToken", "expected": {"state": "error_retry_loop"}}
+{"input": "PANE TAIL:\n● Done. The PR is open: https://github.com/acme/app/pull/41. All 212 tests pass and clippy is clean.\n\n> ", "expected": {"state": "finished"}}
+{"input": "PANE TAIL:\n● Pronto. Commit a1b2c3d na branch fix/login, testes verdes (48 passed). Nada mais pendente.\n\n> ", "expected": {"state": "finished"}}
+{"input": "PANE TAIL:\n● The migration ran on staging and the smoke check returned 200. Summary of changes above.\n\n> ", "expected": {"state": "finished"}}
+{"input": "PANE TAIL:\n> \n  ? for shortcuts", "expected": {"state": "idle"}}
+{"input": "PANE TAIL:\n╭────────────────────────────╮\n│ ✻ Welcome to Claude Code!  │\n╰────────────────────────────╯\n\n> \n  ? for shortcuts", "expected": {"state": "idle"}}
+{"input": "PANE TAIL:\npi v0.9 ready. Type a message or /help.\n> ", "expected": {"state": "idle"}}
+{"input": "PANE TAIL:\n● Bash(docker compose up -d)\n  ⎿  Running… (2m 10s)\n  ⎿  Container db  Started", "expected": {"state": "working"}}
+{"input": "PANE TAIL:\n● Write(docs/RUNBOOK.md)\n  ⎿  Wrote 120 lines to docs/RUNBOOK.md\n● Now I'll update the README.\n● Update(README.md)", "expected": {"state": "working"}}
+{"input": "PANE TAIL:\n● I can't continue: the repository has uncommitted changes in 3 files. Should I stash them, commit them, or discard them?\n\n> ", "expected": {"state": "asking_user"}}
+{"input": "PANE TAIL:\n● Bash(pytest -x)\n  ⎿  1 failed: test_parse_date\n● Update(parser.py)\n● Bash(pytest -x)\n  ⎿  12 passed\n● Bash(pytest)\n  ⎿  Running…", "expected": {"state": "working"}}
+{"input": "PANE TAIL:\nMCP tool\n  datadog - search_datadog_logs\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again for datadog tools\n  3. No", "expected": {"state": "permission_prompt"}}
