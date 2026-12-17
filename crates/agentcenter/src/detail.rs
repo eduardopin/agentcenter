@@ -1758,7 +1758,7 @@ impl Detail {
         toolbar.add_css_class("detail-view");
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&stack));
-        header_return.cover(&toolbar);
+        header_return.cover(&session_controls.widget);
         let page = adw::NavigationPage::builder()
             .title("Session")
             .tag(PAGE_TAG)
