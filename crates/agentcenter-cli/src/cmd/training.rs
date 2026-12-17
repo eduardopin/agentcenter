@@ -29,6 +29,8 @@ Only loopback model addresses are accepted; anything else exits 2. Dataset
 samples, prompts and assistant text are never read or serialized: the output
 carries run metadata, numbers and rule text only.";
 
+pub const TRAINING_SCHEMA_VERSION: u32 = 1;
+
 const LLM_ENV: &str = "AGENTCENTER_LLM";
 const MAX_COMM_BYTES: u64 = 64;
 const MAX_CMDLINE_BYTES: u64 = 4096;
@@ -342,7 +344,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let entries = run_entries(&runs, options.llm.as_ref());
     if options.json {
         let doc = json!({
-            "schema_version": 1,
+            "schema_version": TRAINING_SCHEMA_VERSION,
             "generated_at_ms": now_ms(),
             "gpus": gpus,
             "runs": entries,

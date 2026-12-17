@@ -5,10 +5,15 @@ fits that contract inside a minor release or bumps the schema version and ships
 in a major release. This page names what the contract covers and how a change
 to it is announced.
 
-The contract is enforced by tests, not by this page alone. The golden files in
-`crates/agentcenter-cli/tests/golden/` list every required JSON key and its
-type, and `crates/agentcenter-cli/tests/schema_golden.rs` checks each command
-against them. Removing or renaming a key fails the suite.
+The contract is enforced by tests, not by this page alone. Each golden file in
+`crates/agentcenter-cli/tests/golden/` declares the keys of one command's JSON
+document and the JSON type of every value, including nested objects and the
+items of every array. Map fields whose keys are dynamic, such as `by_agent` and
+`status` in the harness frame, are declared as an object and their inner keys
+are not checked. A value with more than one valid shape, such as `framework`
+(a string, or `{"custom": "..."}`), lists its shapes under `$one_of`.
+`crates/agentcenter-cli/tests/schema_golden.rs` checks each command against its
+file, and removing or renaming a declared key fails the suite.
 
 ## What is covered
 
@@ -19,24 +24,31 @@ against them. Removing or renaming a key fails the suite.
 | `insights --json` | Insights document, `schema_version` 1 |
 | `training --json` | Training document, `schema_version` 1 |
 | `harness --once`, `--stream`, `--socket` frames | Harness frame, `schema_version` 1 |
+| `slm probe --json`, `slm serve --json`, `slm eval --json` | Versioned JSON object, `schema_version` 1 |
 | Exit codes | `0` success, `1` gate or check failure, `2` usage or runtime error |
-| Pi control extension | Protocol version 3 over the Unix socket in `extensions/pi-control` |
+| Pi control extension | Protocol versions 2 and 3 over the Unix socket in `extensions/pi-control`; a manifest announces version 2 |
 
 The snapshot and insights documents are Rust types with a defaulted
-`schema_version`, so a file written before the field existed still reads. The
-default is the current contract version, never a guess.
+`schema_version`, so a file written before the field existed still reads. A
+missing field is read as the current version. That default keeps old files
+loading; it does not prove the file matches the current contract.
 
 Process exit codes are part of the contract. `0` means the command finished and
 its output is complete. `1` means a check or gate refused the operation, which
 today is `slm GATE_FAILED`. `2` means the command line was rejected or the run
 failed, from an unknown flag to a non-loopback model address to a sampler error.
 
-The Pi control protocol carries handoff, compact, status and cancel, and adds
-handoff pickup at version 3. A manifest, request or reply that announces any
-other version is refused with `ProtocolMismatch` before a socket write, so no
-control action is dispatched. A protocol 2 listener that refuses a protocol 3
-pickup arm answers `invalid_request` or `incompatible` and is reported as
-`UnsupportedProtocol`, which also means nothing ran.
+The Pi control protocol uses version 2 for handoff, compact, status and cancel,
+and version 3 for handoff pickup, status and cancel. A manifest must announce
+version 2. A request and a reply announce version 2 or version 3, restricted to
+the actions its version carries. A manifest or request that announces any other
+version is refused with `ProtocolMismatch` before any socket write, so no
+control action is dispatched. A reply that announces any other version arrives
+after the request was written and the listener may have run the action: it
+returns `Error::Unknown`, and the caller reconciles with `status()` using the
+same operation ID instead of retrying. A protocol 2 listener that refuses a
+protocol 3 pickup arm answers `invalid_request` or `incompatible` and is
+reported as `UnsupportedProtocol`, which also means nothing ran.
 
 ## Version numbers
 
@@ -82,6 +94,9 @@ one of those does not start the window.
   but is not a CLI surface.
 - Development and fixture-only flags such as `--proc-root`, which exist to make
   tests deterministic.
+- `reclaim --json` output, `{window_s, total_bytes, sessions[]}`. It carries no
+  `schema_version` and is a read-only convenience; scripts that need a stable
+  document use `snapshot --json`.
 
 ## How to change the contract
 
@@ -94,5 +109,6 @@ cargo test -p agentcenter-core --test snapshot_json
 
 An additive change updates the golden file with the new key and its type. A
 breaking change updates the golden file, bumps `SNAPSHOT_SCHEMA_VERSION`,
-`INSIGHTS_SCHEMA_VERSION` or the harness constant, and states the migration in
-the changelog and the pull request.
+`INSIGHTS_SCHEMA_VERSION`, `HARNESS_SCHEMA_VERSION` or
+`TRAINING_SCHEMA_VERSION`, and states the migration in the changelog and the
+pull request.

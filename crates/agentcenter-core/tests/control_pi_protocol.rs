@@ -1,6 +1,8 @@
-//! Pi control protocol version gate: a manifest, request or reply that
-//! announces a version this build does not speak is refused with
-//! `Error::ProtocolMismatch`, and nothing is sent or executed.
+//! Pi control protocol version gate: a manifest or request that announces a
+//! version this build does not speak is refused with `Error::ProtocolMismatch`
+//! before any socket write. A reply that announces an unsupported version
+//! arrives after the write, so it returns `Error::Unknown` and the caller must
+//! reconcile instead of retrying.
 
 use agentcenter_core::control::pi::{self, Action, Endpoint, Error};
 use serde_json::{Value, json};
@@ -191,7 +193,7 @@ fn action_not_offered_by_the_requested_version_is_refused_before_connecting() {
 }
 
 #[test]
-fn unknown_reply_protocol_is_refused_not_ambiguous() {
+fn unknown_reply_protocol_returns_unknown_after_write() {
     let fixture = Fixture::new();
     for version in [4, 99] {
         let server = fixture.reply(json!({
@@ -205,10 +207,13 @@ fn unknown_reply_protocol_is_refused_not_ambiguous() {
         let refused = pi::exchange(&fixture.endpoint, &request, Duration::from_secs(1));
         let wire = server.join().unwrap();
         assert_eq!(wire["operation_id"], OP);
-        assert!(
-            matches!(refused, Err(Error::ProtocolMismatch)),
-            "{version}: {refused:?}"
-        );
+        match refused {
+            Err(Error::Unknown(detail)) => {
+                assert!(detail.contains("protocol"), "{version}: {detail}");
+                assert!(detail.contains(&version.to_string()), "{version}: {detail}");
+            }
+            other => panic!("{version}: expected unknown after write, got {other:?}"),
+        }
     }
 }
 

@@ -204,7 +204,7 @@ fn control_timeout_after_actual_request_is_unknown() {
     let server = f.reply(accepted(), Duration::from_millis(120));
     assert!(matches!(
         exchange(&f.endpoint, &q, Duration::from_millis(30)),
-        Err(Error::Unknown)
+        Err(Error::Unknown(_))
     ));
     assert_eq!(server.join().unwrap()["operation_id"], OP);
 }
@@ -223,7 +223,7 @@ fn control_wrong_operation_and_invalid_completions_are_unknown_over_socket() {
         let server = f.reply(value, Duration::ZERO);
         assert!(matches!(
             exchange(&f.endpoint, &q, Duration::from_secs(1)),
-            Err(Error::Unknown)
+            Err(Error::Unknown(_))
         ));
         assert_eq!(server.join().unwrap()["operation_id"], OP);
     }
@@ -686,7 +686,7 @@ fn control_pickup_against_a_protocol_2_extension_is_unsupported_not_unknown() {
             Duration::from_secs(1),
         );
         server.join().unwrap();
-        assert!(matches!(r, Err(Error::Unknown)), "{r:?}");
+        assert!(matches!(r, Err(Error::Unknown(_))), "{r:?}");
     }
     assert_eq!(herdr.prompts.load(Ordering::Relaxed), 0);
 }

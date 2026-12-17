@@ -96,6 +96,17 @@ fn check_at(spec: &Value, live: &Value, path: &str) -> Result<(), String> {
             }
         }
         Value::Object(map) => {
+            if let Some(Value::Array(options)) = map.get("$one_of") {
+                for option in options {
+                    if check_at(option, live, path).is_ok() {
+                        return Ok(());
+                    }
+                }
+                return Err(format!(
+                    "{path}: matches none of the declared shapes, got {}",
+                    kind(live)
+                ));
+            }
             let optional = map
                 .get("$optional")
                 .and_then(Value::as_bool)
@@ -171,6 +182,10 @@ fn insights_json_matches_the_golden_contract() {
         "--json",
         "--timeout-ms",
         "100",
+        "--llm-timeout-ms",
+        "100",
+        "--llm",
+        "http://127.0.0.1:1",
         "--proc-root",
         proc.root().to_str().unwrap(),
     ]);

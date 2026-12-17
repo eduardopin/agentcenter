@@ -37,11 +37,26 @@
       {
         "run": {
           "pid": "number",
-          "framework": "object",
+          "framework": {
+            "$one_of": [
+              "string",
+              { "custom": "string" }
+            ]
+          },
           "method": "string",
           "cwd": "string",
           "output_dir": "string?",
-          "lora": "object?",
+          "lora": {
+            "$optional": true,
+            "r": "number?",
+            "lora_alpha": "number?",
+            "lora_dropout": "number?",
+            "peft_type": "string?",
+            "task_type": "string?",
+            "base_model": "string?",
+            "quantization_bits": "number?",
+            "target_modules": "array"
+          },
           "global_step": "number",
           "max_steps": "number?",
           "epoch": "number?",
@@ -50,7 +65,17 @@
           "latest_grad_norm": "number?",
           "learning_rate": "number?",
           "tokens_per_sec": "number?",
-          "history": "array",
+          "history": [
+            {
+              "step": "number",
+              "epoch": "number?",
+              "loss": "number?",
+              "eval_loss": "number?",
+              "grad_norm": "number?",
+              "learning_rate": "number?",
+              "tokens_per_sec": "number?"
+            }
+          ],
           "gpu": "object?",
           "seconds_since_last_step": "number?",
           "checkpoint_bytes": "number?",

@@ -9,7 +9,12 @@
       {
         "run": {
           "pid": "number",
-          "framework": "object",
+          "framework": {
+            "$one_of": [
+              "string",
+              { "custom": "string" }
+            ]
+          },
           "method": "string",
           "cwd": "string",
           "output_dir": "string?",
