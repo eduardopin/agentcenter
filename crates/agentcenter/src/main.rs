@@ -30,6 +30,7 @@ mod timeline;
 // Wired by the window; TokenInput::items is still unused (token_map.rs is not this card's).
 #[allow(dead_code)]
 mod token_map;
+mod training_page;
 mod treemap;
 mod window;
 

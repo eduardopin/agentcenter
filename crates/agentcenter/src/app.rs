@@ -30,6 +30,7 @@ pub(crate) const STYLESHEET: &str = concat!(
     include_str!("../resources/timeline.css"),
     include_str!("../resources/reclaim.css"),
     include_str!("../resources/detail.css"),
+    include_str!("../resources/training.css"),
 );
 
 /// Carrega as folhas acima das do libadwaita. Desde o GTK 4.20 cada provedor

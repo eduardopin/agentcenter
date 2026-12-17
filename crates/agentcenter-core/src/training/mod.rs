@@ -10,6 +10,7 @@ mod advisory;
 mod detect;
 mod gpu;
 mod metadata;
+mod report;
 mod rules;
 
 pub use advisory::{AdvisoryGuard, advise, build_advisory_job, numeric_tokens};
@@ -21,6 +22,7 @@ pub use metadata::{
     MAX_HISTORY, MAX_META_BYTES, RunMetadata, TrainerStateSummary, discover_run_metadata,
     parse_adapter_config, parse_trainer_state,
 };
+pub use report::{AdvisorySource, TrainingAdvisory, TrainingReport, TrainingRunReport};
 pub use rules::{
     EVAL_DIVERGENCE_FACTOR, FindingCode, GRAD_NORM_EXPLOSION, LORA_RATIO_MAX, LORA_RATIO_MIN,
     LOSS_SPIKE_FACTOR, STEP_STALL_SECONDS, Severity, TrainingFinding, VRAM_CRITICAL_PCT,
@@ -57,6 +59,23 @@ pub enum TrainingFramework {
     Custom(String),
 }
 
+impl TrainingFramework {
+    /// Nome curto e estavel, o mesmo na GUI e no CLI.
+    pub fn label(&self) -> String {
+        match self {
+            TrainingFramework::Trl => "trl".to_string(),
+            TrainingFramework::Unsloth => "unsloth".to_string(),
+            TrainingFramework::Axolotl => "axolotl".to_string(),
+            TrainingFramework::Peft => "peft".to_string(),
+            TrainingFramework::DeepSpeed => "deepspeed".to_string(),
+            TrainingFramework::Accelerate => "accelerate".to_string(),
+            TrainingFramework::Torchrun => "torchrun".to_string(),
+            TrainingFramework::LlamaCpp => "llama.cpp".to_string(),
+            TrainingFramework::Custom(name) => name.clone(),
+        }
+    }
+}
+
 /// Metodo de treino ou de manipulacao detectado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -69,6 +88,22 @@ pub enum TrainingMethod {
     Merge,
     Quantize,
     Unknown,
+}
+
+impl TrainingMethod {
+    /// Nome curto e estavel, o mesmo na GUI e no CLI.
+    pub fn label(self) -> &'static str {
+        match self {
+            TrainingMethod::Sft => "sft",
+            TrainingMethod::Lora => "lora",
+            TrainingMethod::Qlora => "qlora",
+            TrainingMethod::Dpo => "dpo",
+            TrainingMethod::Grpo => "grpo",
+            TrainingMethod::Merge => "merge",
+            TrainingMethod::Quantize => "quantize",
+            TrainingMethod::Unknown => "unknown",
+        }
+    }
 }
 
 /// Configuracao PEFT lida de `adapter_config.json`.

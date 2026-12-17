@@ -68,6 +68,24 @@ pub enum FindingCode {
     LoraTargetsEmpty,
 }
 
+impl FindingCode {
+    /// Nome snake_case, o mesmo do JSON, da GUI e do CLI.
+    pub fn label(self) -> &'static str {
+        match self {
+            FindingCode::LossNonFinite => "loss_non_finite",
+            FindingCode::VramOomCritical => "vram_oom_critical",
+            FindingCode::VramOomHigh => "vram_oom_high",
+            FindingCode::GradNormExplosion => "grad_norm_explosion",
+            FindingCode::LossSpike => "loss_spike",
+            FindingCode::StepStall => "step_stall",
+            FindingCode::OverfittingDivergence => "overfitting_divergence",
+            FindingCode::LoraAlphaRatioExtreme => "lora_alpha_ratio_extreme",
+            FindingCode::LoraRankInvalid => "lora_rank_invalid",
+            FindingCode::LoraTargetsEmpty => "lora_targets_empty",
+        }
+    }
+}
+
 /// Um diagnostico deterministico pronto para exibicao ou para o modelo local.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrainingFinding {

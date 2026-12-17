@@ -1,0 +1,97 @@
+/* Training view: GPU/VRAM telemetry, SFT/LoRA runs, loss and grad-norm
+ * sparklines, deterministic findings and the guarded advisory.
+ *
+ * The page reads only semantic tokens, so the dark layer comes from tokens.css.
+ * The sparkline is graph.rs (nodes `strip`, `strip > line.primary`), reused as
+ * the detail history uses it. Colour carries meaning only: amber is the series,
+ * crimson is "needs you" (critical and warning), slate is a neutral fact. */
+
+.training-page {
+  --ac-training-radius: 12px;
+}
+
+.training-page .training-heading {
+  font-weight: 700;
+  font-size: 1.1em;
+  color: var(--ac-text-primary);
+}
+
+.training-page .training-card {
+  background-color: var(--ac-surface-panel);
+  border-radius: var(--ac-training-radius);
+  padding: var(--ac-space-3) var(--ac-space-4);
+}
+
+.training-page .training-title {
+  font-weight: 700;
+  color: var(--ac-text-primary);
+}
+
+.training-page .training-badge {
+  padding: 0 var(--ac-space-2);
+  border-radius: var(--ac-radius-pill);
+  border: 1px solid var(--ac-mark-machine);
+  font-size: 0.78em;
+  font-weight: 700;
+  color: var(--ac-text-secondary);
+}
+
+.training-page .training-badge.framework {
+  border-color: var(--ac-mark-agents);
+  color: var(--ac-text-primary);
+}
+
+.training-page .training-badge.numeric {
+  font-feature-settings: "tnum";
+  font-family: "Ubuntu Sans Mono", monospace;
+}
+
+.training-page .training-badge.sev-critical {
+  background-color: var(--ac-blocked);
+  border-color: var(--ac-blocked);
+  color: var(--ac-on-blocked-text);
+}
+
+.training-page .training-badge.sev-warning {
+  border-color: var(--ac-mark-alert);
+  color: var(--ac-text-alert);
+}
+
+.training-page .training-badge.sev-info {
+  border-color: var(--ac-mark-machine);
+  color: var(--ac-text-secondary);
+}
+
+.training-page .training-meta {
+  color: var(--ac-text-secondary);
+  font-size: 0.9em;
+}
+
+.training-page .training-numeric {
+  font-feature-settings: "tnum";
+}
+
+.training-page .training-caption {
+  color: var(--ac-text-secondary);
+  font-size: 0.86em;
+}
+
+.training-page .training-spark {
+  margin-top: var(--ac-space-1);
+}
+
+.training-page .training-finding {
+  color: var(--ac-text-primary);
+}
+
+.training-page .training-advisory {
+  color: var(--ac-text-secondary);
+}
+
+.training-page .training-refused {
+  color: var(--ac-text-alert);
+}
+
+.training-page .training-empty-note {
+  color: var(--ac-text-secondary);
+}
