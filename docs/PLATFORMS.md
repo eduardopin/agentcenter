@@ -16,11 +16,16 @@ on 2026-12-17.
 | Ubuntu 26.04 LTS | 4.22.4 | 1.9.1 | 1.99 | Wayland, X11 | Supported, in CI |
 | Ubuntu 24.04 LTS | 4.14.5 | 1.5.0 | 1.99 | Wayland, X11 | Below floor |
 | Debian 13 Trixie | 4.18.6 | 1.7.6 | 1.99 | Wayland, X11 | Below floor |
-| Debian 14 (forky, sid) | 4.24.1 | 1.10.0 | 1.99 | Wayland, X11 | Supported, not in CI |
+| Debian 14 (forky, sid) | 4.24.1 | 1.10.0 | 1.99 | Wayland, X11 | Meets floor, not in CI |
 | Fedora 42 | 4.18.6 | 1.7.12 | 1.99 | Wayland, X11 | Below floor |
-| Fedora 43 | 4.20.4 | 1.8.8 | 1.99 | Wayland, X11 | Supported, not in CI |
-| Fedora 44 | 4.22.5 | 1.9.4 | 1.99 | Wayland, X11 | Supported, not in CI |
-| Arch Linux | 4.24.2 | 1.10.0 | 1.99 | Wayland, X11 | Supported, not in CI |
+| Fedora 43 | 4.20.4 | 1.8.8 | 1.99 | Wayland, X11 | Meets floor, not in CI |
+| Fedora 44 | 4.22.5 | 1.9.4 | 1.99 | Wayland, X11 | Meets floor, not in CI |
+| Arch Linux | 4.24.2 | 1.10.0 | 1.99 | Wayland, X11 | Meets floor, not in CI |
+
+"Meets floor" means the archive versions satisfy GTK 4.20 and libadwaita 1.8.
+Only Ubuntu 26.04 LTS runs the build in CI. The runtime captures below were
+executed on GTK 4.22.4 and libadwaita 1.9.1 (Ubuntu 26.04), while the
+compile-time checks pinned the `v4_20` and `v1_8` features.
 
 Broadway is the headless backend the GUI tests use, not a desktop target.
 
@@ -37,11 +42,12 @@ workflow keeps both jobs on `ubuntu-26.04`.
 GTK 4.20 is the lowest version that compiles `crates/agentcenter`. The code
 calls these 4.20 APIs:
 
-- `gtk::InterfaceColorScheme` and `gtk::InterfaceContrast` in `app.rs`,
-  `token_map.rs`, `machine_strip.rs` and `examples/pi_controls_fixture.rs`,
+- `gtk::InterfaceColorScheme` and `gtk::CssProvider::set_prefers_color_scheme`
+  in `app.rs`, `token_map.rs`, `machine_strip.rs`,
+  `examples/pi_controls_fixture.rs` and `examples/memory_map_render.rs`,
   including the tests.
-- `gtk::CssProvider::set_prefers_color_scheme` and
-  `gtk::CssProvider::set_prefers_contrast` in `app.rs`.
+- `gtk::InterfaceContrast` and `gtk::CssProvider::set_prefers_contrast` in
+  `app.rs` only.
 
 A probe with the `v4_18` feature fails to compile with `cannot find
 InterfaceColorScheme in gtk`. The `v4_20` feature compiles with zero errors.
@@ -91,5 +97,18 @@ runner image does not publish `libgtk-4-dev` yet.
 `scripts/ci.sh` is the single gate. It requires `gtk4 >= 4.20` and
 `libadwaita-1 >= 1.8` through pkg-config, and it runs
 `scripts/test-platform-matrix.sh`, which fails when this file, `README.md`,
-`Cargo.toml`, `crates/agentcenter/Cargo.toml`, `scripts/ci.sh` and the workflow
-stop agreeing on a minimum.
+`install.sh`, `Cargo.toml`, `crates/agentcenter/Cargo.toml`, `scripts/ci.sh`
+and the workflow stop agreeing on a minimum. It also fails when `install.sh`
+or `scripts/ci.sh` names a `gtk4:` or `libadwaita-1:` version other than the
+floor, and when `README.md` or `install.sh` states a different GTK or
+libadwaita requirement.
+
+### Debian package
+
+`scripts/release-deb.sh` pins `libgtk-4-1 (>= 4.22)` and
+`libadwaita-1-0 (>= 1.9)` in the `.deb` control file on purpose: the package
+targets Ubuntu 26.04 LTS only, which ships GTK 4.22.4 and libadwaita 1.9.1.
+Source builds keep the lower floor of GTK 4.20 and libadwaita 1.8, because
+the crate features and the `install.sh` check target the oldest libraries
+that compile the code. `scripts/test-release-workflow.sh` asserts both `.deb`
+bounds.

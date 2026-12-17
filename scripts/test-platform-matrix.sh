@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Fails when the platform minimums drift apart. The single source of truth is
-# Cargo.toml (rust-version) and crates/agentcenter/Cargo.toml (the gtk4 and
-# libadwaita feature flags); docs/PLATFORMS.md, README.md, scripts/ci.sh and
-# .github/workflows/ci.yml must state the same numbers.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -35,6 +31,32 @@ grep -Fq "docs/PLATFORMS.md" README.md || fail "README.md does not link docs/PLA
 grep -Fq "gtk4:$gtk" scripts/ci.sh || fail "scripts/ci.sh requires gtk4 $gtk"
 grep -Fq "libadwaita-1:$adw" scripts/ci.sh || fail "scripts/ci.sh requires libadwaita-1 $adw"
 grep -Fq "test-platform-matrix.sh" scripts/ci.sh || fail "scripts/ci.sh does not run this check"
+
+grep -Fq "gtk4:$gtk" install.sh || fail "install.sh requires gtk4 $gtk"
+grep -Fq "libadwaita-1:$adw" install.sh || fail "install.sh requires libadwaita-1 $adw"
+grep -Fq "GTK >= $gtk and libadwaita >= $adw" install.sh \
+    || fail "install.sh error message does not state the GTK $gtk / libadwaita $adw floor"
+
+for file in install.sh scripts/ci.sh; do
+    [[ -f $file ]] || fail "missing $file"
+    while IFS= read -r pair; do
+        [[ -n $pair ]] || continue
+        case $pair in
+            "gtk4:$gtk" | "libadwaita-1:$adw") ;;
+            *) fail "$file requires $pair, the floor is gtk4:$gtk and libadwaita-1:$adw" ;;
+        esac
+    done <<< "$(grep -oE '(gtk4|libadwaita-1):[0-9]+\.[0-9]+' "$file" || true)"
+done
+
+for file in README.md install.sh; do
+    while IFS= read -r claim; do
+        [[ -n $claim ]] || continue
+        case $claim in
+            "GTK >= $gtk" | "libadwaita >= $adw") ;;
+            *) fail "$file states the stale floor '$claim', the floor is GTK >= $gtk and libadwaita >= $adw" ;;
+        esac
+    done <<< "$(grep -ohE '(GTK|libadwaita) >= [0-9]+\.[0-9]+' "$file" || true)"
+done
 
 grep -Fq "RUST_TOOLCHAIN: \"$rust" .github/workflows/ci.yml \
     || fail ".github/workflows/ci.yml does not pin Rust $rust"

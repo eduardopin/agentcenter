@@ -81,8 +81,6 @@ prepare_test_display() {
     return 2
 }
 
-# Mesmas versoes das features do crates/agentcenter/Cargo.toml (v4_20, v1_8).
-# Sem elas o clippy do workspace ja falharia, mas no meio do build do gtk4-sys.
 step "platform matrix: docs, README and Cargo.toml minimums agree"
 bash scripts/test-platform-matrix.sh
 

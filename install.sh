@@ -23,9 +23,7 @@ set -euo pipefail
 
 APP_ID=io.github.eduardopin.AgentCenter
 BINS=(agentcenter agentcenter-cli)
-# Mesmas versoes das features do crates/agentcenter/Cargo.toml (v4_22, v1_9)
-# e do passo pkg-config do scripts/ci.sh.
-PKG_DEPS=(gtk4:4.22 libadwaita-1:1.9)
+PKG_DEPS=(gtk4:4.20 libadwaita-1:1.8)
 APT_PKGS=(build-essential pkgconf libgtk-4-dev libadwaita-1-dev)
 
 usage() {
@@ -274,7 +272,7 @@ check_build_deps() {
     say "On Debian/Ubuntu install them with:" >&2
     say "  $apt_line" >&2
     say "or run: bash install.sh --deps" >&2
-    say "GTK >= 4.22 and libadwaita >= 1.9 ship with Ubuntu 26.04; older releases cannot build the GUI." >&2
+    say "GTK >= 4.20 and libadwaita >= 1.8 (Ubuntu 26.04, Fedora 43 or newer); older releases cannot build the GUI." >&2
     exit 2
 }
 

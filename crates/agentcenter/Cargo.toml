@@ -11,8 +11,6 @@ publish.workspace = true
 name = "agentcenter"
 path = "src/main.rs"
 
-# Features no piso verificado (GTK 4.20, libadwaita 1.8), abaixo do que o
-# Ubuntu 26.04 instala: o build falha cedo, no pkg-config, numa versao mais velha.
 [dependencies]
 agentcenter-core.workspace = true
 gtk = { package = "gtk4", version = "0.11.5", features = ["v4_20"] }

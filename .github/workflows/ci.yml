@@ -25,7 +25,6 @@ defaults:
 
 jobs:
   ci:
-    # 26.04: o apt traz GTK 4.22 e libadwaita 1.9, acima do piso 4.20/1.8 do crate.
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
