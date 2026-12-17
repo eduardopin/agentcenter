@@ -25,6 +25,7 @@ mod session_gauge;
 mod session_list;
 mod session_object;
 mod shortcuts;
+mod snapshot_copy;
 mod spend;
 mod state_glyph;
 mod timeline;
