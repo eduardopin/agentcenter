@@ -123,8 +123,14 @@ memorybar > segment.free {
   color: var(--ac-text-reclaim);
 }
 
-/* Empty page: the centred text over the empty map. */
-.map-page .empty-text {
+/* First run: the guidance in the maps' place, never over a map. */
+.map-page .first-run {
+  margin: 12px;
+}
+.map-page .first-run .description {
   color: var(--ac-text-secondary);
-  font-size: 1.15em;
+  font-size: 0.98em;
+}
+.map-page .first-run linkbutton {
+  margin-top: 6px;
 }

@@ -44,6 +44,17 @@ pub struct Segment {
 /// left of that after its heading and the status row.
 const MAP_MIN_H_PX: i32 = 160;
 
+/// The stack pages: the maps area, and the guidance a first run shows.
+const STACK_MAPS: &str = "maps";
+const STACK_EMPTY: &str = "empty";
+/// The repository's documentation, opened from the first-run guidance.
+pub const DOCS_URL: &str = "https://github.com/eduardopin/agentcenter#readme";
+const FIRST_RUN_TITLE: &str = "No AI sessions yet";
+/// What the app watches for, in plain words, on the first run.
+const FIRST_RUN_DESCRIPTION: &str = "AgentCenter looks for local sessions from Claude Code, \
+     Pi and Codex. Open one and it shows up here.";
+const FIRST_RUN_LINK: &str = "Read the documentation";
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -700,6 +711,14 @@ pub struct Ui {
     bin: adw::BreakpointBin,
     toggle: adw::ToggleGroup,
     status_row: gtk::Box,
+    stack: gtk::Stack,
+    maps_area: gtk::Box,
+    #[cfg_attr(not(test), expect(dead_code, reason = "kept alive; read by tests"))]
+    first_run: adw::StatusPage,
+    #[cfg_attr(not(test), expect(dead_code, reason = "kept alive; read by tests"))]
+    first_run_link: gtk::LinkButton,
+    /// Page switches the render made, read by the tests.
+    switches: Cell<u32>,
     maps_row: gtk::Box,
     tokens_col: gtk::Box,
     memory_col: gtk::Box,
@@ -723,7 +742,6 @@ pub struct Ui {
     reclaim_label: gtk::Label,
     map: MemoryMap,
     map_frame: gtk::Overlay,
-    empty_text: gtk::Label,
     bar: MemoryBar,
     legend: gtk::Box,
     note: gtk::Label,
@@ -895,16 +913,8 @@ impl Ui {
         map.set_size_request(-1, MAP_MIN_H_PX);
         let bar = MemoryBar::new();
         bar.widget.set_visible(false);
-        // The empty page: the free tile alone with the text centred over it.
-        let empty_text = gtk::Label::new(Some("No AI sessions running"));
-        empty_text.add_css_class("empty-text");
-        empty_text.set_halign(gtk::Align::Center);
-        empty_text.set_valign(gtk::Align::Center);
-        empty_text.set_can_target(false);
-        empty_text.set_visible(false);
         let map_frame = gtk::Overlay::new();
         map_frame.set_child(Some(&map));
-        map_frame.add_overlay(&empty_text);
         map_frame.set_vexpand(true);
         memory_col.append(&head);
         memory_col.append(&capacity);
@@ -933,11 +943,36 @@ impl Ui {
         note.set_ellipsize(gtk::pango::EllipsizeMode::End);
         legend.append(&note);
 
-        inner.append(&toggle);
-        inner.append(&status_row);
-        inner.append(&alert_row);
-        inner.append(&maps_row);
-        inner.append(&legend);
+        let maps_area = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        maps_area.set_vexpand(true);
+        maps_area.append(&toggle);
+        maps_area.append(&status_row);
+        maps_area.append(&alert_row);
+        maps_area.append(&maps_row);
+        maps_area.append(&legend);
+
+        let first_run = adw::StatusPage::builder()
+            .icon_name("utilities-system-monitor-symbolic")
+            .title(FIRST_RUN_TITLE)
+            .description(FIRST_RUN_DESCRIPTION)
+            .build();
+        first_run.add_css_class("first-run");
+        first_run.set_vexpand(true);
+        let first_run_link = gtk::LinkButton::with_label(DOCS_URL, FIRST_RUN_LINK);
+        first_run_link.set_halign(gtk::Align::Center);
+        first_run_link.update_property(&[gtk::accessible::Property::Label(&format!(
+            "{FIRST_RUN_LINK}, opens {DOCS_URL}"
+        ))]);
+        first_run.set_child(Some(&first_run_link));
+
+        let stack = gtk::Stack::new();
+        stack.set_hhomogeneous(false);
+        stack.set_vhomogeneous(false);
+        stack.set_vexpand(true);
+        stack.add_named(&maps_area, Some(STACK_MAPS));
+        stack.add_named(&first_run, Some(STACK_EMPTY));
+        stack.set_visible_child_name(STACK_MAPS);
+        inner.append(&stack);
 
         let shared = Rc::new(Shared::default());
         let weak = Rc::downgrade(&shared);
@@ -966,6 +1001,11 @@ impl Ui {
             bin,
             toggle,
             status_row,
+            stack,
+            maps_area,
+            first_run,
+            first_run_link,
+            switches: Cell::new(0),
             maps_row,
             tokens_col,
             memory_col,
@@ -992,7 +1032,6 @@ impl Ui {
             reclaim_label,
             map,
             map_frame,
-            empty_text,
             bar,
             legend,
             note,
@@ -1254,6 +1293,34 @@ impl Ui {
         }
     }
 
+    /// Shows the maps or the first-run guidance. A page already on screen is
+    /// left alone: a repeated empty snapshot switches nothing.
+    fn set_first_run(&self, on: bool) {
+        let name = if on { STACK_EMPTY } else { STACK_MAPS };
+        if self.stack.visible_child_name().as_deref() == Some(name) {
+            return;
+        }
+        self.stack.set_visible_child_name(name);
+        self.switches.set(self.switches.get() + 1);
+    }
+
+    #[cfg(test)]
+    pub fn stack(&self) -> &gtk::Stack {
+        &self.stack
+    }
+    #[cfg(test)]
+    pub fn first_run(&self) -> &adw::StatusPage {
+        &self.first_run
+    }
+    #[cfg(test)]
+    pub fn first_run_link(&self) -> &gtk::LinkButton {
+        &self.first_run_link
+    }
+    #[cfg(test)]
+    pub fn stack_switches(&self) -> u32 {
+        self.switches.get()
+    }
+
     fn strips(&self) -> bool {
         self.tier.get() == Tier::Strips || height_tier(self.height_sp.get()) == HeightTier::Tiny
     }
@@ -1351,6 +1418,7 @@ impl Ui {
         let tier = self.tier.get();
         let (input, r) = &*self.last.borrow();
         let empty = input.sessions.is_empty();
+        self.set_first_run(empty);
         let token_input = self.token_input.borrow();
         let both = tier == Tier::Wide;
         let show_tokens = strips || both || self.shown.get() == Shown::Tokens;
@@ -1407,9 +1475,7 @@ impl Ui {
         self.maps_row.set_vexpand(!strips);
         // Stacked strips close up: with the wide 10 px between the page's
         // lines too, the list at 360 x 640 loses its second whole row.
-        if let Some(inner) = self.bin.child().and_downcast::<gtk::Box>() {
-            inner.set_spacing(if strips { 6 } else { 10 });
-        }
+        self.maps_area.set_spacing(if strips { 6 } else { 10 });
         // Narrow, a Tokens strip with no spend is a heading and "no sessions":
         // a row the memory strip needs more.
         let idle_tokens = strips && token_input.sessions.is_empty();
@@ -1418,13 +1484,12 @@ impl Ui {
             self.bin.set_size_request(280, 1); // `fit_bin_to_child` raised it
         }
         self.memory_col.set_visible(show_memory);
-        self.token_map.set_visible(!strips);
+        self.token_map.set_visible(!strips && !empty);
         self.token_legend.set_visible(!strips);
         self.token_strip.set_visible(strips);
-        self.map.set_visible(!strips);
-        self.map_frame.set_visible(!strips);
+        self.map.set_visible(!strips && !empty);
+        self.map_frame.set_visible(!strips && !empty);
         self.capacity.set_visible(!strips && both);
-        self.empty_text.set_visible(empty);
         self.bar.widget.set_visible(strips);
         let note = legend_note(input, r);
         self.note.set_label(&note);
@@ -1841,18 +1906,24 @@ mod tests {
         });
     }
 
-    /// The page in a window `width` px wide with the stylesheet, tipico-40.
-    fn presented(width: i32) -> (MapPage, gtk::Window) {
+    /// The page in a window `width` px wide with the stylesheet, showing the
+    /// named snapshot.
+    fn presented_from(width: i32, name: &str) -> (MapPage, gtk::Window) {
         assert_eq!(load_css(), Vec::<String>::new(), "map_page.css parses");
         let page = MapPage::new();
         let win = gtk::Window::new();
         win.set_default_size(width, 700);
         win.set_child(Some(page.widget()));
         win.present();
-        let snap = fixture("tipico-40");
+        let snap = fixture(name);
         page.update(&snap, &Readout::of(&snap));
         settle();
         (page, win)
+    }
+
+    /// The page in a window `width` px wide with the stylesheet, tipico-40.
+    fn presented(width: i32) -> (MapPage, gtk::Window) {
+        presented_from(width, "tipico-40")
     }
 
     /// The heading reads "Memory" in bold and the rest in regular weight,
@@ -1929,47 +2000,145 @@ mod tests {
         });
     }
 
-    /// The empty page: "No AI sessions running" centred over the map.
+    /// The labels mapped on screen, from the page down.
+    fn mapped_labels(page: &MapPage) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![page.widget().clone().upcast::<gtk::Widget>()];
+        while let Some(w) = stack.pop() {
+            if let Some(l) = w.downcast_ref::<gtk::Label>()
+                && l.is_mapped()
+            {
+                out.push(l.label().to_string());
+            }
+            let mut c = w.first_child();
+            while let Some(x) = c {
+                c = x.next_sibling();
+                stack.push(x);
+            }
+        }
+        out
+    }
+
+    /// The first run: plain words on what the app watches for, the docs link,
+    /// and no map drawn at all.
     #[test]
-    fn empty_snapshot_shows_the_centred_text_and_a_busy_one_does_not() {
+    fn first_run_guides_with_claude_code_pi_codex_and_the_docs_link() {
         gtk::test_synced(|| {
             adw::init().expect("isolated Broadway display required");
-            let page = MapPage::new();
-            let win = gtk::Window::new();
-            win.set_default_size(1100, 620);
-            win.set_child(Some(page.widget()));
-            win.present();
-            let text = |page: &MapPage| {
-                let mut found = None;
-                let mut stack = vec![page.widget().clone().upcast::<gtk::Widget>()];
-                while let Some(w) = stack.pop() {
-                    if let Some(l) = w.downcast_ref::<gtk::Label>()
-                        && l.label() == "No AI sessions running"
-                    {
-                        found = Some(l.clone());
-                    }
-                    let mut c = w.first_child();
-                    while let Some(x) = c {
-                        c = x.next_sibling();
-                        stack.push(x);
-                    }
-                }
-                found
-            };
-            let snap = fixture("vazio");
-            page.update(&snap, &Readout::of(&snap));
-            settle();
-            let label = text(&page).expect("the empty text exists");
-            assert!(shown(&label, &page), "visible on the empty snapshot");
-            assert_eq!(label.halign(), gtk::Align::Center);
-            assert_eq!(label.valign(), gtk::Align::Center);
-            let busy = fixture("tipico-40");
-            page.update(&busy, &Readout::of(&busy));
-            assert!(
-                text(&page).is_none_or(|l| !shown(&l, &page)),
-                "hidden with sessions"
+            let (page, win) = presented_from(1100, "vazio");
+            assert_eq!(
+                page.stack().visible_child_name().as_deref(),
+                Some(STACK_EMPTY),
+                "the empty snapshot shows the guidance"
             );
+            assert!(page.first_run().is_mapped(), "the guidance is on screen");
+            assert!(
+                !page.token_map().is_mapped(),
+                "no token map on the first run"
+            );
+            assert!(
+                !page.memory_map().is_mapped(),
+                "no memory map on the first run"
+            );
+            let spoken = mapped_labels(&page).join(" ");
+            for want in ["Claude Code", "Pi", "Codex"] {
+                assert!(spoken.contains(want), "{want} missing from {spoken:?}");
+            }
+            let link = page.first_run_link();
+            assert!(link.is_mapped(), "the docs link is on screen");
+            assert_eq!(link.uri().as_str(), DOCS_URL);
+            assert_eq!(link.label().as_deref(), Some(FIRST_RUN_LINK));
             win.destroy();
+        });
+    }
+
+    /// Empty, then populated, then empty again: the stack keeps up with every
+    /// tick and leaves nothing stale behind.
+    #[test]
+    fn the_first_run_swaps_with_the_maps_and_back() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let (page, win) = presented_from(1100, "vazio");
+            assert_eq!(
+                page.stack().visible_child_name().as_deref(),
+                Some(STACK_EMPTY)
+            );
+            assert!(!page.memory_map().is_mapped());
+            assert!(!page.token_map().is_mapped());
+
+            let busy = fixture("uma");
+            page.update(&busy, &Readout::of(&busy));
+            settle();
+            assert_eq!(
+                page.stack().visible_child_name().as_deref(),
+                Some(STACK_MAPS),
+                "a session brings the maps back"
+            );
+            assert!(page.memory_map().is_mapped(), "the memory map is drawn");
+            assert!(page.token_map().is_mapped(), "the token map is drawn");
+            assert!(!page.first_run().is_mapped(), "the guidance is gone");
+
+            let empty = fixture("vazio");
+            page.update(&empty, &Readout::of(&empty));
+            settle();
+            assert_eq!(
+                page.stack().visible_child_name().as_deref(),
+                Some(STACK_EMPTY),
+                "the empty snapshot returns to the guidance"
+            );
+            assert!(!page.memory_map().is_mapped(), "no stale map");
+            assert!(!page.token_map().is_mapped(), "no stale token map");
+            assert!(page.first_run().is_mapped());
+            win.destroy();
+        });
+    }
+
+    /// A repeated empty tick switches no page and clamps no layout twice.
+    #[test]
+    fn a_repeated_empty_tick_switches_nothing() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let (page, win) = presented_from(1100, "vazio");
+            let switches = page.stack_switches();
+            assert_eq!(switches, 1, "the guidance went up once");
+            let fired = layout_count(&page);
+            let empty = fixture("vazio");
+            page.update(&empty, &Readout::of(&empty));
+            settle();
+            assert_eq!(page.stack_switches(), switches, "no redundant switch");
+            assert_eq!(fired.get(), 0, "no layout churn");
+            win.destroy();
+        });
+    }
+
+    /// The guidance fits the narrowest window and the widest: no clipping in
+    /// either direction.
+    #[test]
+    fn the_first_run_fits_360_and_1280() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            for width in [360, 1280] {
+                let (page, win) = presented_from(width, "vazio");
+                let min = page.widget().measure(gtk::Orientation::Horizontal, -1).0;
+                assert!(min <= 360, "the page needs {min} px, over 360");
+                let got = page.widget().width();
+                assert!(got <= width, "the page is {got} px wide at {width}");
+                let empty_min = page.first_run().measure(gtk::Orientation::Horizontal, -1).0;
+                assert!(
+                    empty_min <= width.min(360),
+                    "the guidance needs {empty_min} px at {width}"
+                );
+                let asked = page
+                    .first_run()
+                    .measure(gtk::Orientation::Vertical, page.first_run().width())
+                    .1;
+                assert!(
+                    page.first_run().height() >= asked,
+                    "the guidance is {} px tall and asks for {asked}",
+                    page.first_run().height()
+                );
+                win.destroy();
+            }
         });
     }
 
@@ -1985,12 +2154,17 @@ mod tests {
             page.update(&tipico, &Readout::of(&tipico));
             let snap = fixture("vazio");
             page.update(&snap, &Readout::of(&snap));
+            settle();
             assert!(chip_buttons(&page).is_empty());
             assert!(!shown(&page.chips, &page), "no waiting row");
             assert!(!shown(&page.reclaim, &page), "nothing to reclaim");
             assert!(
-                shown(&page.map, &page),
-                "the map stays under the empty text"
+                !page.map.is_mapped(),
+                "the empty snapshot leaves no map on screen"
+            );
+            assert!(
+                page.first_run().is_mapped(),
+                "the guidance stands in its place"
             );
             win.destroy();
         });
