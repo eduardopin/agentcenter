@@ -308,6 +308,92 @@ fn detection_accepts_uv_running_a_python_script() {
 }
 
 #[test]
+fn detection_accepts_shebang_console_script_launchers() {
+    assert_eq!(
+        detect_training_process(
+            "torchrun",
+            &args(&[
+                "/venv/bin/python3",
+                "/venv/bin/torchrun",
+                "--nproc_per_node",
+                "8",
+                "train.py",
+                "--output_dir",
+                "/runs/a",
+            ])
+        ),
+        Some((
+            TrainingFramework::Torchrun,
+            TrainingMethod::Sft,
+            Some("/runs/a".to_string())
+        ))
+    );
+    assert_eq!(
+        detect_training_process(
+            "accelerate",
+            &args(&[
+                "/venv/bin/python3",
+                "/venv/bin/accelerate",
+                "launch",
+                "train.py",
+                "--lora_r",
+                "16",
+            ])
+        ),
+        Some((TrainingFramework::Accelerate, TrainingMethod::Lora, None))
+    );
+    assert_eq!(
+        detect_training_process(
+            "deepspeed",
+            &args(&[
+                "/venv/bin/python3",
+                "/venv/bin/deepspeed",
+                "train.py",
+                "--output_dir",
+                "/runs/ds",
+            ])
+        ),
+        Some((
+            TrainingFramework::DeepSpeed,
+            TrainingMethod::Sft,
+            Some("/runs/ds".to_string())
+        ))
+    );
+    assert_eq!(
+        detect_training_process(
+            "axolotl",
+            &args(&["/venv/bin/python3", "/venv/bin/axolotl", "train", "cfg.yml"])
+        ),
+        Some((TrainingFramework::Axolotl, TrainingMethod::Sft, None))
+    );
+}
+
+#[test]
+fn detection_skips_python_and_env_flags_that_take_a_value() {
+    assert_eq!(
+        detect_training_process(
+            "python3",
+            &args(&[
+                "python3",
+                "-X",
+                "faulthandler",
+                "-W",
+                "ignore",
+                "train_lora.py",
+            ])
+        ),
+        Some((TrainingFramework::Peft, TrainingMethod::Lora, None))
+    );
+    assert_eq!(
+        detect_training_process(
+            "python3",
+            &args(&["/usr/bin/env", "-u", "HOME", "python3", "sft_train.py"])
+        ),
+        Some((TrainingFramework::Trl, TrainingMethod::Sft, None))
+    );
+}
+
+#[test]
 fn detection_rejects_python_invoked_cli_tools_and_installers() {
     let rejects: [&[&str]; 5] = [
         &[

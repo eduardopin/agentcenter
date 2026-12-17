@@ -143,6 +143,14 @@ fn next_command_index(tokens: &[String], start: usize) -> usize {
     let mut index = start;
     while index < tokens.len() {
         let token = tokens[index].as_str();
+        if token == "--" {
+            index += 1;
+            break;
+        }
+        if token == "-u" || token == "-C" || token == "-S" {
+            index += 2;
+            continue;
+        }
         if token.starts_with('-') || is_env_assignment(token) {
             index += 1;
             continue;
@@ -178,12 +186,19 @@ fn python_target(command: &Command) -> Option<String> {
         if argument == "-c" {
             return None;
         }
+        if argument == "-W" || argument == "-X" || argument == "-Q" {
+            index += 2;
+            continue;
+        }
         if argument.starts_with('-') {
             index += 1;
             continue;
         }
         let target = basename(argument);
-        return target.ends_with(".py").then_some(target);
+        if target.ends_with(".py") || TRAINING_RUNTIMES.contains(&target.as_str()) {
+            return Some(target);
+        }
+        return None;
     }
     None
 }
