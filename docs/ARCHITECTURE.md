@@ -1,4 +1,4 @@
-# AgentCenter — architecture (ADR-001)
+# AgentCenter: architecture (ADR-001)
 
 Status: accepted · 2026-10-15
 
@@ -10,7 +10,7 @@ machine. `htop`, Mission Center and Resources show processes, not sessions: a
 single Claude session is a `claude` process plus a dozen children (MCP servers,
 shells, test runners, builds). On the reference machine (16 cores, 38 GB RAM)
 31 sessions used 8.3 cores and 18.5 GB, half of it in swap, with 24 of 27 GB of
-swap taken — and nothing on screen said which sessions to close.
+swap taken, and nothing on screen said which sessions to close.
 
 Existing tools (`MBrassey/agtop`, `ldegio/agtop`, the various `aitop`s) are
 terminal dashboards focused on tokens and cost; they sum RSS (which double counts
@@ -532,6 +532,38 @@ turn, or the call is a `Write` outside the accepted roots), when the pane is
 not `blocked`, and at the ceiling. Nothing is cleared. The dialog is the
 owner's to answer; AgentCenter neither answers it nor sends Escape at that
 stage. Any open `Bash` call counts, not only the handoff's own.
+
+## Machine strip gauges and history strips (CC8, CC9)
+
+Two strip cells read the snapshot without GTK: `session_gauge::Counts::of`
+and `context_gauge::Reading::of` turn one `Snapshot` into plain data with
+`PartialEq`. The widget updates only when that data differs, so the 1 s tick
+with unchanged load touches no widget and rebuilds no popover. The sessions
+cell counts `AgentRole::Agent` only, sums live sub-sessions where a session
+reports them, and treats an unreported count as unknown, never zero. The
+context cell takes the highest finite `overlay.context_pct`, rounds it to
+the whole percent the list column prints, and lists the sessions at or
+above 75 %.
+
+Both cells keep one accessible sentence on the `GtkMenuButton`: tooltip and
+accessible label are the same string, and the percent and the name the
+gauge creates are `Presentation`, with the number inside the ring. The row
+applies the same rule: the
+`GtkListItem` carries the whole sentence from `format::Row::a11y_label`,
+and the visible cells of `session_row.rs` are `Presentation`. The row stays
+focusable, with the 2 px focus ring from `sessions.css`, and its narrow
+measure fits the 360 px window.
+
+The history strip (`graph.rs`) draws a `StripData` from `detail.rs` with
+`Strip::set_marked(series, max, cap, limits, bands)`. Limits are stored as
+shares of `max` after dropping values outside `[0, max]`; each mark is a
+1 px rule at `mark_y`. Runs from `runs_at_least` are stored with the series
+length and capacity and drawn by `band_spans` as bars of `BAND_PX` at the
+footer, at least `BAND_MIN_PX` wide and inside `[0, width]`. The guard
+compares series bit for bit (a `NaN` equals a `NaN`), the scale and the
+capacity per line, and the limits and runs as a whole: identical input
+returns false, a new mark or bar returns true and requests an allocation.
+No timer is added: the existing 1 s snapshot tick remains the only clock.
 
 ## Performance budget (measured, gated in CI where possible)
 

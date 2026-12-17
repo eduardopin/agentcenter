@@ -403,7 +403,7 @@ impl Strip {
     }
 
     /// Valores de cada serie (na ordem do `new`), topo da escala e limite
-    /// (valor na escala, ou `None`). Devolve se alguma serie repintou.
+    /// (valor na escala, ou `None`). Devolve se algo mudou.
     pub fn set(&self, series: &[&[f32]], max: f64, cap: usize, limit: Option<f64>) -> bool {
         self.set_marked(series, max, cap, limit.as_slice(), &[])
     }
@@ -412,7 +412,8 @@ impl Strip {
     /// ficam de fora) e trechos marcados no rodape (`bands`: indices das
     /// amostras de `series[0]`, ver [`runs_at_least`]). Filetes e barras so
     /// nascem quando uma faixa pede mais do que ja tem; com o mesmo desenho,
-    /// nada e realocado. Devolve se alguma serie repintou.
+    /// nada e realocado. Devolve se algo mudou: serie repintada, filete ou
+    /// barra realocados.
     pub fn set_marked(
         &self,
         series: &[&[f32]],
@@ -423,13 +424,14 @@ impl Strip {
     ) -> bool {
         let imp = self.imp();
         let mut changed = false;
-        for (l, v) in imp.lines.borrow().iter().zip(series) {
+        for (i, l) in imp.lines.borrow().iter().enumerate() {
+            let v = series.get(i).copied().unwrap_or(&[]);
             changed |= l.set(v, max, cap);
         }
         let mut relayout = false;
         let at: Vec<f64> = limits
             .iter()
-            .filter(|l| **l <= max && max > 0.0)
+            .filter(|l| max.is_finite() && max > 0.0 && l.is_finite() && (0.0..=max).contains(l))
             .map(|l| l / max)
             .collect();
         if *imp.limits.borrow() != at {
@@ -446,17 +448,22 @@ impl Strip {
             relayout = true;
         }
         let len = series.first().map_or(0, |s| s.len());
-        let next = (bands.to_vec(), len, cap);
+        let valid: Vec<Range<usize>> = bands
+            .iter()
+            .filter(|r| r.start < r.end && r.end <= len)
+            .cloned()
+            .collect();
+        let next = (valid.clone(), len, cap);
         if *imp.bands.borrow() != next {
             let mut boxes = imp.band_boxes.borrow_mut();
-            while boxes.len() < bands.len() {
+            while boxes.len() < valid.len() {
                 let b = mark_box();
                 b.add_css_class("band");
                 b.insert_before(self, None::<&gtk::Widget>);
                 boxes.push(b);
             }
             for (i, b) in boxes.iter().enumerate() {
-                b.set_visible(i < bands.len());
+                b.set_visible(i < valid.len());
             }
             imp.bands.replace(next);
             relayout = true;
@@ -464,7 +471,34 @@ impl Strip {
         if relayout {
             self.queue_allocate();
         }
-        changed
+        changed || relayout
+    }
+
+    /// Limites na escala, como guardados (fracao de `max`).
+    #[cfg(test)]
+    fn limits_now(&self) -> Vec<f64> {
+        self.imp().limits.borrow().clone()
+    }
+
+    /// Trechos, comprimento da serie e capacidade, como guardados.
+    #[cfg(test)]
+    fn bands_now(&self) -> (Vec<Range<usize>>, usize, usize) {
+        self.imp().bands.borrow().clone()
+    }
+
+    #[cfg(test)]
+    fn line_count(&self) -> usize {
+        self.imp().lines.borrow().len()
+    }
+
+    #[cfg(test)]
+    fn mark_widgets(&self) -> Vec<gtk::Widget> {
+        self.imp().marks.borrow().clone()
+    }
+
+    #[cfg(test)]
+    fn band_widgets(&self) -> Vec<gtk::Widget> {
+        self.imp().band_boxes.borrow().clone()
     }
 }
 
@@ -616,5 +650,154 @@ mod tests {
         assert!(mark_y(0.9, 33) < mark_y(0.7, 33), "90 % acima de 70 %");
         assert_eq!(mark_y(2.0, 33), 0, "acima da escala fica no topo");
         assert_eq!(mark_y(0.5, 0), 0, "sem altura nao sai do trilho");
+    }
+
+    fn gtk_init() {
+        adw::init().expect("isolated test display required");
+    }
+
+    /// [`Strip::set_marked`] guarda filetes e barras, desenha os dois, e so
+    /// declara mudanca quando a serie, os limites ou os trechos mudam.
+    #[allow(clippy::single_range_in_vec_init)]
+    #[test]
+    fn set_marked_stores_marks_and_bands_and_invalidates_the_diff_guard() {
+        gtk::test_synced(|| {
+            gtk_init();
+            let s = Strip::new(2);
+            assert_eq!(s.line_count(), 2, "two series, two children");
+            let a = [1.0, 2.0, 3.0];
+            assert!(
+                s.set_marked(&[&a], 4.0, 8, &[2.0, 3.0], &[1..2]),
+                "first draw"
+            );
+            assert_eq!(s.limits_now(), vec![0.5, 0.75], "limits as scale shares");
+            assert_eq!(s.bands_now(), (vec![1..2], 3, 8), "runs, len and cap");
+            assert!(
+                !s.set_marked(&[&a], 4.0, 8, &[2.0, 3.0], &[1..2]),
+                "same drawing: no repaint and no relayout"
+            );
+            assert!(
+                s.set_marked(&[&a], 4.0, 8, &[2.0], &[1..2]),
+                "series unchanged, mark changed: the layout guard opens"
+            );
+            assert_eq!(s.limits_now(), vec![0.5]);
+            assert!(
+                s.set_marked(&[&a], 4.0, 8, &[2.0], &[0..2]),
+                "series unchanged, band changed: the layout guard opens"
+            );
+            assert_eq!(s.bands_now(), (vec![0..2], 3, 8));
+            assert!(
+                s.set_marked(&[&a], 4.0, 8, &[2.0], &[]),
+                "clearing the bands is a change"
+            );
+            assert!(s.bands_now().0.is_empty());
+            let b = [5.0];
+            assert!(
+                s.set_marked(&[&a, &b], 4.0, 8, &[2.0], &[]),
+                "second series drawn"
+            );
+            assert!(
+                s.set_marked(&[], 4.0, 8, &[2.0], &[]),
+                "omitting the series clears the drawn lines"
+            );
+            assert!(
+                !s.set_marked(&[], 4.0, 8, &[2.0], &[]),
+                "omitted series stay empty: nothing left to clear"
+            );
+        });
+    }
+
+    /// Filetes fora da escala nao existem; o que existe fica preso a altura
+    /// da faixa, no y de [`mark_y`].
+    #[allow(deprecated)]
+    #[test]
+    fn marks_are_bounded_by_the_scale_and_the_strip_height() {
+        gtk::test_synced(|| {
+            gtk_init();
+            let s = Strip::new(1);
+            let a = [1.0, 2.0];
+            s.set_marked(
+                &[&a],
+                4.0,
+                8,
+                &[2.0, 3.0, 8.0, -1.0, f64::NAN, f64::INFINITY],
+                &[],
+            );
+            assert_eq!(s.limits_now(), vec![0.5, 0.75]);
+            let marks = s.mark_widgets();
+            assert_eq!(marks.len(), 2, "one born with the strip, one on demand");
+            s.allocate(100, 40, -1, None);
+            let allocated = marks[0].allocation();
+            assert_eq!((allocated.x(), allocated.width()), (0, 100));
+            assert_eq!(allocated.height(), 1, "a 1 px rule at the value");
+            assert_eq!(allocated.y(), mark_y(0.5, 40));
+            s.set_marked(&[&a], 4.0, 8, &[4.0], &[]);
+            assert!(!marks[1].is_visible(), "no limit, no filete");
+            s.allocate(100, 40, -1, None);
+            assert_eq!(s.limits_now(), vec![1.0]);
+            assert_eq!(marks[0].allocation().y(), 0, "the top of the scale");
+            s.set_marked(&[&a], f64::INFINITY, 8, &[4.0], &[]);
+            assert!(
+                s.limits_now().is_empty(),
+                "an infinite top rejects every limit"
+            );
+        });
+    }
+
+    /// Barras: serie vazia nao desenha nada, trecho fora da serie fica de
+    /// fora, uma amostra so ainda aparece, e limpar volta a `&[]`.
+    #[allow(clippy::single_range_in_vec_init)]
+    #[allow(deprecated)]
+    #[test]
+    fn bands_are_bounded_and_survive_empty_and_single_point_series() {
+        gtk::test_synced(|| {
+            gtk_init();
+            let s = Strip::new(1);
+            assert!(
+                s.set_marked(&[], 1.0, HISTORY_LEN, &[], &[0..3]),
+                "no series to repaint, but the band state is stored"
+            );
+            assert_eq!(s.bands_now(), (vec![], 0, HISTORY_LEN));
+            let one = [2.0];
+            assert!(s.set_marked(&[&one], 4.0, HISTORY_LEN, &[], &[0..1]));
+            s.allocate(100, 20, -1, None);
+            let bars = s.band_widgets();
+            assert!(bars[0].is_visible(), "the run exists in the state");
+            let bar = bars[0].allocation();
+            assert!(
+                bar.x() >= 0 && bar.x() + bar.width() <= 100,
+                "inside the strip: {bar:?}"
+            );
+            assert!(
+                bar.width() as f32 >= BAND_MIN_PX,
+                "a single sample still shows: {bar:?}"
+            );
+            assert_eq!(bar.y(), 20 - BAND_PX, "always at the footer");
+            assert_eq!(bar.height(), BAND_PX);
+            assert!(s.set_marked(&[&one], 4.0, HISTORY_LEN, &[], &[3..9]));
+            s.allocate(100, 20, -1, None);
+            assert!(s.bands_now().0.is_empty(), "past the series is dropped");
+            assert!(
+                !bars[0].is_visible(),
+                "out-of-range band hidden, not left stale on screen"
+            );
+            assert!(!s.set_marked(&[&one], 4.0, HISTORY_LEN, &[], &[]));
+            assert!(!bars[0].is_visible(), "cleared back to &[]");
+        });
+    }
+
+    /// A serie so repinta quando o valor, o topo ou a capacidade mudam; um
+    /// `NaN` igual a outro `NaN` nao e mudanca.
+    #[test]
+    fn a_line_repaints_only_when_its_inputs_change() {
+        gtk::test_synced(|| {
+            gtk_init();
+            let l = Line::new("primary");
+            assert!(l.set(&[1.0, f32::NAN], 4.0, HISTORY_LEN));
+            assert!(!l.set(&[1.0, f32::NAN], 4.0, HISTORY_LEN), "NaN == NaN");
+            assert!(l.set(&[1.0, 0.0], 4.0, HISTORY_LEN));
+            assert!(l.set(&[1.0, 0.0], 8.0, HISTORY_LEN), "a new top");
+            assert!(l.set(&[1.0, 0.0], 8.0, HISTORY_LEN - 1), "a new capacity");
+        });
     }
 }

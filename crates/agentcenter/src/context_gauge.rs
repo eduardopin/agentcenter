@@ -174,6 +174,9 @@ impl ContextGauge {
         let title = gtk::Label::new(Some("Context"));
         title.add_css_class("title");
         title.set_xalign(0.0);
+        for l in [&title, &value, &name] {
+            l.set_accessible_role(gtk::AccessibleRole::Presentation);
+        }
         let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
         text.set_hexpand(true);
         text.set_valign(gtk::Align::Center);
@@ -557,6 +560,85 @@ mod tests {
             gauge.update(&cockpit(|v| ctx(v, "orbit-web-perf-pass", json!(10.0))));
             assert!(gauge.button.has_css_class("level-normal"));
             assert!(!gauge.button.has_css_class("level-error"));
+        });
+    }
+
+    fn fixture(name: &str) -> Snapshot {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/snapshots")
+            .join(format!("{name}.json"));
+        serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("snapshot")
+    }
+
+    fn settle() {
+        let ctx = gtk::glib::MainContext::default();
+        for _ in 0..40 {
+            while ctx.pending() {
+                ctx.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// CC8: the button carries the whole summary once; the visible title,
+    /// percent and session name are presentation.
+    #[test]
+    fn the_summary_is_read_once_and_the_visible_text_is_presentation() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let gauge = ContextGauge::new();
+            let snap = cockpit(|_| {});
+            gauge.update(&snap);
+            assert_eq!(gauge.spoken(), Reading::of(&snap).label());
+            assert!(gtk::test_accessible_has_property(
+                &gauge.button,
+                gtk::AccessibleProperty::Label
+            ));
+            assert_eq!(
+                crate::session_gauge::spoken_texts(gauge.root.upcast_ref()),
+                Vec::<String>::new(),
+                "no visible child label repeats the summary"
+            );
+        });
+    }
+
+    /// CC8: no session and one session, at the widest and at the 360 px
+    /// window, both draw a clean cell with a fitting minimum width.
+    #[test]
+    fn empty_and_single_states_render_at_wide_and_compact_widths() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            for (name, sessions) in [("vazio", 0usize), ("uma", 1)] {
+                for width in [1600, 360] {
+                    let gauge = ContextGauge::new();
+                    let snap = fixture(name);
+                    gauge.update(&snap);
+                    let reading = Reading::of(&snap);
+                    assert_eq!(reading.sessions, sessions, "{name}");
+                    assert_eq!(gauge.value_label().label(), reading.value(), "{name}");
+                    assert_eq!(gauge.name_label().label(), reading.sub(), "{name}");
+                    assert_eq!(gauge.spoken(), reading.label(), "{name}");
+                    assert_eq!(gauge.fill_share(), reading.fill(), "{name}");
+                    let (min, _, _, _) = gauge.root.measure(gtk::Orientation::Horizontal, -1);
+                    assert!(min <= width, "{name} at {width}: min {min}px");
+                    let win = gtk::Window::new();
+                    win.set_default_size(width, 120);
+                    win.set_child(Some(&gauge.root));
+                    win.present();
+                    settle();
+                    assert!(
+                        (1..=width).contains(&gauge.root.width()),
+                        "{name} at {width}: rendered width {}",
+                        gauge.root.width()
+                    );
+                    assert_ne!(
+                        gauge.button.accessible_role(),
+                        gtk::AccessibleRole::Presentation,
+                        "{name}: the control stays in the tree"
+                    );
+                    win.destroy();
+                }
+            }
         });
     }
 
