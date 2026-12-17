@@ -205,12 +205,17 @@ usage: agentcenter-cli slm probe [--llm URL] [--timeout-ms N] [--json]
                                  [--ctx N] [--threads N]
                                  [--max-model-bytes N] [--ready-timeout-ms N]
                                  [--check-only] [--json]
+       agentcenter-cli slm eval [--data-dir DIR] [--stub | --llm URL | --model PATH]
+                                [--server BIN] [--ctx N] [--threads N]
+                                [--max-model-bytes N] [--ready-timeout-ms N]
+                                [--timeout-ms N] [--json]
 
-Probe a loopback local model server or run a managed llama-server on loopback
-with a single slot (--parallel 1) and a default 1.3 GB model file budget.
+Probe a loopback local model server, run a managed llama-server on loopback
+with a single slot (--parallel 1) and a default 1.3 GB model file budget, or
+score a model on the held-out state and router sets with GBNF grammars.
 
   --llm URL              loopback server URL (env AGENTCENTER_LLM)
-  --timeout-ms N         probe timeout in ms (default 450)
+  --timeout-ms N         probe timeout in ms (default 450; eval default 60000)
   --model PATH           GGUF model file to serve
   --server BIN           path to llama-server binary (default llama-server)
   --port N               loopback TCP port (default 0: pick a free port)
@@ -219,9 +224,13 @@ with a single slot (--parallel 1) and a default 1.3 GB model file budget.
   --max-model-bytes N    maximum GGUF size in bytes (default 1300000000)
   --ready-timeout-ms N   startup readiness timeout in ms (default 30000)
   --check-only           start, confirm /health is ready, then stop cleanly
+  --data-dir DIR         eval fixture root (default tools/slm)
+  --stub                 answer each eval row with its expected JSON, no server
   --json                 print machine-readable JSON
 
 Only loopback addresses are accepted. A model larger than the configured
-budget is refused before spawning (exit code 2).
+budget is refused before spawning (exit code 2). The eval gate passes only
+when state accuracy is above 75.0% and router accuracy above 80.0%; a failed
+gate exits with code 1, while usage and validation errors exit with code 2.
 ```
 
