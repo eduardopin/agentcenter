@@ -14,6 +14,7 @@ mkdir -p "$P/tools/slm/train" "$P/tools/slm/eval"
 copy() {
   if [ ! -f "$ROOT/$1" ]; then
     echo "make_zip: missing $1" >&2
+    rm -f "$OUT"
     exit 1
   fi
   cp "$ROOT/$1" "$P/$2"
@@ -39,10 +40,12 @@ done
 
 if [ -z "$(find "$P/tools/slm/eval" -name '*.gbnf' -print -quit)" ]; then
   echo "make_zip: no grammar files in tools/slm/eval" >&2
+  rm -f "$OUT"
   exit 1
 fi
 if [ -z "$(find "$P/tools/slm/eval" -name '*.system.txt' -print -quit)" ]; then
   echo "make_zip: no system prompts in tools/slm/eval" >&2
+  rm -f "$OUT"
   exit 1
 fi
 
@@ -66,9 +69,15 @@ The archive carries no data. Copy `golden_state.jsonl` and `golden_router.jsonl`
 from the repository into `tools/slm/data/`, and add any local captures there,
 before the first build step.
 
+Run `uv sync` in the directory that holds `pyproject.toml`: the pack root in an
+unpacked archive, or `tools/slm/train` in the repository.
+
 1. Put the base model in `tools/slm/train/base/Qwen3-0.6B` or set
    `base_model` in `train_config.json` to a Hugging Face repository id.
-2. Build the raw sets with `python3 tools/slm/train/build_dataset.py`.
+2. Build the raw sets with `python3 tools/slm/train/build_dataset.py
+   --allow-teacher` for synthetic rows, or `--real-only` to build from local
+   data only. Without one of the two flags the script exits 2 before the
+   builder runs.
 3. Label them with `python3 tools/slm/train/label.py --allow-teacher`. The
    flag is required; without it the script exits 2. Every row is scrubbed
    before it can reach the teacher, and a row that carries a secret is
@@ -87,12 +96,14 @@ rm -f "$OUT"
 SIZE=$(wc -c < "$OUT")
 if [ "$SIZE" -ge 1048576 ]; then
   echo "make_zip: archive is $SIZE bytes, over the 1 MB limit" >&2
+  rm -f "$OUT"
   exit 1
 fi
 BAD=$(unzip -Z1 "$OUT" | grep -E '(\.gguf|\.safetensors|\.pt)$|raw_panes|\.tar\.gz$' || true)
 if [ -n "$BAD" ]; then
   echo "make_zip: forbidden entries in the archive:" >&2
   echo "$BAD" >&2
+  rm -f "$OUT"
   exit 1
 fi
 echo "wrote $OUT ($SIZE bytes)"

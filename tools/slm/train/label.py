@@ -156,7 +156,7 @@ def main(argv=None):
          "teacher_label": r["teacher_label"], "label_used": r["label"], "generator_label": r.get("gen_label")}
         for r in rs
     ])
-    if not a.suffix:
+    if not a.suffix and not a.limit:
         for t in ("state", "router"):
             write_jsonl(os.path.join(DATA, "heldout_%s.jsonl" % t), [
                 {"input": r["input"], "expected": r["label"], "origin": r["origin"]}

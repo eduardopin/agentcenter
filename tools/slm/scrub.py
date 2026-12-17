@@ -2,22 +2,36 @@
 """Redact credentials and local identity from text before it leaves the machine.
 
 Reads stdin and writes the scrubbed text to stdout. `python3 scrub.py --test`
-runs the built-in checks. The rules cover private keys, cloud and API tokens,
-bearer tokens, password and secret assignments, credentials in URLs, e-mail
-addresses, home directory paths, private IP ranges and long hex strings.
+runs the built-in checks. The rules cover private keys (with and without the
+BEGIN line), cloud and API tokens, vendor token prefixes, bearer and
+Authorization headers, quoted and JSON password or secret assignments, CLI
+flag secrets, credentials in URLs, e-mail addresses, home directory paths,
+private IP ranges and long hex strings.
 """
 import re
 import sys
 
 RULES = [
     ("PRIVATE_KEY", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)),
+    ("PRIVATE_KEY_BODY", re.compile(r"(?m)^(?:[A-Za-z0-9+/=]{60,68}\r?\n){3,}-----END [A-Z ]*PRIVATE KEY-----")),
     ("AWS_KEY", re.compile(r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[A-Z0-9]{16}\b")),
     ("GITHUB_TOKEN", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
     ("API_KEY", re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_\-]{16,}")),
+    ("GOOGLE_KEY", re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}")),
+    ("GITLAB_TOKEN", re.compile(r"\bglpat-[0-9A-Za-z\-_]{16,}")),
+    ("STRIPE_KEY", re.compile(r"\bsk_(?:live|test)_[0-9A-Za-z]{16,}")),
+    ("HF_TOKEN", re.compile(r"\bhf_[0-9A-Za-z]{20,}\b")),
+    ("NPM_TOKEN", re.compile(r"\bnpm_[0-9A-Za-z]{20,}\b")),
     ("SLACK_TOKEN", re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}")),
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
+    ("AUTH_HEADER", re.compile(r"(?i)\b(authorization\s*[:=]\s*(?:token|bearer|basic)\s+)[A-Za-z0-9._~+/=\-]{8,}")),
     ("BEARER", re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]{16,}")),
-    ("PASSWORD", re.compile(r"(?i)\b([A-Za-z0-9_]*(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|client[_-]secret|access[_-]key)\s*[=:]\s*)(?!<REDACTED)[^\s'\",;]{3,}")),
+    ("PASSWORD", re.compile(
+        r"(?i)([\"']?[A-Za-z0-9_.\-]*(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|client[_-]?secret|access[_-]?key|account[_-]?key)[\"']?\s*[=:]\s*[\"']?)"
+        r"(?!<REDACTED)[^\"'\s,;]{3,}")),
+    ("CLI_SECRET", re.compile(r"(?i)(--(?:password|passwd|token|api[-_]?key|secret|account[-_]?key)\s+)(\S+)")),
+    ("CLI_P", re.compile(r"(?<!\S)(-p\s+)(?=\S*[0-9])\S{10,}")),
+    ("CLI_P_ATTACHED", re.compile(r"(?<!\S)(-p)([^\s=]{4,})")),
     ("ENV_SECRET", re.compile(r"\b([A-Z][A-Z0-9_]{2,}=)([A-Za-z0-9+/_\-]{24,}={0,2})(?=\s|$|['\"])")),
     ("URL_CREDS", re.compile(r"(://[^/\s:@]+:)[^/\s@]{3,}(@)")),
     ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")),
@@ -32,10 +46,12 @@ RULES = [
     ("LONG_HEX", re.compile(r"\b[0-9a-fA-F]{40,}\b")),
 ]
 
+PREFIX_RULES = {"PASSWORD", "ENV_SECRET", "AUTH_HEADER", "CLI_SECRET", "CLI_P", "CLI_P_ATTACHED"}
+
 
 def scrub(text: str) -> str:
     for name, rx in RULES:
-        if name in ("PASSWORD", "ENV_SECRET"):
+        if name in PREFIX_RULES:
             text = rx.sub(lambda m: m.group(1) + "<REDACTED:%s>" % name, text)
         elif name == "URL_CREDS":
             text = rx.sub(lambda m: m.group(1) + "<REDACTED:%s>" % name + m.group(2), text)

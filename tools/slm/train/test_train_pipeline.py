@@ -6,6 +6,7 @@ Run from the repository root:
 """
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -27,16 +28,40 @@ sys.path.insert(0, str(TRAIN))
 sys.path.insert(0, str(TRAIN.parent))
 
 import label as label_module
+import scrub as scrub_module
+
+
+def planted_secret_cases():
+    pem_line = "MIIE" + "A" * 60
+    pem = "\n".join([pem_line] * 3) + "\n-----END " + "RSA PRIVATE KEY-----"
+    value = "abcDEF123ghiJKL456mnoPQR"
+    return [
+        ("AK" + "IA" + "IOSFODNN7EXAMPLE", "AK" + "IA" + "IOSFODNN7EXAMPLE"),
+        ("gh" + "p_" + "1234567890abcdef1234567890abcdef1234", "gh" + "p_" + "1234567890abcdef1234567890abcdef1234"),
+        ("user" + "@" + "example.com", "user" + "@" + "example.com"),
+        ("Bear" + "er " + "abcdef1234567890ABCDEF", "abcdef1234567890ABCDEF"),
+        ("eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" + "." + "abcdefghijklmnop", "eyJhbGciOiJIUzI1NiJ9"),
+        ("password=" + '"' + "hunter2hunter2" + '"', "hunter2hunter2"),
+        ('{"password": "' + "hunter2hunter2" + '"}', "hunter2hunter2"),
+        ("export GITHUB_" + "TOKEN=" + '"' + value + '"', value),
+        ("AccountKey=" + value, value),
+        ("'Authorization: token " + value + "'", value),
+        ("--password " + "hunter2hunter2", "hunter2hunter2"),
+        ("--token " + value, value),
+        ("--api-key " + value, value),
+        ("-p" + "hunter2hunter2", "hunter2hunter2"),
+        ("-p " + "hunter2hunter2", "hunter2hunter2"),
+        ("AI" + "za" + "SyB1234567890abcdefghijklmnop", "AI" + "za" + "SyB1234567890abcdefghijklmnop"),
+        ("gl" + "pat-" + "1234567890abcdefghij", "gl" + "pat-" + "1234567890abcdefghij"),
+        ("sk" + "_live_" + "1234567890abcdefghijklmn", "sk" + "_live_" + "1234567890abcdefghijklmn"),
+        ("h" + "f_" + "1234567890abcdefghijklmnop", "h" + "f_" + "1234567890abcdefghijklmnop"),
+        ("np" + "m_" + "1234567890abcdefghijklmnop", "np" + "m_" + "1234567890abcdefghijklmnop"),
+        (pem, pem_line),
+    ]
 
 
 def planted_secrets():
-    return [
-        "AK" + "IA" + "IOSFODNN7EXAMPLE",
-        "gh" + "p_" + "1234567890abcdef1234567890abcdef1234",
-        "user" + "@" + "example.com",
-        "Bear" + "er " + "abcdef1234567890ABCDEF",
-        "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" + "." + "abcdefghijklmnop",
-    ]
+    return [text for text, _ in planted_secret_cases()]
 
 
 def state_row(text, idx):
@@ -174,6 +199,13 @@ class TeacherGateTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertNotEqual(proc.stderr.strip(), "")
 
+    def test_scrub_redacts_every_planted_format(self):
+        for text, leak in planted_secret_cases():
+            with self.subTest(text=text):
+                out = scrub_module.scrub(text)
+                self.assertNotIn(leak, out)
+                self.assertIn("REDACTED", out)
+
     def test_sanitize_drops_rows_with_planted_secrets(self):
         rows = [state_row(secret + " visible in the pane", i) for i, secret in enumerate(planted_secrets())]
         self.assertEqual(label_module.sanitize_for_teacher(rows), [])
@@ -203,6 +235,37 @@ class TeacherGateTest(unittest.TestCase):
         result = label_module.label_rows(rows, parallel=1, teacher_fn=fake_teacher)
         self.assertEqual(len(sent_rows), 1)
         self.assertEqual(result[0]["label"], {"state": "working"})
+
+
+class DatasetGateTest(unittest.TestCase):
+    def test_build_dataset_exits_two_without_gate(self):
+        proc = subprocess.run(
+            [sys.executable, str(TRAIN / "build_dataset.py")],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertNotEqual(proc.stderr.strip(), "")
+
+
+class LabelLimitTest(unittest.TestCase):
+    def test_limit_run_keeps_heldout_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            train = {"id": "t1", "task": "state", "input": "PANE TAIL:\nworking", "origin": "synthetic", "group": "g1", "gen_label": {"state": "working"}}
+            held = {"id": "h1", "task": "state", "input": "PANE TAIL:\nidle", "origin": "synthetic", "group": "g2", "gen_label": {"state": "idle"}}
+            (data / "train_raw.jsonl").write_text(json.dumps(train) + "\n", encoding="utf-8")
+            (data / "heldout_raw.jsonl").write_text(json.dumps(held) + "\n", encoding="utf-8")
+            state_marker = '{"input": "kept state marker", "expected": {"state": "idle"}}\n'
+            router_marker = '{"input": "kept router marker", "expected": {"action": "none", "target": "none"}}\n'
+            (data / "heldout_state.jsonl").write_text(state_marker, encoding="utf-8")
+            (data / "heldout_router.jsonl").write_text(router_marker, encoding="utf-8")
+            with mock.patch.object(label_module, "DATA", str(data)), mock.patch.object(label_module, "label_rows", return_value=[]):
+                rc = label_module.main(["--allow-teacher", "--limit", "1"])
+            self.assertEqual(rc, 0)
+            self.assertEqual((data / "heldout_state.jsonl").read_text(encoding="utf-8"), state_marker)
+            self.assertEqual((data / "heldout_router.jsonl").read_text(encoding="utf-8"), router_marker)
 
 
 class PrivacyTest(unittest.TestCase):

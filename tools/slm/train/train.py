@@ -36,7 +36,14 @@ def find_eval():
 
 
 EVAL = find_eval()
-SYSTEM = {t: open(os.path.join(EVAL, "%s.system.txt" % t), encoding="utf-8").read().strip() for t in ("state", "router")}
+
+
+def load_system(task):
+    with open(os.path.join(EVAL, "%s.system.txt" % task), encoding="utf-8") as f:
+        return f.read().strip()
+
+
+SYSTEM = {t: load_system(t) for t in ("state", "router")}
 
 
 def log(*a):

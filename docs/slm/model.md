@@ -41,15 +41,17 @@ The scripts under `tools/slm/train/` rebuild the file from the golden sets and t
 ```sh
 cd tools/slm/train
 uv sync
-python3 build_dataset.py
+python3 build_dataset.py --allow-teacher
 python3 label.py --allow-teacher
 python3 train.py
 ./export.sh
 ```
 
-`build_dataset.py` delegates to `tools/slm/build_dataset.py` and writes the raw train and held-out files. It reads `golden_state.jsonl` and `golden_router.jsonl` from `tools/slm/data/`, so copy those files and the local captures there first. The pack from `make_zip.sh` carries no data. The base model goes in `base/Qwen3-0.6B` or wherever `train_config.json` points.
+`uv sync` runs in the directory that holds `pyproject.toml`: `tools/slm/train` in this repository, or the pack root in an unpacked `pack-retrain.zip`.
 
-The teacher runs only under `label.py --allow-teacher`. Without the flag it exits 2 before it reads a row. With the flag, every row passes through `tools/slm/scrub.py` first, and a row that carries a secret after scrubbing is dropped and counted on stderr. Golden rows keep their hand label. A synthetic row where the teacher disagrees with the generator is dropped from training. Held-out rows never enter training.
+`build_dataset.py` delegates to `tools/slm/build_dataset.py` and writes the raw train and held-out files. It calls the teacher unless `--real-only` is passed, so it requires `--allow-teacher` for the synthetic rows and exits 2 when neither flag is given. It reads `golden_state.jsonl` and `golden_router.jsonl` from `tools/slm/data/`, so copy those files and the local captures there first. The pack from `make_zip.sh` carries no data. The base model goes in `base/Qwen3-0.6B` or wherever `train_config.json` points; `export.sh` reads the same `base_model` value.
+
+The teacher runs only with `--allow-teacher`. `label.py` exits 2 without it before it reads a row, and `build_dataset.py` exits 2 when neither `--allow-teacher` nor `--real-only` is given. With the flag, every row passes through `tools/slm/scrub.py` first, and a row that carries a secret after scrubbing is dropped and counted on stderr. Golden rows keep their hand label. A synthetic row where the teacher disagrees with the generator is dropped from training. Held-out rows never enter training.
 
 Training reads `train_config.json`, resumes from the last checkpoint and writes the adapter to `out/lora/final`. Export merges the adapter and converts it to f16 GGUF with the pinned llama.cpp tag. It then quantizes to `Q4_K_M` and prints the SHA-256. `verify_model.sh` checks the new file against that hash.
 

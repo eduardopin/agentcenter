@@ -10,7 +10,12 @@ DATA = os.path.join(ROOT, "data")
 EVAL = os.path.join(ROOT, "eval")
 STATES = ["working", "asking_user", "permission_prompt", "error_retry_loop", "finished", "idle"]
 ACTIONS = ["compact", "handoff", "handoff_new_session", "reclaim", "open", "none"]
-SYSTEM = {t: open(os.path.join(EVAL, f"{t}.system.txt"), encoding="utf-8").read().strip() for t in ("state", "router")}
+def _load_system(task):
+    with open(os.path.join(EVAL, f"{task}.system.txt"), encoding="utf-8") as f:
+        return f.read().strip()
+
+
+SYSTEM = {t: _load_system(t) for t in ("state", "router")}
 TEACHER_SYSTEM = "You are a data generation and labeling engine. Output only the JSON requested, no prose, no code fences."
 
 
