@@ -429,6 +429,11 @@ mod bar_imp {
         pub height: Cell<i32>,
         /// One child per slot: the four states in map order.
         pub slots: RefCell<Vec<(gtk::Widget, LegendGlyph, gtk::Widget)>>,
+        /// The accessible label last set with the segments.
+        pub label: RefCell<String>,
+        /// Redraws queued, read by the tests.
+        #[cfg(test)]
+        pub draws: Cell<u32>,
     }
 
     #[glib::object_subclass]
@@ -548,6 +553,11 @@ impl BarStrip {
         strip
     }
 
+    #[cfg(test)]
+    pub fn draws(&self) -> u32 {
+        self.imp().draws.get()
+    }
+
     fn set_segments(&self, segments: Vec<Segment>) {
         let spoken: Vec<String> = segments
             .iter()
@@ -558,9 +568,16 @@ impl BarStrip {
     }
 
     fn set_segments_labelled(&self, segments: Vec<Segment>, label: &str) {
+        let imp = self.imp();
+        if *imp.segments.borrow() == segments && *imp.label.borrow() == label {
+            return;
+        }
         self.update_property(&[gtk::accessible::Property::Label(label)]);
-        self.imp().segments.replace(segments);
+        imp.label.replace(label.to_owned());
+        imp.segments.replace(segments);
         self.queue_allocate();
+        #[cfg(test)]
+        self.imp().draws.set(self.imp().draws.get() + 1);
         self.queue_draw();
     }
 }
@@ -715,7 +732,31 @@ pub struct Ui {
     /// The Reclaim page's own list for this tick, when the window has one.
     window_reclaim: RefCell<Option<core_reclaim::Reclaim>>,
     reclaim_text: RefCell<Option<String>>,
+    /// Ticks that arrived while the page was not on screen.
+    pending: RefCell<Pending>,
+    /// What the last render showed; the layout callbacks fire when it changes.
+    rendered: RefCell<Option<RenderKey>>,
     shared: Rc<Shared>,
+}
+
+/// The inputs a hidden page keeps until it is mapped again.
+#[derive(Default)]
+struct Pending {
+    map: Option<(MapInput, Readout, Option<String>)>,
+    token: Option<TokenInput>,
+}
+
+/// Everything a render shows that can change the page's height.
+#[derive(PartialEq)]
+struct RenderKey {
+    strips: bool,
+    tier: Tier,
+    shown: Shown,
+    height_sp_bits: u64,
+    empty: bool,
+    idle_tokens: bool,
+    texts: [String; 6],
+    chips: Vec<(u32, String, String)>,
 }
 
 impl Default for MapPage {
@@ -942,6 +983,8 @@ impl Ui {
             shown_chips: RefCell::default(),
             chip_widgets: RefCell::default(),
             window_reclaim: RefCell::default(),
+            pending: RefCell::default(),
+            rendered: RefCell::default(),
             reclaim_text: RefCell::default(),
             reclaim,
             reclaim_label,
@@ -1002,6 +1045,12 @@ impl Ui {
         ui.bin.add_breakpoint(mid);
         ui.bin.add_breakpoint(narrow);
         let weak = Rc::downgrade(ui);
+        ui.root.connect_map(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.flush();
+            }
+        });
+        let weak = Rc::downgrade(ui);
         ui.toggle.connect_active_name_notify(move |t| {
             if let Some(ui) = weak.upgrade() {
                 ui.set_shown(if t.active_name().as_deref() == Some("memory") {
@@ -1040,28 +1089,64 @@ impl Ui {
     }
 
     /// New snapshot: the map, the bar, the chips and every line of text.
+    /// A page inside a window that is not on screen keeps the tick and
+    /// applies it once when it is mapped again.
     pub fn update(&self, snap: &Snapshot, r: &Readout) {
         let input = MapInput::from_snapshot(snap);
-        self.map.set_input(input.clone());
-        self.bar.update(&input);
-        self.capacity.set_segments(strip_segments(&input));
-        self.set_chips(chips(&input));
         let reclaim = self
             .window_reclaim
             .take()
             .unwrap_or_else(|| reclaim_without_window(snap));
-        self.reclaim_text.replace(reclaim_label(&reclaim));
-        self.last.replace((input, *r));
-        self.render();
+        self.pending.borrow_mut().map = Some((input, *r, reclaim_label(&reclaim)));
+        if !self.deferred() {
+            self.flush();
+        }
+    }
+
+    /// Queues the token map's input for the next [`Self::update`] flush.
+    pub fn queue_token_input(&self, input: TokenInput) {
+        self.pending.borrow_mut().token = Some(input);
     }
 
     /// The token map's input for this tick, built from the spend tracker.
+    #[cfg(test)]
     pub fn set_token_input(&self, input: TokenInput) {
-        self.token_map.set_input(input.clone());
-        let spoken = format!("Tokens: {}", token_heading(&input));
-        self.token_strip
-            .set_segments_labelled(token_segments(&input), &spoken);
-        self.token_input.replace(input);
+        self.pending.borrow_mut().token = Some(input);
+        if !self.deferred() {
+            self.flush();
+        }
+    }
+
+    fn deferred(&self) -> bool {
+        self.root.root().is_some() && !self.root.is_mapped()
+    }
+
+    /// Whether a tick given now is applied at once; a page in a window but
+    /// off screen keeps it until it is mapped.
+    pub fn on_screen(&self) -> bool {
+        !self.deferred()
+    }
+
+    fn flush(&self) {
+        let Pending { map, token } = self.pending.take();
+        if map.is_none() && token.is_none() {
+            return;
+        }
+        if let Some(input) = token {
+            self.token_map.set_input(input.clone());
+            let spoken = format!("Tokens: {}", token_heading(&input));
+            self.token_strip
+                .set_segments_labelled(token_segments(&input), &spoken);
+            self.token_input.replace(input);
+        }
+        if let Some((input, r, reclaim)) = map {
+            self.map.set_input(input.clone());
+            self.bar.update(&input);
+            self.capacity.set_segments(strip_segments(&input));
+            self.set_chips(chips(&input));
+            self.reclaim_text.replace(reclaim);
+            self.last.replace((input, r));
+        }
         self.render();
     }
 
@@ -1268,20 +1353,19 @@ impl Ui {
         let both = tier == Tier::Wide;
         let show_tokens = strips || both || self.shown.get() == Shown::Tokens;
         let show_memory = strips || both || self.shown.get() == Shown::Memory;
-        if strips {
-            self.heading.set_label(&compact_heading(input));
-            self.heading.set_xalign(1.0);
-            self.token_heading
-                .set_label(&token_compact_heading(&token_input));
-            self.token_heading.set_xalign(1.0);
+        let (heading_text, token_text) = if strips {
+            (compact_heading(input), token_compact_heading(&token_input))
         } else {
-            self.heading
-                .set_label(&format!("\u{b7} {}", heading(input)));
-            self.heading.set_xalign(0.0);
-            self.token_heading
-                .set_label(&format!("\u{b7} {}", token_heading(&token_input)));
-            self.token_heading.set_xalign(0.0);
-        }
+            (
+                format!("\u{b7} {}", heading(input)),
+                format!("\u{b7} {}", token_heading(&token_input)),
+            )
+        };
+        let xalign = if strips { 1.0 } else { 0.0 };
+        self.heading.set_label(&heading_text);
+        self.heading.set_xalign(xalign);
+        self.token_heading.set_label(&token_text);
+        self.token_heading.set_xalign(xalign);
         set_class(&self.heading, "compact", strips);
         set_class(&self.token_heading, "compact", strips);
         let verdict_text = verdict(r);
@@ -1340,10 +1424,30 @@ impl Ui {
         self.capacity.set_visible(!strips && both);
         self.empty_text.set_visible(empty);
         self.bar.widget.set_visible(strips);
-        self.note.set_label(&legend_note(input, r));
+        let note = legend_note(input, r);
+        self.note.set_label(&note);
         self.legend.set_visible(!strips && show_memory && !empty);
-        // Every render, not only a flip: the chips and lines a snapshot brings
-        // change the height the strips need, and the paned follows it.
+        let key = RenderKey {
+            strips,
+            tier,
+            shown: self.shown.get(),
+            height_sp_bits: self.height_sp.get().to_bits(),
+            empty,
+            idle_tokens,
+            texts: [
+                heading_text,
+                token_text,
+                verdict_text.unwrap_or_default(),
+                alert_text.unwrap_or_default(),
+                reclaim.clone().unwrap_or_default(),
+                note,
+            ],
+            chips: self.shown_chips.borrow().clone(),
+        };
+        if self.rendered.borrow().as_ref() == Some(&key) {
+            return;
+        }
+        self.rendered.replace(Some(key));
         let callbacks = self.shared.on_layout.borrow().clone();
         for f in callbacks {
             f();
@@ -1980,6 +2084,95 @@ mod tests {
             }
             assert_eq!(found, 0);
             win.destroy();
+        });
+    }
+
+    #[test]
+    fn a_second_identical_segment_list_does_not_redraw_the_strip() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let strip = BarStrip::with_height(24);
+            let snap = fixture("tipico-40");
+            let segments = strip_segments(&MapInput::from_snapshot(&snap));
+            strip.set_segments(segments.clone());
+            let before = strip.draws();
+            strip.set_segments(segments.clone());
+            assert_eq!(
+                strip.draws() - before,
+                0,
+                "same segments and label: no redraw"
+            );
+            let mut changed = segments;
+            changed.pop();
+            strip.set_segments(changed);
+            assert_eq!(strip.draws() - before, 1, "changed segments redraw once");
+        });
+    }
+
+    fn layout_count(page: &MapPage) -> Rc<std::cell::Cell<u32>> {
+        let fired = Rc::new(std::cell::Cell::new(0));
+        let f = fired.clone();
+        page.connect_layout_changed(move || f.set(f.get() + 1));
+        fired
+    }
+
+    #[test]
+    fn a_second_identical_tick_fires_no_layout_callback() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let (page, _win) = presented(1100);
+            let fired = layout_count(&page);
+            let snap = fixture("tipico-40");
+            page.set_token_input(page.token_input());
+            page.update(&snap, &Readout::of(&snap));
+            settle();
+            assert_eq!(fired.get(), 0, "same tick: the paned is not re-clamped");
+            let empty = fixture("vazio");
+            page.update(&empty, &Readout::of(&empty));
+            settle();
+            assert!(fired.get() > 0, "a changed tick still re-clamps");
+        });
+    }
+
+    #[test]
+    fn an_unmapped_page_defers_the_tick_and_renders_once_on_map() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let (page, _win) = presented(1100);
+            let fired = layout_count(&page);
+            page.widget().set_visible(false);
+            settle();
+            assert!(!page.widget().is_mapped());
+            for name in ["vazio", "tipico-40", "vazio"] {
+                let snap = fixture(name);
+                page.update(&snap, &Readout::of(&snap));
+            }
+            settle();
+            assert_eq!(fired.get(), 0, "no render while the page is unmapped");
+            page.widget().set_visible(true);
+            settle();
+            assert_eq!(fired.get(), 1, "one flush when the page is mapped again");
+        });
+    }
+
+    #[test]
+    fn a_height_sp_change_within_the_same_tier_still_fires_layout_callback() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let (page, _win) = presented(360);
+            page.set_height_sp(640.0);
+            settle();
+            let fired = layout_count(&page);
+            page.set_height_sp(582.0);
+            settle();
+            assert_eq!(
+                fired.get(),
+                1,
+                "same Short tier at new text scale still re-clamps"
+            );
+            page.set_height_sp(582.0);
+            settle();
+            assert_eq!(fired.get(), 1, "repeating the same height_sp fires nothing");
         });
     }
 }

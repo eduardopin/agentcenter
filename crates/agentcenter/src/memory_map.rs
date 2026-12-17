@@ -34,6 +34,11 @@ use agentcenter_core::summary::{SessionState, session_state};
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, pango, prelude::*};
 use std::cell::{Cell, RefCell};
+#[cfg(test)]
+thread_local! {
+    /// Repaints the tiles and the map queued, read by the tests.
+    static DRAWS: Cell<u32> = const { Cell::new(0) };
+}
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -281,7 +286,7 @@ impl Glyph {
 }
 
 /// Everything a tile draws; set by the map, read by the tile's snapshot.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Shown {
     kind: Kind,
     name: String,
@@ -382,20 +387,27 @@ impl MapTile {
         self.imp().shown.borrow().kind.clone()
     }
 
-    /// Replaces what the tile shows; repaints, and re-allocates the hatch
-    /// only when its share moved.
-    fn show(&self, next: Shown, label: &str) {
-        let prev = self.imp().shown.replace(next);
-        let now = self.imp().shown.borrow();
+    /// Replaces what the tile shows. Repaints only when it differs from what
+    /// the tile last drew, and re-allocates the hatch only when its share
+    /// moved. Returns whether the tile changed.
+    fn show(&self, next: Shown, label: &str) -> bool {
         // The label carries the state, which `Shown` does not: compare it.
         if *self.imp().spoken.borrow() != label {
             self.imp().spoken.replace(label.to_owned());
             self.update_property(&[gtk::accessible::Property::Label(label)]);
         }
+        if *self.imp().shown.borrow() == next {
+            return false;
+        }
+        let prev = self.imp().shown.replace(next);
+        let now = self.imp().shown.borrow();
         if prev.swap_share != now.swap_share || prev.dim != now.dim {
             self.queue_allocate();
         }
+        #[cfg(test)]
+        DRAWS.with(|d| d.set(d.get() + 1));
         self.queue_draw();
+        true
     }
 }
 
@@ -659,6 +671,9 @@ mod imp {
         /// Reclaim targets set by the page; `None`: every idle tile.
         pub targets: RefCell<Option<BTreeSet<u32>>>,
         pub selected: Cell<Option<u32>>,
+        /// Reclaim mode, selection and that tile's visibility the selection
+        /// ring was last queued for; `None` before the first refresh.
+        pub ring: Cell<Option<(bool, Option<u32>, bool)>>,
         pub on_activated: RefCell<Vec<Activated>>,
         pub on_toggled: RefCell<Vec<Toggled>>,
         pub motion: Rc<crate::motion::TileMotion>,
@@ -1104,6 +1119,7 @@ impl MemoryMap {
         let sessions = imp.sessions.borrow();
         let mut shown_pids = BTreeSet::new();
         let mut merged = imp.merged.borrow().clone().into_iter();
+        let mut changed = false;
 
         let targets = imp.targets.borrow();
         for tile in &layout.tiles {
@@ -1133,8 +1149,8 @@ impl MemoryMap {
                         Glyph::of(state)
                     };
                     w.set_focusable(!dim);
-                    set_class(w, "checked", is_checked);
-                    set_class(w, "selected", !reclaim && selected == Some(*pid));
+                    changed |= set_class(w, "checked", is_checked);
+                    changed |= set_class(w, "selected", !reclaim && selected == Some(*pid));
                     let shown = Shown {
                         kind: Kind::Session(*pid),
                         name: s.name.clone(),
@@ -1171,23 +1187,31 @@ impl MemoryMap {
                 }
             };
             for st in TileState::ORDER {
-                set_class(&widget, st.word(), st == state);
+                changed |= set_class(&widget, st.word(), st == state);
             }
-            set_class(&widget, "reclaim", target);
-            set_class(&widget, "dim", dim);
-            widget.set_visible(true);
-            widget
+            changed |= set_class(&widget, "reclaim", target);
+            changed |= set_class(&widget, "dim", dim);
+            changed |= set_visible(&widget, true);
+            changed |= widget
                 .downcast_ref::<MapTile>()
                 .expect("tile")
                 .show(shown, &label);
         }
         for (pid, w) in sessions.iter() {
             if !shown_pids.contains(pid) {
-                w.set_visible(false);
+                changed |= set_visible(w, false);
                 w.set_focusable(false);
             }
         }
-        self.queue_draw();
+        let ring_shown = selected
+            .and_then(|pid| sessions.get(&pid))
+            .is_some_and(|t| t.is_visible());
+        let ring = Some((reclaim, selected, ring_shown));
+        if imp.ring.replace(ring) != ring || changed {
+            #[cfg(test)]
+            DRAWS.with(|d| d.set(d.get() + 1));
+            self.queue_draw();
+        }
     }
 
     /// Focusable session tiles and their bounds in the map.
@@ -1293,12 +1317,27 @@ impl MemoryMap {
     }
 }
 
-fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+/// Adds or removes `class`; touches the widget only when it differs.
+/// Returns whether it changed.
+fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) -> bool {
+    if w.has_css_class(class) == on {
+        return false;
+    }
     if on {
         w.add_css_class(class);
     } else {
         w.remove_css_class(class);
     }
+    true
+}
+
+/// Shows or hides `w`; returns whether its visibility changed.
+fn set_visible(w: &impl IsA<gtk::Widget>, on: bool) -> bool {
+    if w.is_visible() == on {
+        return false;
+    }
+    w.set_visible(on);
+    true
 }
 
 #[cfg(test)]
@@ -2014,6 +2053,38 @@ mod tests {
             map.apply();
             settle();
             assert!(!rects(&map).contains("Session(2)"), "applied on leave");
+        });
+    }
+
+    fn drain() {
+        let context = gtk::glib::MainContext::default();
+        while context.iteration(false) {}
+    }
+
+    #[test]
+    fn a_second_identical_input_queues_no_repaint() {
+        gtk::test_synced(|| {
+            let input =
+                MapInput::from_snapshot(&crate::machine_history::tests::fixture("tipico-40"));
+            let (map, _win) = mapped(input.clone());
+            drain();
+            let before = DRAWS.with(Cell::get);
+            feed(&map, input.clone());
+            drain();
+            assert_eq!(
+                DRAWS.with(Cell::get) - before,
+                0,
+                "same input: no tile or map repaint"
+            );
+            let mut changed = input;
+            changed.sessions.pop();
+            let before = DRAWS.with(Cell::get);
+            feed(&map, changed);
+            drain();
+            assert!(
+                DRAWS.with(Cell::get) > before,
+                "a changed input still repaints"
+            );
         });
     }
 }

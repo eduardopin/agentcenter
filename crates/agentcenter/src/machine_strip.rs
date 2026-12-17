@@ -30,7 +30,56 @@ use agentcenter_core::Snapshot;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+
+#[cfg(test)]
+thread_local! {
+    /// Widget writes the strip made, read by the tests.
+    static WRITES: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Counts one widget write for the tests.
+fn wrote() {
+    #[cfg(test)]
+    WRITES.with(|w| w.set(w.get() + 1));
+}
+
+/// Sets the label's text; touches the widget only when it differs.
+fn set_label(l: &gtk::Label, text: &str) {
+    if l.label() != text {
+        wrote();
+        l.set_label(text);
+    }
+}
+
+/// Shows or hides `w`; touches it only when its visibility differs.
+fn set_visible(w: &impl IsA<gtk::Widget>, on: bool) {
+    if w.get_visible() != on {
+        wrote();
+        w.set_visible(on);
+    }
+}
+
+/// Adds or removes `class`; touches the widget only when it differs.
+fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+    if w.has_css_class(class) == on {
+        return;
+    }
+    wrote();
+    if on {
+        w.add_css_class(class);
+    } else {
+        w.remove_css_class(class);
+    }
+}
+
+/// Sets the tooltip; touches the widget only when it differs.
+fn set_tooltip(w: &impl IsA<gtk::Widget>, text: &str) {
+    if w.tooltip_text().as_deref() != Some(text) {
+        wrote();
+        w.set_tooltip_text(Some(text));
+    }
+}
 
 /// Swap used above this % is a problem.
 pub const SWAP_LIMIT_PCT: f64 = 50.0;
@@ -384,16 +433,11 @@ impl StripCell {
     }
 
     fn show(&self, t: &CellText) {
-        self.value.set_label(&t.value);
-        self.sub.set_label(&t.sub);
-        self.sub
-            .set_visible(!t.sub.is_empty() && !self.compact.get());
-        self.glyph.set_visible(t.over);
-        if t.over {
-            self.root.add_css_class("over");
-        } else {
-            self.root.remove_css_class("over");
-        }
+        set_label(&self.value, &t.value);
+        set_label(&self.sub, &t.sub);
+        set_visible(&self.sub, !t.sub.is_empty() && !self.compact.get());
+        set_visible(&self.glyph, t.over);
+        set_class(&self.root, "over", t.over);
     }
 }
 
@@ -440,6 +484,8 @@ pub struct MachineStrip {
     context: ContextGauge,
     compact: Cell<bool>,
     medium: Cell<bool>,
+    /// The RAM bar's accessible label last set.
+    gauge_spoken: RefCell<String>,
 }
 
 impl Default for MachineStrip {
@@ -483,6 +529,7 @@ impl MachineStrip {
             context,
             compact: Cell::new(false),
             medium: Cell::new(false),
+            gauge_spoken: RefCell::default(),
         }
     }
 
@@ -516,33 +563,33 @@ impl MachineStrip {
         ];
         for ((c, a), k) in self.cells.iter().zip(alert).zip(known) {
             c.chart.set_alert(a);
-            if k && !a {
-                c.chart.add_css_class("ok");
-            } else {
-                c.chart.remove_css_class("ok");
-            }
+            set_class(&c.chart, "ok", k && !a);
         }
         self.show_ram_gauge(&ram);
         self.sessions.gauge.update(snap);
         self.context.update(snap);
-        self.sessions.sub.set_label(&Counts::of(snap).slots());
+        set_label(&self.sessions.sub, &Counts::of(snap).slots());
     }
 
     fn show_ram_gauge(&self, g: &RamGauge) {
         let bar = &self.cells[1].gauge;
-        bar.set_visible(g.used_share.is_some());
-        bar.set_value(g.used_share.unwrap_or(0.0));
-        if g.pressure {
-            bar.add_css_class("pressure");
-        } else {
-            bar.remove_css_class("pressure");
+        set_visible(bar, g.used_share.is_some());
+        let level = g.used_share.unwrap_or(0.0);
+        if bar.value() != level {
+            wrote();
+            bar.set_value(level);
         }
+        set_class(bar, "pressure", g.pressure);
         let text = &self.cells[1].gauge_text;
-        text.set_visible(g.used_share.is_some() || !g.visible.is_empty());
-        text.set_label(&g.visible);
-        bar.set_tooltip_text(Some(&g.text));
-        bar.update_property(&[gtk::accessible::Property::Label(&g.text)]);
-        self.cells[1].value.set_tooltip_text(Some(&g.text));
+        set_visible(text, g.used_share.is_some() || !g.visible.is_empty());
+        set_label(text, &g.visible);
+        set_tooltip(bar, &g.text);
+        if *self.gauge_spoken.borrow() != g.text {
+            self.gauge_spoken.replace(g.text.clone());
+            wrote();
+            bar.update_property(&[gtk::accessible::Property::Label(&g.text)]);
+        }
+        set_tooltip(&self.cells[1].value, &g.text);
     }
 
     #[cfg_attr(not(test), expect(dead_code, reason = "read by tests"))]
@@ -814,6 +861,35 @@ mod tests {
         let w = gtk::Window::new();
         w.set_child(Some(child));
         w
+    }
+
+    #[test]
+    fn a_second_identical_update_writes_no_widget() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let snap = fixture("tipico-40");
+            let strip = MachineStrip::new();
+            let _w = attach(&strip.widget);
+            let h = history_of(&snap, 30);
+            strip.update(&snap, &h);
+            let before = WRITES.with(Cell::get);
+            strip.update(&snap, &h);
+            assert_eq!(
+                WRITES.with(Cell::get) - before,
+                0,
+                "same snapshot: no label, class, visibility, level or tooltip write"
+            );
+            let swap_before = strip.cells[2].value.label();
+            let mut calm = snap.clone();
+            calm.machine.swap_free_bytes = calm.machine.swap_total_bytes;
+            let before = WRITES.with(Cell::get);
+            strip.update(&calm, &h);
+            assert!(
+                WRITES.with(Cell::get) > before,
+                "a changed snapshot still writes"
+            );
+            assert_ne!(strip.cells[2].value.label(), swap_before);
+        });
     }
 
     #[test]
