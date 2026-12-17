@@ -91,7 +91,9 @@ pub mod subagents;
 pub mod tools;
 
 use super::{HerdrOverlay, Overlay, OverlayStatus, SessionOverlay};
-use crate::cockpit::{self, Cockpit, HandoffIndex, Loops, SpendWindow, Thresholds, Tokens};
+use crate::cockpit::{
+    self, Cockpit, CompactionQuality, HandoffIndex, Loops, SpendWindow, Thresholds, Tokens,
+};
 use crate::procfs::stat::parse_stat;
 use crate::procfs::system::start_epoch_ms;
 use crate::procfs::{ProcRoot, read_file_into};
@@ -271,6 +273,12 @@ pub struct Usage {
     pub turns: u64,
     /// Claude: last cost-state `totalCostUSD` (finite, non-negative).
     pub cost_usd: Option<f64>,
+    /// Claude: compaction boundaries, counters and token sizes only.
+    pub compaction: CompactionQuality,
+    /// Claude: `preTokens` of a boundary whose `postTokens` is not known yet,
+    /// and whether its dropped tokens still have to be added (the metadata
+    /// carried no `cumulativeDroppedTokens`).
+    pub(crate) compact_pending: Option<(u64, bool)>,
 }
 
 impl Usage {
@@ -367,6 +375,11 @@ impl Usage {
     /// nao analisa a sessao).
     pub fn tokens(&self, f: Format) -> Option<Tokens> {
         let (window, window_inferred) = self.window_inferred(f);
+        let mut compaction = self.compaction;
+        compaction.total_refetches = self.tools.total_refetches();
+        compaction.refetches_after_last_compact = self.tools.refetches_after_last_compact();
+        let compaction =
+            (compaction.manual_count + compaction.auto_count > 0).then_some(compaction);
         (self.requests > 0).then_some(Tokens {
             input: self.input,
             cache_write: self.cache_write,
@@ -384,6 +397,7 @@ impl Usage {
             turns: self.turns,
             requests: self.requests,
             cost_usd: self.cost_usd,
+            compaction,
         })
     }
 

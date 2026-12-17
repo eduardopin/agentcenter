@@ -48,6 +48,9 @@ pub const RATE_MINUTES: u64 = 5;
 const MINUTE_MS: u64 = 60_000;
 /// Ultimas chamadas olhadas pelo sinal de loop (`calls[-30:]` do script).
 pub const LOOP_WINDOW: usize = 30;
+/// Assinaturas guardadas para achar chamadas refeitas depois de uma
+/// compactacao.
+pub const REFETCH_CAP: usize = 256;
 /// Corte da forma canonica dos argumentos, em caracteres (`[:400]`).
 pub const ARGS_MAX_CHARS: usize = 400;
 /// Chaves de fora que mudam a cada chamada sem mudar o que ela faz.
@@ -62,7 +65,7 @@ pub fn id_hash(id: &[u8]) -> u64 {
 }
 
 /// Contagem de tool calls de um transcript.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ToolCalls {
     /// Chamadas vistas.
     pub total: u64,
@@ -76,6 +79,37 @@ pub struct ToolCalls {
     recent_len: usize,
     /// Proxima posicao de `recent` a escrever (a mais velha, com o anel cheio).
     recent_next: usize,
+    /// Assinaturas ([`call_key`]) vistas, em anel de [`REFETCH_CAP`].
+    seen: [u64; REFETCH_CAP],
+    /// Chaves validas em `seen` (ate [`REFETCH_CAP`]).
+    seen_len: usize,
+    /// Proxima posicao de `seen` a escrever.
+    seen_next: usize,
+    /// Assinaturas vistas antes da ultima compactacao.
+    pre: Vec<u64>,
+    /// Chamadas depois da ultima compactacao com assinatura anterior a ela.
+    refetches_after: u64,
+    /// Todas as chamadas refeitas entre compactacoes.
+    total_refetches: u64,
+}
+
+impl Default for ToolCalls {
+    fn default() -> Self {
+        Self {
+            total: 0,
+            open: Vec::new(),
+            minutes: [(0, 0); RATE_MINUTES as usize],
+            recent: [0; LOOP_WINDOW],
+            recent_len: 0,
+            recent_next: 0,
+            seen: [0; REFETCH_CAP],
+            seen_len: 0,
+            seen_next: 0,
+            pre: Vec::new(),
+            refetches_after: 0,
+            total_refetches: 0,
+        }
+    }
 }
 
 impl ToolCalls {
@@ -109,6 +143,33 @@ impl ToolCalls {
         self.recent[self.recent_next] = key;
         self.recent_next = (self.recent_next + 1) % LOOP_WINDOW;
         self.recent_len = (self.recent_len + 1).min(LOOP_WINDOW);
+        if self.pre.contains(&key) {
+            self.refetches_after = self.refetches_after.saturating_add(1);
+            self.total_refetches = self.total_refetches.saturating_add(1);
+        }
+        self.seen[self.seen_next] = key;
+        self.seen_next = (self.seen_next + 1) % REFETCH_CAP;
+        self.seen_len = (self.seen_len + 1).min(REFETCH_CAP);
+    }
+
+    /// Uma `compact_boundary`: as assinaturas ja vistas viram o conjunto
+    /// anterior a ela e a contagem da ultima compactacao recomeca.
+    pub fn boundary(&mut self) {
+        let start = (self.seen_next + REFETCH_CAP - self.seen_len) % REFETCH_CAP;
+        self.pre.clear();
+        self.pre
+            .extend((0..self.seen_len).map(|i| self.seen[(start + i) % REFETCH_CAP]));
+        self.refetches_after = 0;
+    }
+
+    /// Chamadas refeitas depois de alguma compactacao.
+    pub fn total_refetches(&self) -> u64 {
+        self.total_refetches
+    }
+
+    /// Chamadas refeitas depois da ultima compactacao.
+    pub fn refetches_after_last_compact(&self) -> u64 {
+        self.refetches_after
     }
 
     /// `loops()` do script sobre a janela: a maior sequencia de chaves iguais
@@ -715,6 +776,69 @@ mod tests {
         );
         assert_eq!(skipping(|| args_of(r#"{"a":1}"#)), Args::Unread);
         assert_ne!(args_of(r#"{"a":1}"#), Args::Unread);
+    }
+
+    #[test]
+    fn refetch_counts_calls_seen_before_the_boundary_only() {
+        let mut t = ToolCalls::default();
+        t.repeated(1);
+        t.repeated(2);
+        t.boundary();
+        assert_eq!(t.refetches_after_last_compact(), 0);
+        t.repeated(1);
+        t.repeated(3);
+        t.repeated(2);
+        assert_eq!(
+            (t.total_refetches(), t.refetches_after_last_compact()),
+            (2, 2)
+        );
+        t.boundary();
+        assert_eq!(
+            (t.total_refetches(), t.refetches_after_last_compact()),
+            (2, 0)
+        );
+        t.repeated(3);
+        t.repeated(4);
+        assert_eq!(
+            (t.total_refetches(), t.refetches_after_last_compact()),
+            (3, 1)
+        );
+    }
+
+    #[test]
+    fn refetch_signature_set_keeps_the_last_256_calls() {
+        let mut t = ToolCalls::default();
+        for k in 0..REFETCH_CAP as u64 {
+            t.repeated(k);
+        }
+        t.boundary();
+        t.repeated(0);
+        assert_eq!(
+            t.refetches_after_last_compact(),
+            1,
+            "0 ainda esta no conjunto"
+        );
+        for k in 0..REFETCH_CAP as u64 {
+            t.repeated(k);
+        }
+        t.boundary();
+        t.repeated(0);
+        assert_eq!(
+            t.refetches_after_last_compact(),
+            1,
+            "0 voltou a ser visto depois do primeiro limite"
+        );
+        let mut t = ToolCalls::default();
+        for k in 0..(REFETCH_CAP as u64 + 10) {
+            t.repeated(k);
+        }
+        t.boundary();
+        t.repeated(0);
+        assert_eq!(
+            t.refetches_after_last_compact(),
+            0,
+            "a chamada mais velha saiu do anel"
+        );
     }
 
     #[test]

@@ -58,6 +58,8 @@ pub struct Tokens {
     pub requests: u64,
     /// Last cost-state `totalCostUSD`; interactive transcripts lack it.
     pub cost_usd: Option<f64>,
+    /// Compaction metadata of a Claude transcript; `None` without a boundary.
+    pub compaction: Option<CompactionQuality>,
 }
 
 impl Eq for Tokens {}
@@ -110,6 +112,47 @@ impl Loops {
         let (rep, streak) = (self.repeated_max, self.max_streak);
         (rep >= LOOP_REPEATS || streak >= LOOP_REPEATS).then_some(rep.max(streak))
     }
+}
+
+/// Which side asked for a compaction: the user (`/compact`) or the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionTrigger {
+    Manual,
+    Auto,
+}
+
+/// Metadata-only quality of the compactions in a Claude transcript.
+///
+/// Only counters and token sizes enter here: the compacted summary text, the
+/// prompt and the tool-call arguments never do. Tool-call re-fetches are the
+/// calls whose signature ([`crate::overlay::transcript::tools::call_key`]) was
+/// already seen before a `compact_boundary`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompactionQuality {
+    /// Boundaries whose trigger was `manual`.
+    pub manual_count: u32,
+    /// Boundaries whose trigger was `auto`.
+    pub auto_count: u32,
+    /// `preTokens` of the last boundary.
+    pub last_pre_tokens: u64,
+    /// `postTokens` of the last boundary, or the context of the first request
+    /// after it when the metadata omits the field.
+    pub last_post_tokens: u64,
+    /// `durationMs` of the last boundary; 0 when absent.
+    pub last_duration_ms: u64,
+    /// Trigger of the last boundary; `None` when absent or unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_trigger: Option<CompactionTrigger>,
+    /// Tokens the compactions dropped: the last `cumulativeDroppedTokens` the
+    /// transcript reported, or the sum of `preTokens - postTokens`.
+    pub cumulative_dropped_tokens: u64,
+    /// Tool calls after a boundary whose signature was already seen before it,
+    /// across every boundary of the transcript.
+    pub total_refetches: u64,
+    /// The same for the last boundary only.
+    pub refetches_after_last_compact: u64,
 }
 
 /// Metricas de cockpit de uma sessao (`SessionOverlay.cockpit`, schema 5).
@@ -181,6 +224,9 @@ pub struct Cockpit {
     /// Last cost-state total of the transcript, USD.
     #[serde(default)]
     pub cost_usd: Option<f64>,
+    /// Compaction metadata of a Claude transcript; `None` without a boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<CompactionQuality>,
 }
 
 impl Cockpit {
@@ -236,6 +282,7 @@ impl Cockpit {
             cache_miss_turns: t.cache_miss_turns,
             forecast: th.forecast(t),
             cost_usd: t.cost_usd.filter(|c| c.is_finite() && *c >= 0.0),
+            compaction: t.compaction,
         }
     }
 }
