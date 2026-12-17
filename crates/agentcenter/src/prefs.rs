@@ -26,6 +26,10 @@ pub const KEY_THEME: &str = "color-scheme";
 /// Optional: a schema installed before the pane-state job has no such key.
 #[allow(dead_code)]
 pub const KEY_SLM_READ_PANE_TEXT: &str = "slm-read-pane-text";
+/// Optional: loopback endpoint of the command bar's router, empty for rules only.
+pub const KEY_SLM_ENDPOINT: &str = "slm-endpoint";
+/// One-run override of [`KEY_SLM_ENDPOINT`].
+pub const SLM_ENDPOINT_ENV: &str = "AGENTCENTER_SLM_ENDPOINT";
 /// The label of the opt-in switch in the settings page.
 #[allow(dead_code)]
 pub const SLM_READ_PANE_TEXT_LABEL: &str = "Let the local model read pane text";
@@ -179,6 +183,27 @@ impl Prefs {
         {
             let _ = s.set_boolean(KEY_SLM_READ_PANE_TEXT, on);
         }
+    }
+
+    /// The loopback endpoint of the command bar's model, when configured. The
+    /// environment wins for one run; an old schema saves nothing and leaves
+    /// the rules-only path.
+    pub fn slm_endpoint(&self) -> Option<String> {
+        if let Ok(value) = std::env::var(SLM_ENDPOINT_ENV) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+        self.settings
+            .as_ref()
+            .filter(|s| {
+                s.settings_schema()
+                    .is_some_and(|schema| schema.has_key(KEY_SLM_ENDPOINT))
+            })
+            .map(|s| s.string(KEY_SLM_ENDPOINT))
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
     }
 
     /// The settings, when their schema has the pane-state key.

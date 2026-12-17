@@ -1838,7 +1838,10 @@ impl Detail {
     ) {
         let generation = self.request_gen.get().wrapping_add(1);
         self.request_gen.set(generation);
-        if !matches!(op, actions_ui::RowOp::Compact | actions_ui::RowOp::Handoff) {
+        if !matches!(
+            op,
+            actions_ui::RowOp::Compact | actions_ui::RowOp::Handoff | actions_ui::RowOp::Pickup
+        ) {
             unavailable();
             return;
         }
@@ -1882,6 +1885,12 @@ impl Detail {
         self.pid.get()
     }
 
+    /// The session controls, for the window's command-bar tests.
+    #[cfg(test)]
+    pub fn controls(&self) -> &actions_ui::session_control::SessionControls {
+        &self.session_controls
+    }
+
     /// Ends every pending focus return: the shown session changed or the
     /// detail panel left the screen.
     pub fn clear_async_focus(&self) {
@@ -1902,6 +1911,7 @@ impl Detail {
         let long = match op {
             actions_ui::RowOp::Compact => "Compact…",
             actions_ui::RowOp::Handoff => "Handoff…",
+            actions_ui::RowOp::Pickup => "Handoff + new session…",
             _ => return false,
         };
         let target = descendants(self.session_controls.widget.upcast_ref())

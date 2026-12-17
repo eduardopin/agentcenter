@@ -3556,3 +3556,297 @@ fn focused_rows_and_async_controls_have_a_visible_ring() {
         "the ring uses the focus token"
     );
 }
+
+/// A loopback server answering one chat completion with `answer` as its content.
+/// Returns the port; the thread ends after the first request.
+fn router_stub(answer: &'static str) -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("loopback listener");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+        let body = serde_json::json!({"choices": [{"message": {"content": answer}}]}).to_string();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(body.as_bytes());
+    });
+    port
+}
+
+fn loopback_endpoint(port: u16) -> Endpoint {
+    Endpoint::parse(&format!("http://127.0.0.1:{port}")).expect("loopback endpoint")
+}
+
+/// Presses Escape on the window's own key controller, the one the bar handles
+/// while it is open.
+fn press_bar_escape(window: &Window) -> bool {
+    let controllers = window.window.observe_controllers();
+    (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i))
+        .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+        .any(|keys| {
+            keys.emit_by_name::<bool>(
+                "key-pressed",
+                &[
+                    &gtk::gdk::Key::Escape,
+                    &0u32,
+                    &gtk::gdk::ModifierType::empty(),
+                ],
+            )
+        })
+}
+
+#[test]
+fn ctrl_k_opens_the_command_bar_and_escape_returns_the_cockpit_focus() {
+    gtk::test_synced(|| {
+        let snap = tipico();
+        let window = open("io.agentcenter.CmdBarKeysQA", 1280, 800, &snap);
+        let app = window.window.application().expect("application");
+        let accels: Vec<String> = app
+            .accels_for_action("win.command-bar")
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(accels, ["<Control>k"], "Ctrl+K is the window action");
+        let view = named_button(&window, "View").expect("View button");
+        let actions = actions_of(&view.menu_model().expect("View menu"));
+        assert!(
+            actions.contains(&"win.command-bar()".to_string()),
+            "View holds the command bar entry: {actions:?}"
+        );
+        assert!(window.list.select_pid(busiest_pid(&snap)));
+        settle();
+        window.list.focus_selected();
+        settle();
+        let opener = gtk::prelude::GtkWindowExt::focus(&window.window).expect("a cockpit row");
+        gtk::prelude::WidgetExt::activate_action(&window.window, "win.command-bar", None)
+            .expect("the Ctrl+K action");
+        settle();
+        assert!(window.command_bar.is_open(), "the bar is shown");
+        let focused = gtk::prelude::GtkWindowExt::focus(&window.window).expect("a focused widget");
+        assert!(
+            focused.is_ancestor(window.command_bar.entry()),
+            "the entry takes the focus"
+        );
+        assert!(press_bar_escape(&window), "Escape is handled while open");
+        settle();
+        assert!(!window.command_bar.is_open(), "the bar is gone");
+        assert_eq!(
+            gtk::prelude::GtkWindowExt::focus(&window.window),
+            Some(opener),
+            "focus returns to the row that opened it"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn a_handoff_of_the_fullest_session_routes_by_rules_without_a_model() {
+    gtk::test_synced(|| {
+        let snap = tipico();
+        let window = open("io.agentcenter.CmdBarRulesQA", 1280, 800, &snap);
+        window.command_bar.set_endpoint(None);
+        gtk::prelude::WidgetExt::activate_action(&window.window, "win.command-bar", None)
+            .expect("open the bar");
+        settle();
+        window
+            .command_bar
+            .set_command("handoff the fullest session");
+        settle();
+        assert_eq!(window.command_bar.source_text(), "rules");
+        assert_eq!(
+            window.command_bar.action_text(),
+            "Handoff — sable-export-csv",
+            "the highest-context session of the fixture"
+        );
+        assert!(window.command_bar.run_sensitive(), "a valid target runs");
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn a_refused_model_answer_falls_back_to_rules_and_names_the_reason() {
+    gtk::test_synced(|| {
+        let snap = tipico();
+        let window = open("io.agentcenter.CmdBarRefusedQA", 1280, 800, &snap);
+        let port = router_stub(r#"{"action": "destroy", "target": "kiln-cache-layer"}"#);
+        window
+            .command_bar
+            .set_endpoint(Some(loopback_endpoint(port)));
+        gtk::prelude::WidgetExt::activate_action(&window.window, "win.command-bar", None)
+            .expect("open the bar");
+        settle();
+        window
+            .command_bar
+            .set_command("kiln-cache-layer needs a clean restart");
+        assert!(
+            settle_until(|| window
+                .command_bar
+                .status_text()
+                .contains("model answer refused")),
+            "the refusal is shown: {:?}",
+            window.command_bar.status_text()
+        );
+        assert_eq!(
+            window.command_bar.status_text(),
+            "model answer refused: label_not_allowed"
+        );
+        assert_eq!(window.command_bar.source_text(), "rules", "rules fallback");
+        assert!(
+            !window.command_bar.run_sensitive(),
+            "nothing to run after the refusal"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+fn fixture_session_name(session: &agentcenter_core::Session) -> String {
+    session
+        .overlay
+        .as_ref()
+        .and_then(|overlay| overlay.name.clone())
+        .unwrap_or_else(|| format!("pid-{}", session.pid))
+}
+
+fn fake_claude_discovery(
+    native: &agentcenter_core::Session,
+) -> Result<
+    (
+        crate::actions_ui::session_control::Backend,
+        crate::actions_ui::session_control::Session,
+    ),
+    &'static str,
+> {
+    use crate::actions_ui::session_control::{Agent, Session};
+    assert!(
+        !gtk::glib::MainContext::default().is_owner(),
+        "discovery runs off the GTK thread"
+    );
+    let herdr = agentcenter_core::control::herdr::Endpoint {
+        socket: "/nonexistent".into(),
+        server_pid: 0,
+        server_starttime: 0,
+    };
+    let ui = Session {
+        agent: Agent::Claude,
+        identity: format!("native-{}", native.pid),
+        revision: "1".into(),
+        name: fixture_session_name(native),
+        handoff_destination: "/private".into(),
+        expected: serde_json::json!({
+            "managerId": "m",
+            "sessionId": native.pid.to_string(),
+            "sessionFile": "/session.jsonl",
+            "revision": "1",
+            "leafId": null
+        }),
+        handoff_disabled: None,
+        compact_disabled: None,
+        pickup_disabled: None,
+        cancel_supported: true,
+    };
+    Ok((
+        crate::actions_ui::session_control::Backend::Claude(herdr),
+        ui,
+    ))
+}
+
+/// A live-mode window over a fixture snapshot: the controls behave as the
+/// production path, with discovery injected instead of a socket.
+fn open_live(id: &str, snapshot: &Snapshot) -> Window {
+    adw::init().expect("isolated Broadway display required");
+    let app = adw::Application::builder()
+        .application_id(id)
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk::gio::Cancellable>).unwrap();
+    let window = Window::new(&app, true, &Prefs::from_source(None, None), |_| {});
+    window
+        .detail
+        .controls()
+        .set_discovery(fake_claude_discovery);
+    window.window.set_default_size(1280, 800);
+    window.apply(Ok(Frame {
+        snapshot: Arc::new(snapshot.clone()),
+        history: None,
+    }));
+    window.window.present();
+    settle();
+    window
+}
+
+#[test]
+fn a_model_route_runs_through_the_existing_confirmation_dialog() {
+    gtk::test_synced(|| {
+        let mut snap = tipico();
+        for session in &mut snap.sessions {
+            session.starttime = Some(1);
+        }
+        let window = open_live("io.agentcenter.CmdBarModelQA", &snap);
+        let port = router_stub(r#"{"action": "handoff", "target": "sable-export-csv"}"#);
+        window
+            .command_bar
+            .set_endpoint(Some(loopback_endpoint(port)));
+        gtk::prelude::WidgetExt::activate_action(&window.window, "win.command-bar", None)
+            .expect("open the bar");
+        settle();
+        window
+            .command_bar
+            .set_command("sable-export-csv needs a clean restart");
+        assert!(
+            settle_until(|| window.command_bar.source_text() == "model"),
+            "the model answered: {:?} {:?}",
+            window.command_bar.source_text(),
+            window.command_bar.status_text()
+        );
+        assert_eq!(
+            window.command_bar.action_text(),
+            "Handoff — sable-export-csv"
+        );
+        assert!(window.command_bar.run_sensitive());
+        window.command_bar.click_run();
+        assert!(
+            settle_until(|| window.window.visible_dialog().is_some()),
+            "the existing confirmation dialog opens"
+        );
+        let dialog = window
+            .window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .expect("one confirmation dialog");
+        assert_eq!(dialog.heading().as_deref(), Some("Handoff session?"));
+        assert!(
+            !window.detail.controls().has_operation(),
+            "no control action runs before the confirmation"
+        );
+        assert!(!window.command_bar.is_open(), "the bar closed on dispatch");
+        dialog.close();
+        settle();
+        assert!(window.window.visible_dialog().is_none(), "one dialog only");
+        assert!(
+            !window.detail.controls().has_operation(),
+            "closing without confirming sends nothing"
+        );
+        window.window.close();
+        settle();
+    });
+}

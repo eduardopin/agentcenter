@@ -53,6 +53,9 @@ pub fn label(a: Action) -> &'static str {
 pub enum RowOp {
     Compact,
     Handoff,
+    /// Handoff and start a new session in the same pane, through the same
+    /// control the detail shows.
+    Pickup,
     End,
 }
 
@@ -74,6 +77,7 @@ impl RowOp {
         match self {
             RowOp::Compact => "Compact context",
             RowOp::Handoff => "Write handoff",
+            RowOp::Pickup => "Handoff + new session\u{2026}",
             RowOp::End => "End\u{2026}",
         }
     }
@@ -82,6 +86,7 @@ impl RowOp {
         match self {
             RowOp::Compact => "view-restore-symbolic",
             RowOp::Handoff => "document-save-symbolic",
+            RowOp::Pickup => "edit-copy-symbolic",
             RowOp::End => "window-close-symbolic",
         }
     }
