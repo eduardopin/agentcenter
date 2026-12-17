@@ -1224,7 +1224,8 @@ const REQUEST_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 struct AsyncFocus {
     origin: RefCell<Option<gtk::Widget>>,
     fallback: gtk::glib::WeakRef<gtk::Widget>,
-    parked: RefCell<Option<gtk::Widget>>,
+    scope: RefCell<Option<gtk::glib::WeakRef<gtk::Widget>>>,
+    inside_is_ours: Cell<bool>,
     lost: Cell<bool>,
 }
 
@@ -1235,9 +1236,23 @@ impl AsyncFocus {
         Rc::new(Self {
             origin: RefCell::default(),
             fallback: weak,
-            parked: RefCell::default(),
+            scope: RefCell::default(),
+            inside_is_ours: Cell::new(false),
             lost: Cell::new(false),
         })
+    }
+
+    fn within(fallback: &impl IsA<gtk::Widget>) -> Rc<Self> {
+        let f = Self::new(fallback);
+        f.inside_is_ours.set(true);
+        f
+    }
+
+    fn cover(&self, scope: &impl IsA<gtk::Widget>) {
+        let weak = gtk::glib::WeakRef::new();
+        weak.set(Some(scope.upcast_ref::<gtk::Widget>()));
+        self.scope.replace(Some(weak));
+        self.inside_is_ours.set(true);
     }
 
     /// Records `w` when the keyboard started the action from it.
@@ -1245,7 +1260,6 @@ impl AsyncFocus {
         let w = w.clone().upcast::<gtk::Widget>();
         if w.has_focus() {
             self.origin.replace(Some(w));
-            self.parked.replace(None);
             self.lost.set(false);
         }
     }
@@ -1271,28 +1285,10 @@ impl AsyncFocus {
                 }
             } else {
                 a.lost.set(true);
-                a.capture_parked();
             }
         };
         b.connect_visible_notify(handler.clone());
         b.connect_sensitive_notify(handler);
-    }
-
-    fn capture_parked(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        gtk::glib::idle_add_local_once(move || {
-            let Some(a) = weak.upgrade() else { return };
-            if !a.lost.get() {
-                return;
-            }
-            let current = a
-                .fallback
-                .upgrade()
-                .and_then(|f| f.root())
-                .and_downcast::<gtk::Window>()
-                .and_then(|w| gtk::prelude::GtkWindowExt::focus(&w));
-            a.parked.replace(current);
-        });
     }
 
     fn user_moved_focus(&self, origin: &gtk::Widget) -> bool {
@@ -1311,11 +1307,20 @@ impl AsyncFocus {
         if current == fallback {
             return false;
         }
-        if self.parked.borrow().as_ref().is_some_and(|p| p == &current) {
-            return false;
-        }
         if !current.is_ancestor(&fallback) {
+            let covered = self
+                .scope
+                .borrow()
+                .as_ref()
+                .and_then(|s| s.upgrade())
+                .is_some_and(|s| current == s || current.is_ancestor(&s));
+            if self.inside_is_ours.get() && covered {
+                return false;
+            }
             return true;
+        }
+        if self.inside_is_ours.get() {
+            return false;
         }
         current.is_mapped() && current.is_sensitive()
     }
@@ -1328,7 +1333,6 @@ impl AsyncFocus {
         };
         if self.user_moved_focus(&origin) {
             self.origin.replace(None);
-            self.parked.replace(None);
             return;
         }
         if origin.root().is_none()
@@ -1337,12 +1341,10 @@ impl AsyncFocus {
             || !origin.is_mapped()
         {
             self.origin.replace(None);
-            self.parked.replace(None);
             self.hold();
         } else if origin.is_sensitive() {
             origin.grab_focus();
             self.origin.replace(None);
-            self.parked.replace(None);
         }
     }
 
@@ -1350,7 +1352,6 @@ impl AsyncFocus {
     /// lost): the container is what remains.
     fn gone(&self) {
         if self.origin.borrow_mut().take().is_some() {
-            self.parked.replace(None);
             self.hold();
         }
     }
@@ -1365,7 +1366,6 @@ impl AsyncFocus {
             .is_some_and(|o| o.is_visible() && o.is_sensitive());
         if idle && !self.lost.get() {
             self.origin.replace(None);
-            self.parked.replace(None);
         }
     }
 
@@ -1548,7 +1548,7 @@ impl Detail {
         focus_reason.set_visible(false);
         let session_controls = actions_ui::session_control::SessionControls::new(live);
         session_controls.widget.add_css_class("detail-controls");
-        let controls_return = AsyncFocus::new(&session_controls.widget);
+        let controls_return = AsyncFocus::within(&session_controls.widget);
         for b in descendants(session_controls.widget.upcast_ref()) {
             let Ok(b) = b.downcast::<gtk::Button>() else {
                 continue;
@@ -1758,6 +1758,7 @@ impl Detail {
         toolbar.add_css_class("detail-view");
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&stack));
+        header_return.cover(&toolbar);
         let page = adw::NavigationPage::builder()
             .title("Session")
             .tag(PAGE_TAG)
@@ -2207,15 +2208,20 @@ mod tests {
             window.set_child(Some(&bar));
             window.present();
             pump(100);
-            let a = AsyncFocus::new(&bar);
+            let a = AsyncFocus::within(&bar);
             a.watch(&origin);
             assert!(origin.grab_focus());
             pump(50);
             a.begin(&origin);
-            origin.set_sensitive(false);
-            assert!(parked.grab_focus());
-            pump(50);
-            origin.set_sensitive(true);
+            origin.set_visible(false);
+            let weak = parked.downgrade();
+            gtk::glib::idle_add_local_once(move || {
+                if let Some(p) = weak.upgrade() {
+                    p.grab_focus();
+                }
+            });
+            pump(100);
+            origin.set_visible(true);
             pump(100);
             assert_eq!(
                 gtk::prelude::GtkWindowExt::focus(&window),
