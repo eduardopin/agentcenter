@@ -6,31 +6,31 @@
 use super::TrainingRun;
 use serde::{Deserialize, Serialize};
 
-/// Percentual de VRAM a partir do qual o risco de OOM e alto.
+/// VRAM percentage from which the OOM risk is high.
 pub const VRAM_HIGH_PCT: f64 = 92.0;
 
-/// Percentual de VRAM a partir do qual o OOM e iminente.
+/// VRAM percentage from which OOM is imminent.
 pub const VRAM_CRITICAL_PCT: f64 = 97.0;
 
-/// Norma de gradiente acima da qual o treino explodiu.
+/// Gradient norm above which training has exploded.
 pub const GRAD_NORM_EXPLOSION: f64 = 10.0;
 
-/// Fator de salto na loss entre dois pontos consecutivos.
+/// Loss jump factor between two consecutive points.
 pub const LOSS_SPIKE_FACTOR: f64 = 2.0;
 
-/// Segundos sem passo novo que caracterizam travamento.
+/// Seconds without a new step that mark a stall.
 pub const STEP_STALL_SECONDS: u64 = 600;
 
-/// Fator de divergencia entre eval loss e train loss.
+/// Divergence factor between eval loss and train loss.
 pub const EVAL_DIVERGENCE_FACTOR: f64 = 1.2;
 
-/// Menor razao recomendada entre `lora_alpha` e `r`.
+/// Lowest recommended ratio between `lora_alpha` and `r`.
 pub const LORA_RATIO_MIN: f64 = 0.25;
 
-/// Maior razao recomendada entre `lora_alpha` e `r`.
+/// Highest recommended ratio between `lora_alpha` and `r`.
 pub const LORA_RATIO_MAX: f64 = 4.0;
 
-/// Gravidade de um achado, ordenada de `Info` ate `Critical`.
+/// Severity of a finding, ordered from `Info` to `Critical`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -41,7 +41,7 @@ pub enum Severity {
 }
 
 impl Severity {
-    /// Rotulo curto e estavel usado no prompt numerado.
+    /// Short stable label used in the numbered prompt.
     pub fn label(self) -> &'static str {
         match self {
             Severity::Info => "info",
@@ -52,7 +52,7 @@ impl Severity {
     }
 }
 
-/// Codigo estavel de cada regra.
+/// Stable code of each rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FindingCode {
@@ -68,7 +68,25 @@ pub enum FindingCode {
     LoraTargetsEmpty,
 }
 
-/// Um diagnostico deterministico pronto para exibicao ou para o modelo local.
+impl FindingCode {
+    /// Snake_case name, the same in the JSON, the GUI and the CLI.
+    pub fn label(self) -> &'static str {
+        match self {
+            FindingCode::LossNonFinite => "loss_non_finite",
+            FindingCode::VramOomCritical => "vram_oom_critical",
+            FindingCode::VramOomHigh => "vram_oom_high",
+            FindingCode::GradNormExplosion => "grad_norm_explosion",
+            FindingCode::LossSpike => "loss_spike",
+            FindingCode::StepStall => "step_stall",
+            FindingCode::OverfittingDivergence => "overfitting_divergence",
+            FindingCode::LoraAlphaRatioExtreme => "lora_alpha_ratio_extreme",
+            FindingCode::LoraRankInvalid => "lora_rank_invalid",
+            FindingCode::LoraTargetsEmpty => "lora_targets_empty",
+        }
+    }
+}
+
+/// A deterministic diagnosis ready for display or for the local model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrainingFinding {
     pub code: FindingCode,
@@ -78,7 +96,7 @@ pub struct TrainingFinding {
     pub required_facts: Vec<String>,
 }
 
-/// Aplica todas as regras e devolve os achados do mais grave para o menos grave.
+/// Applies every rule and returns the findings from most to least severe.
 pub fn diagnose(run: &TrainingRun) -> Vec<TrainingFinding> {
     let mut findings = Vec::new();
     check_loss_non_finite(run, &mut findings);
@@ -92,7 +110,7 @@ pub fn diagnose(run: &TrainingRun) -> Vec<TrainingFinding> {
     findings
 }
 
-/// Texto de regras de uma a duas frases, usado quando nao ha modelo local ou o guard recusa.
+/// One- to two-sentence rule text, used when there is no local model or the guard refuses.
 pub fn rule_briefing(findings: &[TrainingFinding]) -> String {
     let Some(first) = findings.first() else {
         return "No training health rule fired for this run.".to_string();

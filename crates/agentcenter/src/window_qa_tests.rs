@@ -3944,3 +3944,81 @@ fn a_model_route_runs_through_the_existing_confirmation_dialog() {
         settle();
     });
 }
+
+/// View > Training (`win.view-training`) puts the Training page where the maps
+/// were, inside the Sessions view, so the header switcher and its tab order are
+/// exactly the ones the header tests hold.
+#[test]
+fn the_view_training_action_shows_the_training_page_in_the_sessions_view() {
+    gtk::test_synced(|| {
+        let window = open("io.agentcenter.TrainingViewQA", 1280, 800, &tipico());
+        let content = content_stack(&window);
+        assert_eq!(content.visible_child_name().as_deref(), Some("overview"));
+        assert_eq!(
+            window.view.visible_child_name().as_deref(),
+            Some(VIEW_SESSIONS)
+        );
+        gtk::prelude::WidgetExt::activate_action(&window.window, "win.view-training", None)
+            .expect("win.view-training is the View > Training action");
+        settle();
+        assert_eq!(
+            window.view.visible_child_name().as_deref(),
+            Some(VIEW_SESSIONS),
+            "the page lives inside Sessions, not in a new header page"
+        );
+        assert_eq!(content.visible_child_name().as_deref(), Some(VIEW_TRAINING));
+        assert!(
+            settle_until(|| window.training.widget.is_mapped()),
+            "the Training page is drawn in the maps' place"
+        );
+        assert!(window.training.shows_empty_state(), "no report injected");
+        window.window.close();
+        settle();
+    });
+}
+
+/// Escape, Alt+Left, the back button and mouse button 8 leave the Training page
+/// for the maps, the same path they take out of the detail.
+fn training_back_scenario(id: &'static str, width: i32) {
+    gtk::test_synced(move || {
+        let window = open(id, width, 800, &tipico());
+        let content = content_stack(&window);
+        gtk::prelude::WidgetExt::activate_action(&window.window, "win.view-training", None)
+            .expect("win.view-training is the View > Training action");
+        assert!(
+            settle_until(|| content.visible_child_name().as_deref() == Some(VIEW_TRAINING)),
+            "{width} sp: the Training page is on screen"
+        );
+        let action = gtk::gio::prelude::ActionMapExt::lookup_action(&window.window, "detail-back")
+            .and_downcast::<gtk::gio::SimpleAction>()
+            .expect("the back action of Esc and Alt+Left");
+        assert!(
+            action.is_enabled(),
+            "{width} sp: back is armed on the Training page"
+        );
+        gtk::prelude::WidgetExt::activate_action(&window.window, "win.detail-back", None)
+            .expect("Escape and Alt+Left reach the action");
+        settle();
+        assert_eq!(
+            content.visible_child_name().as_deref(),
+            Some("overview"),
+            "{width} sp: back returns to the maps"
+        );
+        assert!(
+            !action.is_enabled(),
+            "{width} sp: on the maps Esc is left to others"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn escape_leaves_the_training_page_for_the_overview_wide() {
+    training_back_scenario("io.agentcenter.TrainingBackWideQA", 1280);
+}
+
+#[test]
+fn escape_leaves_the_training_page_for_the_overview_narrow() {
+    training_back_scenario("io.agentcenter.TrainingBackNarrowQA", 360);
+}

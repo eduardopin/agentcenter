@@ -87,6 +87,7 @@ pub fn model() -> gio::Menu {
     }
     let view = gio::Menu::new();
     view.append(Some("_Command Bar"), Some("win.command-bar"));
+    view.append(Some("_Training"), Some("win.view-training"));
     view.append_section(Some("Theme"), &themes);
 
     let help = gio::Menu::new();
@@ -257,6 +258,8 @@ mod tests {
         let has = |a: &str, t: &str| all.iter().any(|(_, x, y)| x == a && y == t);
         assert!(has("app.quit", ""));
         assert!(has("app.about", ""));
+        assert!(has("win.command-bar", ""));
+        assert!(has("win.view-training", ""));
         for t in Theme::ALL {
             assert!(has("app.theme", t.id()), "View > Theme > {}", t.label());
         }

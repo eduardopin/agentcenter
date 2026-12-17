@@ -24,6 +24,7 @@ use crate::reclaim_page::ReclaimPage;
 use crate::session_list::{SessionList, SessionModel, SortKey, scrolled};
 use crate::spend::SpendTracker;
 use crate::token_map::TokenInput;
+use crate::training_page::TrainingPage;
 use adw::prelude::*;
 use agentcenter_core::procfs::ReadError;
 use agentcenter_core::slm::{Endpoint, RouterSession};
@@ -53,10 +54,14 @@ pub const DETAIL_ENV: &str = "AGENTCENTER_DETAIL";
 /// conferem a volta pelo teclado em 360 px sem injetar tecla.
 pub const DETAIL_BACK_ENV: &str = "AGENTCENTER_DETAIL_BACK";
 
-/// `reclaim` abre a janela na pagina Reclaim (captura, medicao, paridade).
+/// `reclaim` opens the window on the Reclaim page; `training` opens the Training view
+/// (capture, measurement, parity).
 pub const PAGE_ENV: &str = "AGENTCENTER_PAGE";
 pub const VIEW_SESSIONS: &str = "sessions";
 pub const VIEW_RECLAIM: &str = "reclaim";
+/// Name of the Training page inside the Sessions content stack: it takes the maps' place,
+/// so the header switcher and its tab order stay as they were.
+pub const VIEW_TRAINING: &str = "training";
 
 const PAGE_LIST: &str = "list";
 const PAGE_ERROR: &str = "error";
@@ -95,6 +100,8 @@ pub struct Window {
     home: Option<String>,
     view: adw::ViewStack,
     reclaim: Rc<ReclaimPage>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "kept alive; read by tests"))]
+    training: Rc<TrainingPage>,
     actions: Rc<Actions>,
     probed: Cell<bool>,
     /// One tracker for the token map and the list, fed on every snapshot.
@@ -292,6 +299,8 @@ impl Window {
         // to `narrow_slot` inside the pushed page.
         let wide_detail = gtk::Box::new(gtk::Orientation::Vertical, 8);
         content.add_named(&wide_detail, Some("detail"));
+        let training = Rc::new(TrainingPage::new());
+        content.add_named(&training.widget, Some(VIEW_TRAINING));
         content.set_visible_child_name("overview");
         let reclaim_back = gtk::Button::with_label("Back to Reclaim");
         reclaim_back.set_visible(false);
@@ -363,8 +372,16 @@ impl Window {
             "Reclaim",
             "edit-clear-all-symbolic",
         );
-        if std::env::var(PAGE_ENV).is_ok_and(|v| v.trim() == VIEW_RECLAIM) {
-            view.set_visible_child_name(VIEW_RECLAIM);
+        if let Ok(page) = std::env::var(PAGE_ENV) {
+            match page.trim() {
+                VIEW_RECLAIM => view.set_visible_child_name(VIEW_RECLAIM),
+                VIEW_TRAINING => {
+                    view.set_visible_child_name(VIEW_SESSIONS);
+                    content.set_visible_child_name(VIEW_TRAINING);
+                    training.refresh();
+                }
+                _ => {}
+            }
         }
 
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -646,9 +663,12 @@ impl Window {
                 back_action.clone(),
             );
             Rc::new(move || {
-                let on = !narrow.get()
-                    && view.visible_child_name().as_deref() == Some(VIEW_SESSIONS)
-                    && content.visible_child_name().as_deref() == Some("detail");
+                let on = view.visible_child_name().as_deref() == Some(VIEW_SESSIONS)
+                    && match content.visible_child_name().as_deref() {
+                        Some(VIEW_TRAINING) => true,
+                        Some("detail") => !narrow.get(),
+                        _ => false,
+                    };
                 button.set_visible(on);
                 action.set_enabled(on);
             })
@@ -670,6 +690,16 @@ impl Window {
         let g = go_back;
         map_back.connect_clicked(move |_| g());
         gtk::prelude::ActionMapExt::add_action(&window, &back_action);
+        let view_training = gtk::gio::SimpleAction::new("view-training", None);
+        {
+            let (view, content, training) = (view.clone(), content.clone(), training.clone());
+            view_training.connect_activate(move |_, _| {
+                view.set_visible_child_name(VIEW_SESSIONS);
+                content.set_visible_child_name(VIEW_TRAINING);
+                training.refresh();
+            });
+        }
+        gtk::prelude::ActionMapExt::add_action(&window, &view_training);
         // A disabled action leaves the key alone, so collapsed the page's own
         // Esc and Alt+Left (navigation.pop) still win.
         let keys = gtk::ShortcutController::new();
@@ -683,10 +713,15 @@ impl Window {
         // Mouse button 8 (back) leaves the detail like Esc: collapsed it pops
         // the page, wide it brings the maps back (the action is off otherwise).
         let mouse_back = gtk::GestureClick::builder().button(8).build();
-        let (split_for_mouse, narrow_for_mouse, win_for_mouse) =
-            (split.clone(), narrow.clone(), window.downgrade());
+        let (split_for_mouse, narrow_for_mouse, win_for_mouse, content_for_mouse) = (
+            split.clone(),
+            narrow.clone(),
+            window.downgrade(),
+            content.clone(),
+        );
         mouse_back.connect_pressed(move |_, _, _, _| {
-            if narrow_for_mouse.get() {
+            let training = content_for_mouse.visible_child_name().as_deref() == Some(VIEW_TRAINING);
+            if narrow_for_mouse.get() && !training {
                 split_for_mouse.set_show_content(false);
             } else if let Some(w) = win_for_mouse.upgrade() {
                 gtk::prelude::ActionGroupExt::activate_action(&w, "detail-back", None);
@@ -1157,6 +1192,7 @@ impl Window {
             home,
             view,
             reclaim,
+            training,
             actions,
             probed: Cell::new(false),
             spend,
