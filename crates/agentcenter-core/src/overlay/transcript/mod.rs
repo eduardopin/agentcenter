@@ -92,8 +92,8 @@ pub mod tools;
 
 use super::{HerdrOverlay, Overlay, OverlayStatus, SessionOverlay};
 use crate::cockpit::{
-    self, Cockpit, CompactionQuality, HandoffIndex, IDLE_SUBAGENT_CAP, IdleSignals, Loops,
-    SpendWindow, Thresholds, Tokens,
+    self, Cockpit, CompactionQuality, HandoffIndex, IdleSignals, Loops, SpendWindow, Thresholds,
+    Tokens,
 };
 use crate::procfs::stat::parse_stat;
 use crate::procfs::system::start_epoch_ms;
@@ -282,9 +282,6 @@ pub struct Usage {
     pub(crate) compact_pending: Option<(u64, bool)>,
     /// Claude: timestamps and counters of the idle-but-billing signals.
     pub idle: IdleSignals,
-    /// Claude: hashes of `Agent`/`Task` tool calls without a result yet,
-    /// capped at [`IDLE_SUBAGENT_CAP`].
-    pub(crate) subagent_ids: Vec<u64>,
 }
 
 impl Usage {
@@ -332,25 +329,16 @@ impl Usage {
         }
     }
 
-    /// A subagent call (hash of its tool-use id) that is still open. Past
-    /// [`IDLE_SUBAGENT_CAP`] the call is left out, so memory stays bounded.
-    pub(crate) fn subagent_started(&mut self, id: Option<u64>) {
-        let Some(id) = id else {
-            return;
-        };
-        if self.subagent_ids.contains(&id) || self.subagent_ids.len() >= IDLE_SUBAGENT_CAP {
-            return;
-        }
-        self.subagent_ids.push(id);
-        self.idle.subagent_started();
+    /// A subagent call (hash of its tool-use id, and when it started) that is
+    /// still open; [`IdleSignals::subagent_started`] owns the cap and the
+    /// orphan expiry.
+    pub(crate) fn subagent_started(&mut self, id: Option<u64>, at_ms: Option<u64>) {
+        self.idle.subagent_started(id, at_ms);
     }
 
     /// Result of a subagent call; an id of another tool changes nothing.
     pub(crate) fn subagent_finished(&mut self, id: u64) {
-        if let Some(i) = self.subagent_ids.iter().position(|&x| x == id) {
-            self.subagent_ids.remove(i);
-            self.idle.subagent_finished();
-        }
+        self.idle.subagent_finished(id);
     }
 
     /// Horario da linha (tambem devolvido, para a tool call da linha).

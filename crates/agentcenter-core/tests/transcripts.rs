@@ -571,10 +571,19 @@ fn transcript_idle_signals_never_reach_the_snapshot() {
              \"preventedContinuation\":false,\"hasOutput\":true,\
              \"output\":\"{CANARY}\"}}\n"
         ),
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-10-15T10:06:01.000Z\",\
+         \"requestId\":\"req-idle\",\"message\":{\"model\":\"claude-opus-5-5\",\
+         \"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n"
+            .to_string(),
         format!(
-            "{{\"type\":\"assistant\",\"timestamp\":\"2026-10-15T10:07:00.000Z\",\
+            "{{\"type\":\"assistant\",\
              \"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"agent-canary\",\
-             \"name\":\"Task\",\"input\":{{\"prompt\":\"{CANARY}\"}}}}]}}}}\n"
+             \"name\":\"Agent\",\"input\":{{\"prompt\":\"{CANARY}\"}}}}]}}}}\n"
+        ),
+        format!(
+            "{{\"type\":\"user\",\"timestamp\":\"2026-10-15T10:07:30.000Z\",\
+             \"message\":{{\"content\":[{{\"type\":\"tool_result\",\
+             \"tool_use_id\":\"plain-canary\",\"content\":\"{CANARY}\"}}]}}}}\n"
         ),
     ];
     for line in &lines {

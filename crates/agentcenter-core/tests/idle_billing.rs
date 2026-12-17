@@ -1,7 +1,10 @@
 //! Idle-but-billing signals from Claude transcript metadata: timestamps and
 //! counters only, never prompt or answer text.
 
-use agentcenter_core::cockpit::{Cockpit, IdleBilling, IdleBillingReason, Loops, Thresholds};
+use agentcenter_core::cockpit::{
+    Cockpit, IDLE_SUBAGENT_CAP, IdleBilling, IdleBillingReason, Loops, SUBAGENT_ORPHAN_TTL_MS,
+    Thresholds,
+};
 use agentcenter_core::fixture::TempDir;
 use agentcenter_core::overlay::SessionOverlay;
 use agentcenter_core::overlay::transcript::{Format, Transcripts, civil_from_days};
@@ -66,7 +69,7 @@ fn scheduled(at: u64, payload: &str) -> String {
     )
 }
 
-fn stop_hook(at: u64, output: &str) -> String {
+fn stop_hook_pending(at: u64, output: &str) -> String {
     format!(
         "{{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\
          \"timestamp\":\"{}\",\"hookEvent\":\"Stop\",\"preventedContinuation\":false,\
@@ -75,10 +78,19 @@ fn stop_hook(at: u64, output: &str) -> String {
     )
 }
 
-fn subagent_start(id: &str, at: u64, prompt: &str) -> String {
+fn stop_hook_quiet(at: u64, output: &str) -> String {
+    format!(
+        "{{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\
+         \"timestamp\":\"{}\",\"hookEvent\":\"Stop\",\"preventedContinuation\":false,\
+         \"hasOutput\":false,\"output\":\"{output}\"}}\n",
+        iso(at)
+    )
+}
+
+fn subagent_start(name: &str, id: &str, at: u64, prompt: &str) -> String {
     format!(
         "{{\"type\":\"assistant\",\"timestamp\":\"{}\",\"message\":{{\"role\":\"assistant\",\
-         \"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"Task\",\
+         \"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"{name}\",\
          \"input\":{{\"prompt\":\"{prompt}\"}}}}]}}}}\n",
         iso(at)
     )
@@ -89,6 +101,23 @@ fn subagent_result(id: &str, at: u64, output: &str) -> String {
         "{{\"type\":\"user\",\"timestamp\":\"{}\",\"message\":{{\"role\":\"user\",\
          \"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\",\
          \"content\":\"{output}\"}}]}}}}\n",
+        iso(at)
+    )
+}
+
+fn task_notification(at: u64, text: &str) -> String {
+    format!(
+        "{{\"type\":\"user\",\"timestamp\":\"{}\",\"message\":{{\"role\":\"user\",\
+         \"content\":\"<task-notification>{text}</task-notification>\"}}}}\n",
+        iso(at)
+    )
+}
+
+fn task_notification_block(at: u64, text: &str) -> String {
+    format!(
+        "{{\"type\":\"user\",\"timestamp\":\"{}\",\"message\":{{\"role\":\"user\",\
+         \"content\":[{{\"type\":\"text\",\
+         \"text\":\"<task-notification>{text}</task-notification>\"}}]}}}}\n",
         iso(at)
     )
 }
@@ -143,7 +172,7 @@ fn scheduled_task_fires_are_counted_and_report_their_signal() {
 fn live_subagent_is_counted_until_its_result_arrives() {
     let open = read(&[
         user_prompt(T0, "canary prompt"),
-        subagent_start("agent-1", T0 + 3 * MIN, "canary subagent prompt"),
+        subagent_start("Task", "agent-1", T0 + 3 * MIN, "canary subagent prompt"),
     ]);
     let billing = open.idle.billing(T0 + 4 * MIN).expect("signals observed");
     assert!(billing.active);
@@ -152,7 +181,7 @@ fn live_subagent_is_counted_until_its_result_arrives() {
 
     let closed = read(&[
         user_prompt(T0, "canary prompt"),
-        subagent_start("agent-1", T0 + 3 * MIN, "canary subagent prompt"),
+        subagent_start("Task", "agent-1", T0 + 3 * MIN, "canary subagent prompt"),
         subagent_result("agent-1", T0 + 3 * MIN + 30_000, "canary answer"),
     ]);
     let billing = closed.idle.billing(T0 + 4 * MIN).expect("signals observed");
@@ -167,23 +196,100 @@ fn live_subagent_is_counted_until_its_result_arrives() {
 }
 
 #[test]
-fn live_subagents_are_capped_at_the_tracking_limit() {
+fn agent_and_task_calls_are_both_tracked_and_their_results_close_them() {
+    let u = read(&[
+        user_prompt(T0, "canary prompt"),
+        subagent_start("Agent", "agent-a", T0 + 3 * MIN, "canary agent prompt"),
+        subagent_start("Task", "agent-t", T0 + 3 * MIN, "canary task prompt"),
+    ]);
+    let billing = u.idle.billing(T0 + 4 * MIN).expect("signals observed");
+    assert_eq!(billing.live_subagents, 2);
+
+    let u = read(&[
+        user_prompt(T0, "canary prompt"),
+        subagent_start("Agent", "agent-a", T0 + 3 * MIN, "canary agent prompt"),
+        subagent_start("Task", "agent-t", T0 + 3 * MIN, "canary task prompt"),
+        subagent_result("agent-a", T0 + 3 * MIN + 30_000, "canary answer"),
+    ]);
+    let billing = u.idle.billing(T0 + 4 * MIN).expect("signals observed");
+    assert_eq!(billing.live_subagents, 1);
+}
+
+#[test]
+fn live_subagents_are_capped_by_evicting_the_oldest_entry() {
     let mut lines = vec![user_prompt(T0, "canary prompt")];
     for i in 0..300 {
-        lines.push(subagent_start(&format!("agent-{i}"), T0 + 3 * MIN, "x"));
+        lines.push(subagent_start(
+            "Task",
+            &format!("agent-{i}"),
+            T0 + 3 * MIN,
+            "x",
+        ));
     }
     let billing = read(&lines).idle.billing(T0 + 4 * MIN).unwrap();
+    assert_eq!(billing.live_subagents, IDLE_SUBAGENT_CAP as u32);
+
+    let mut newest_closed = lines.clone();
+    newest_closed.push(subagent_result(
+        "agent-299",
+        T0 + 3 * MIN + 30_000,
+        "closed",
+    ));
+    let billing = read(&newest_closed).idle.billing(T0 + 4 * MIN).unwrap();
     assert_eq!(
         billing.live_subagents,
-        agentcenter_core::cockpit::IDLE_SUBAGENT_CAP as u32
+        IDLE_SUBAGENT_CAP as u32 - 1,
+        "the newest call is tracked and its result closes it"
     );
+
+    let mut evicted = lines.clone();
+    evicted.push(subagent_result("agent-0", T0 + 3 * MIN + 30_000, "evicted"));
+    let billing = read(&evicted).idle.billing(T0 + 4 * MIN).unwrap();
+    assert_eq!(
+        billing.live_subagents, IDLE_SUBAGENT_CAP as u32,
+        "an evicted call's result changes nothing"
+    );
+}
+
+#[test]
+fn orphaned_subagents_expire_after_the_ttl() {
+    let lines = vec![
+        user_prompt(T0, "canary prompt"),
+        subagent_start("Agent", "agent-1", T0 + 3 * MIN, "canary prompt"),
+    ];
+    let u = read(&lines);
+    let fresh = u.idle.billing(T0 + 4 * MIN).unwrap();
+    assert_eq!(fresh.live_subagents, 1);
+
+    let orphan = u
+        .idle
+        .billing(T0 + 3 * MIN + SUBAGENT_ORPHAN_TTL_MS + 1)
+        .unwrap();
+    assert_eq!(orphan.live_subagents, 0);
+    assert!(!orphan.active);
+    assert!(orphan.reasons.is_empty());
+}
+
+#[test]
+fn a_normal_turn_with_its_reply_is_not_billing_after_the_quiet_threshold() {
+    let u = read(&[
+        user_prompt(T0, "canary prompt"),
+        assistant("r1", T0 + 10_000),
+    ]);
+    let billing = u.idle.billing(T0 + 3 * MIN).expect("signals observed");
+    assert!(!billing.active);
+    assert!(billing.reasons.is_empty());
+    assert_eq!(billing.requests_since_user_prompt, 1);
+    assert_eq!(billing.requests_per_min, 0.0);
+    assert_eq!(billing.since_last_user_prompt_ms, Some(3 * MIN));
 }
 
 #[test]
 fn stop_hook_continuations_are_counted_and_report_their_signal() {
     let u = read(&[
         user_prompt(T0, "canary prompt"),
-        stop_hook(T0 + 10 * MIN, "canary hook output"),
+        stop_hook_pending(T0 + 10 * MIN, "canary hook output"),
+        assistant("r1", T0 + 10 * MIN + 500),
     ]);
     let billing = u
         .idle
@@ -193,7 +299,10 @@ fn stop_hook_continuations_are_counted_and_report_their_signal() {
     assert_eq!(billing.stop_hook_continuations, 1);
     assert_eq!(
         billing.reasons,
-        vec![IdleBillingReason::StopHookContinuation]
+        vec![
+            IdleBillingReason::BackgroundRequests,
+            IdleBillingReason::StopHookContinuation
+        ]
     );
 
     let prevented = read(&[
@@ -203,7 +312,62 @@ fn stop_hook_continuations_are_counted_and_report_their_signal() {
             .to_string(),
     ]);
     let billing = prevented.idle.billing(T0 + 10 * MIN).unwrap();
+    assert_eq!(billing.stop_hook_continuations, 1);
+}
+
+#[test]
+fn a_normal_stop_hook_summary_is_never_a_continuation() {
+    let u = read(&[
+        user_prompt(T0, "canary prompt"),
+        stop_hook_quiet(T0 + 10 * MIN, "canary hook output"),
+    ]);
+    let billing = u
+        .idle
+        .billing(T0 + 10 * MIN + 1_000)
+        .expect("signals observed");
+    assert!(!billing.active);
     assert_eq!(billing.stop_hook_continuations, 0);
+    assert!(billing.reasons.is_empty());
+
+    let only = read(&[stop_hook_quiet(T0 + 10 * MIN, "canary hook output")]);
+    assert!(only.idle.billing(T0 + 11 * MIN).is_none());
+}
+
+#[test]
+fn a_stop_hook_summary_with_output_waits_for_the_request_it_caused() {
+    let u = read(&[
+        user_prompt(T0, "canary prompt"),
+        stop_hook_pending(T0 + 10 * MIN, "canary hook output"),
+    ]);
+    let billing = u.idle.billing(T0 + 11 * MIN).unwrap();
+    assert_eq!(billing.stop_hook_continuations, 0);
+
+    let prompted = read(&[
+        user_prompt(T0, "canary prompt"),
+        stop_hook_pending(T0 + 10 * MIN, "canary hook output"),
+        user_prompt(T0 + 10 * MIN + 100, "next prompt"),
+        assistant("r1", T0 + 10 * MIN + 200),
+    ]);
+    let billing = prompted.idle.billing(T0 + 10 * MIN + 1_000).unwrap();
+    assert_eq!(billing.stop_hook_continuations, 0);
+}
+
+#[test]
+fn a_task_notification_does_not_reset_the_human_prompt() {
+    let u = read(&[
+        user_prompt(T0, "canary prompt"),
+        task_notification(T0 + 5 * MIN, CANARY),
+        task_notification_block(T0 + 6 * MIN, CANARY),
+        assistant("r1", T0 + 7 * MIN),
+    ]);
+    assert_eq!(u.idle.last_user_prompt_ms, Some(T0));
+    let billing = u.idle.billing(T0 + 8 * MIN).expect("signals observed");
+    assert!(billing.active);
+    assert_eq!(billing.reasons, vec![IdleBillingReason::BackgroundRequests]);
+    assert_eq!(billing.since_last_user_prompt_ms, Some(8 * MIN));
+    assert!(!format!("{u:?}").contains(CANARY));
+    let tokens = u.tokens(Format::Claude).unwrap();
+    assert!(!format!("{tokens:?}").contains(CANARY));
 }
 
 #[test]
@@ -321,6 +485,22 @@ fn older_snapshots_and_unknown_reasons_still_deserialize() {
 }
 
 #[test]
+fn idle_billing_reasons_accept_any_json_value() {
+    let reasons: Vec<IdleBillingReason> =
+        serde_json::from_str(r#"["background_requests","future_reason",42,{"v":1},null]"#).unwrap();
+    assert_eq!(
+        reasons,
+        vec![
+            IdleBillingReason::BackgroundRequests,
+            IdleBillingReason::Unknown,
+            IdleBillingReason::Unknown,
+            IdleBillingReason::Unknown,
+            IdleBillingReason::Unknown
+        ]
+    );
+}
+
+#[test]
 fn message_content_never_reaches_debug_or_json() {
     let lines = [
         user_prompt(T0, CANARY),
@@ -331,9 +511,12 @@ fn message_content_never_reaches_debug_or_json() {
             iso(T0 + MIN)
         ),
         scheduled(T0 + 2 * MIN, CANARY),
-        stop_hook(T0 + 3 * MIN, CANARY),
-        subagent_start("agent-1", T0 + 4 * MIN, CANARY),
-        subagent_result("agent-1", T0 + 5 * MIN, CANARY),
+        stop_hook_pending(T0 + 3 * MIN, CANARY),
+        task_notification(T0 + 3 * MIN + 30_000, CANARY),
+        task_notification_block(T0 + 3 * MIN + 31_000, CANARY),
+        subagent_start("Agent", "agent-1", T0 + 4 * MIN, CANARY),
+        subagent_result("agent-1", T0 + 4 * MIN + 30_000, CANARY),
+        subagent_start("Task", "agent-2", T0 + 4 * MIN + 40_000, CANARY),
     ];
     let (_t, path) = write(&lines);
     assert!(std::fs::read_to_string(&path).unwrap().contains(CANARY));

@@ -30,6 +30,10 @@ use serde::{Deserialize, Deserializer};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+/// Prefix of the `user` lines Claude injects when a background agent finishes;
+/// such a line is not a human prompt.
+const TASK_NOTIFICATION_PREFIX: &str = "<task-notification>";
+
 #[derive(Deserialize)]
 struct Line {
     #[serde(rename = "type", default, deserialize_with = "lenient::string")]
@@ -76,6 +80,8 @@ struct Line {
     prevented_continuation: bool,
     #[serde(rename = "hasOutput", default, deserialize_with = "lenient::boolean")]
     has_output: bool,
+    #[serde(default, deserialize_with = "lenient::string")]
+    decision: Option<String>,
 }
 
 /// Numeros de `compactMetadata`; nenhum texto passa por aqui.
@@ -134,18 +140,10 @@ fn content<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Block>, D::Error> {
             Ok(out)
         }
         fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
-            Ok(if v.is_empty() {
-                Vec::new()
-            } else {
-                vec![Block::prompt()]
-            })
+            Ok(string_marker(v))
         }
         fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
-            Ok(if v.is_empty() {
-                Vec::new()
-            } else {
-                vec![Block::prompt()]
-            })
+            Ok(string_marker(&v))
         }
         fn visit_map<A: serde::de::MapAccess<'de>>(
             self,
@@ -179,6 +177,69 @@ fn content<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Block>, D::Error> {
     d.deserialize_any(Content)
 }
 
+/// A string `content` as a marker block: an injected task notification or a
+/// human prompt. No text is kept.
+fn string_marker(v: &str) -> Vec<Block> {
+    if v.is_empty() {
+        Vec::new()
+    } else if v.trim_start().starts_with(TASK_NOTIFICATION_PREFIX) {
+        vec![Block::notification()]
+    } else {
+        vec![Block::prompt()]
+    }
+}
+
+/// A text that starts with [`TASK_NOTIFICATION_PREFIX`], reduced to that one
+/// boolean during parsing so the text never reaches a `String` field.
+fn task_notification<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    struct Prefix;
+    impl<'de> Visitor<'de> for Prefix {
+        type Value = bool;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("any value")
+        }
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(v.trim_start().starts_with(TASK_NOTIFICATION_PREFIX))
+        }
+        fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+            self.visit_str(&v)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<Self::Value, A::Error> {
+            while s.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut m: A,
+        ) -> Result<Self::Value, A::Error> {
+            while m
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(false)
+        }
+    }
+    d.deserialize_any(Prefix)
+}
+
 /// Bloco de `message.content`: o tipo, os ids e nome e argumentos (em hash).
 #[derive(Deserialize)]
 struct Block {
@@ -192,6 +253,8 @@ struct Block {
     id: Option<u64>,
     #[serde(default, deserialize_with = "lenient::hash")]
     tool_use_id: Option<u64>,
+    #[serde(rename = "text", default, deserialize_with = "task_notification")]
+    task_notification: bool,
 }
 
 impl Block {
@@ -204,6 +267,16 @@ impl Block {
             kind: Some("text".to_owned()),
             id: None,
             tool_use_id: None,
+            task_notification: false,
+        }
+    }
+
+    /// Marker of a `user` line that starts with a task notification: not a
+    /// human prompt, and no text is kept.
+    fn notification() -> Self {
+        Self {
+            kind: Some("task_notification".to_owned()),
+            ..Self::prompt()
         }
     }
 }
@@ -292,22 +365,42 @@ fn scheduled_fire(d: &Line) -> bool {
         || d.origin.as_deref() == Some("scheduled_task")
 }
 
-/// A Stop-hook continuation: the hook summary, the explicit continuation
-/// subtype, or a `Stop` event that was not prevented (or produced output).
-fn stop_hook_continuation(d: &Line) -> bool {
-    if d.kind.as_deref() == Some("system")
-        && matches!(
-            d.subtype.as_deref(),
-            Some("stop_hook_summary" | "stop_hook_continuation")
-        )
+/// What a line says about a Stop-hook continuation: counted now, waiting for
+/// the assistant request it caused, or nothing.
+enum StopHookSignal {
+    Immediate,
+    Pending,
+    None,
+}
+
+/// A normal turn end carries a `stop_hook_summary` with no output and no
+/// block, so it is not a continuation: only an explicit continuation, a Stop
+/// hook that blocked the stop, or a summary with output that a later assistant
+/// request follows counts.
+fn stop_hook_signal(d: &Line) -> StopHookSignal {
+    if d.kind.as_deref() == Some("system") && d.subtype.as_deref() == Some("stop_hook_continuation")
     {
-        return true;
+        return StopHookSignal::Immediate;
     }
-    d.hook_event.as_deref() == Some("Stop") && (!d.prevented_continuation || d.has_output)
+    let stop_event = d.hook_event.as_deref() == Some("Stop")
+        || (d.kind.as_deref() == Some("system")
+            && d.subtype.as_deref() == Some("stop_hook_summary"));
+    if !stop_event {
+        return StopHookSignal::None;
+    }
+    if d.prevented_continuation || d.decision.as_deref() == Some("block") {
+        return StopHookSignal::Immediate;
+    }
+    if d.has_output {
+        StopHookSignal::Pending
+    } else {
+        StopHookSignal::None
+    }
 }
 
 /// A `user` line that is an actual human prompt: not metadata, not a compact
-/// summary, not a scheduled or hook injection, and not a tool result alone.
+/// summary, not a scheduled or hook injection, not an injected task
+/// notification, and not a tool result alone.
 fn human_prompt(d: &Line, m: &Message) -> bool {
     if d.is_meta
         || d.is_compact_summary
@@ -316,9 +409,10 @@ fn human_prompt(d: &Line, m: &Message) -> bool {
     {
         return false;
     }
-    m.content
-        .iter()
-        .any(|b| b.kind.as_deref() != Some("tool_result"))
+    m.content.iter().any(|b| {
+        let kind = b.kind.as_deref();
+        kind != Some("tool_result") && kind != Some("task_notification") && !b.task_notification
+    })
 }
 
 /// A tool call that spawns a subagent (`Agent` or `Task`).
@@ -335,8 +429,10 @@ pub fn feed(line: &[u8], u: &mut Usage) {
     if scheduled_fire(&d) {
         u.idle.scheduled_fire(at);
     }
-    if stop_hook_continuation(&d) {
-        u.idle.stop_hook(at);
+    match stop_hook_signal(&d) {
+        StopHookSignal::Immediate => u.idle.stop_hook(at),
+        StopHookSignal::Pending => u.idle.stop_hook_pending(at),
+        StopHookSignal::None => {}
     }
     match d.kind.as_deref() {
         Some("system") if d.subtype.as_deref() == Some("compact_boundary") => {
@@ -384,7 +480,7 @@ pub fn feed(line: &[u8], u: &mut Usage) {
         if b.kind.as_deref() == Some("tool_use") {
             u.tools.called(b.id, at);
             if subagent_call(b.name) {
-                u.subagent_started(b.id);
+                u.subagent_started(b.id, at);
             }
             if let Some(k) = tools::call_key(b.name, b.input, Empty::Object) {
                 u.tools.repeated(k);
@@ -398,6 +494,7 @@ pub fn feed(line: &[u8], u: &mut Usage) {
     {
         u.last_request = d.request_id;
         u.requests = u.requests.saturating_add(1);
+        u.idle.stop_hook_confirmed();
         u.idle.request(at);
         u.input = u.input.saturating_add(t.input_tokens);
         u.cache_write = u.cache_write.saturating_add(t.cache_creation_input_tokens);

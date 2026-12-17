@@ -185,9 +185,19 @@ pub const IDLE_USER_THRESHOLD_MS: u64 = 120_000;
 pub const RECENT_BILLING_WINDOW_MS: u64 = 300_000;
 /// Request timestamps kept per transcript for the trailing rate.
 pub const IDLE_REQUEST_RING: usize = 64;
-/// Subagent calls tracked at once; a start past this cap is not counted as
-/// live, so memory stays bounded whatever the transcript holds.
+/// Subagent calls tracked at once; a start past this cap evicts the oldest
+/// entry, so memory stays bounded whatever the transcript holds.
 pub const IDLE_SUBAGENT_CAP: usize = 256;
+/// An open subagent call older than this is an orphan left by a crash or a
+/// lost result, and stops counting as live, in ms.
+pub const SUBAGENT_ORPHAN_TTL_MS: u64 = 3_600_000;
+
+/// An open subagent call: the hash of its tool-use id and when it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct OpenSubagent {
+    id: u64,
+    started_ms: u64,
+}
 
 /// Metadata-only inputs of [`IdleBilling`], accumulated from transcript lines.
 ///
@@ -211,12 +221,19 @@ pub struct IdleSignals {
     pub scheduled_task_fires: u32,
     /// Timestamp of the last scheduled task fire.
     pub last_scheduled_fire_ms: Option<u64>,
-    /// Subagent calls started without a matching result yet.
-    pub live_subagents: u32,
+    /// Open `Agent`/`Task` calls, oldest first.
+    subagents: [OpenSubagent; IDLE_SUBAGENT_CAP],
+    /// Valid entries in `subagents`.
+    subagent_len: u32,
     /// Stop-hook continuations seen in the transcript.
     pub stop_hook_continuations: u32,
     /// Timestamp of the last Stop-hook continuation.
     pub last_stop_hook_ms: Option<u64>,
+    /// A Stop-hook summary that produced output, waiting for the assistant
+    /// request it may have caused.
+    pending_stop_hook: bool,
+    /// Timestamp of that summary.
+    pending_stop_hook_ms: Option<u64>,
 }
 
 impl Default for IdleSignals {
@@ -229,9 +246,12 @@ impl Default for IdleSignals {
             request_next: 0,
             scheduled_task_fires: 0,
             last_scheduled_fire_ms: None,
-            live_subagents: 0,
+            subagents: [OpenSubagent::default(); IDLE_SUBAGENT_CAP],
+            subagent_len: 0,
             stop_hook_continuations: 0,
             last_stop_hook_ms: None,
+            pending_stop_hook: false,
+            pending_stop_hook_ms: None,
         }
     }
 }
@@ -244,6 +264,8 @@ impl IdleSignals {
         self.requests_since_user_prompt = 0;
         self.request_len = 0;
         self.request_next = 0;
+        self.pending_stop_hook = false;
+        self.pending_stop_hook_ms = None;
     }
 
     /// A counted request at `at_ms`; a request without a timestamp still
@@ -275,20 +297,70 @@ impl IdleSignals {
         if let Some(at) = at_ms {
             self.last_stop_hook_ms = Some(at);
         }
+        self.pending_stop_hook = false;
+        self.pending_stop_hook_ms = None;
     }
 
-    /// A subagent call started and still open.
-    pub fn subagent_started(&mut self) {
-        self.live_subagents = self.live_subagents.saturating_add(1);
+    /// A Stop-hook summary that produced output at `at_ms`: it counts only if
+    /// an assistant request follows before the next human prompt.
+    pub fn stop_hook_pending(&mut self, at_ms: Option<u64>) {
+        self.pending_stop_hook = true;
+        self.pending_stop_hook_ms = at_ms;
+    }
+
+    /// The assistant request a pending Stop-hook summary may have caused.
+    pub fn stop_hook_confirmed(&mut self) {
+        if !self.pending_stop_hook {
+            return;
+        }
+        let at = self.pending_stop_hook_ms.take();
+        self.stop_hook(at);
+    }
+
+    /// A subagent call started and still open. Past [`IDLE_SUBAGENT_CAP`] the
+    /// oldest entry leaves, so the tracker never stops seeing new calls. A
+    /// call without a timestamp stays live until its result arrives, since
+    /// there is no clock to expire it against.
+    pub fn subagent_started(&mut self, id: Option<u64>, at_ms: Option<u64>) {
+        let Some(id) = id else {
+            return;
+        };
+        let len = self.subagent_len as usize;
+        if self.subagents[..len].iter().any(|s| s.id == id) {
+            return;
+        }
+        let call = OpenSubagent {
+            id,
+            started_ms: at_ms.unwrap_or(u64::MAX),
+        };
+        if len == IDLE_SUBAGENT_CAP {
+            self.subagents.copy_within(1..len, 0);
+            self.subagents[len - 1] = call;
+        } else {
+            self.subagents[len] = call;
+            self.subagent_len = self.subagent_len.saturating_add(1);
+        }
     }
 
     /// A subagent call whose result arrived.
-    pub fn subagent_finished(&mut self) {
-        self.live_subagents = self.live_subagents.saturating_sub(1);
+    pub fn subagent_finished(&mut self, id: u64) {
+        let len = self.subagent_len as usize;
+        if let Some(i) = self.subagents[..len].iter().position(|s| s.id == id) {
+            self.subagents.copy_within(i + 1..len, i);
+            self.subagent_len = self.subagent_len.saturating_sub(1);
+        }
     }
 
-    /// Requests in the trailing [`RECENT_BILLING_WINDOW_MS`] up to `now_ms`.
-    fn recent_requests(&self, now_ms: u64) -> u32 {
+    /// Open subagent calls younger than [`SUBAGENT_ORPHAN_TTL_MS`].
+    fn live_subagents(&self, now_ms: u64) -> u32 {
+        self.subagents[..self.subagent_len as usize]
+            .iter()
+            .filter(|s| now_ms.saturating_sub(s.started_ms) <= SUBAGENT_ORPHAN_TTL_MS)
+            .count() as u32
+    }
+
+    /// Requests inside the billing window from `window_start_ms` to `now_ms`.
+    fn recent_requests(&self, window_start_ms: u64, now_ms: u64) -> u32 {
         let ring = IDLE_REQUEST_RING as u32;
         let start = self
             .request_next
@@ -298,7 +370,7 @@ impl IdleSignals {
         (0..self.request_len)
             .filter(|i| {
                 let at = self.request_times[((start + i) % ring) as usize];
-                at <= now_ms && now_ms.saturating_sub(at) <= RECENT_BILLING_WINDOW_MS
+                at >= window_start_ms && at <= now_ms
             })
             .count() as u32
     }
@@ -309,15 +381,19 @@ impl IdleSignals {
     /// A request, scheduled fire, live subagent or Stop hook counts as
     /// background only when no human prompt landed in the last
     /// [`IDLE_USER_THRESHOLD_MS`]. A signal is recent inside
-    /// [`RECENT_BILLING_WINDOW_MS`]; a live subagent counts while it is open,
-    /// whatever the clock says. `requests_per_min` is the count of the last
-    /// five minutes divided by five, and is 0.0 while a human is active.
+    /// [`RECENT_BILLING_WINDOW_MS`]; a live subagent counts while it is open
+    /// and younger than [`SUBAGENT_ORPHAN_TTL_MS`], whatever the clock says.
+    /// A request inside the window counts only from
+    /// `prompt + IDLE_USER_THRESHOLD` on, so the replies of the turn that just
+    /// ended are not background spend. `requests_per_min` divides the count by
+    /// the effective window, and is 0.0 while a human is active.
     pub fn billing(&self, now_ms: u64) -> Option<IdleBilling> {
+        let live_subagents = self.live_subagents(now_ms);
         let observed = self.last_user_prompt_ms.is_some()
             || self.requests_since_user_prompt > 0
             || self.request_len > 0
             || self.scheduled_task_fires > 0
-            || self.live_subagents > 0
+            || live_subagents > 0
             || self.stop_hook_continuations > 0;
         if !observed {
             return None;
@@ -326,7 +402,17 @@ impl IdleSignals {
             self.last_user_prompt_ms.map(|at| now_ms.saturating_sub(at));
         let human_recent =
             since_last_user_prompt_ms.is_some_and(|elapsed| elapsed < IDLE_USER_THRESHOLD_MS);
-        let recent = self.recent_requests(now_ms);
+        let trailing_start_ms = now_ms.saturating_sub(RECENT_BILLING_WINDOW_MS);
+        let window_start_ms = match self.last_user_prompt_ms {
+            Some(prompt_ms) => {
+                trailing_start_ms.max(prompt_ms.saturating_add(IDLE_USER_THRESHOLD_MS))
+            }
+            None => trailing_start_ms,
+        };
+        let recent = self.recent_requests(window_start_ms, now_ms);
+        let window_ms = now_ms
+            .saturating_sub(window_start_ms)
+            .min(RECENT_BILLING_WINDOW_MS);
         let scheduled_recent = self
             .last_scheduled_fire_ms
             .is_some_and(|at| now_ms.saturating_sub(at) <= RECENT_BILLING_WINDOW_MS);
@@ -341,17 +427,17 @@ impl IdleSignals {
             if scheduled_recent {
                 reasons.push(IdleBillingReason::ScheduledTaskFire);
             }
-            if self.live_subagents > 0 {
+            if live_subagents > 0 {
                 reasons.push(IdleBillingReason::LiveSubagents);
             }
             if stop_recent {
                 reasons.push(IdleBillingReason::StopHookContinuation);
             }
         }
-        let requests_per_min = if human_recent || recent == 0 {
+        let requests_per_min = if human_recent || recent == 0 || window_ms == 0 {
             0.0
         } else {
-            recent as f64 * 60_000.0 / RECENT_BILLING_WINDOW_MS as f64
+            recent as f64 * 60_000.0 / window_ms as f64
         };
         Some(IdleBilling {
             active: !reasons.is_empty(),
@@ -359,7 +445,7 @@ impl IdleSignals {
             requests_since_user_prompt: self.requests_since_user_prompt,
             requests_per_min,
             scheduled_task_fires: self.scheduled_task_fires,
-            live_subagents: self.live_subagents,
+            live_subagents,
             stop_hook_continuations: self.stop_hook_continuations,
             reasons,
         })
@@ -423,14 +509,64 @@ impl<'de> Deserialize<'de> for IdleBillingReason {
     where
         D: Deserializer<'de>,
     {
-        let raw = String::deserialize(deserializer)?;
-        Ok(match raw.as_str() {
-            "background_requests" => Self::BackgroundRequests,
-            "scheduled_task_fire" => Self::ScheduledTaskFire,
-            "live_subagents" => Self::LiveSubagents,
-            "stop_hook_continuation" => Self::StopHookContinuation,
-            _ => Self::Unknown,
-        })
+        struct Reason;
+        impl<'de> serde::de::Visitor<'de> for Reason {
+            type Value = IdleBillingReason;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an idle billing reason or any other JSON value")
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(match value {
+                    "background_requests" => IdleBillingReason::BackgroundRequests,
+                    "scheduled_task_fire" => IdleBillingReason::ScheduledTaskFire,
+                    "live_subagents" => IdleBillingReason::LiveSubagents,
+                    "stop_hook_continuation" => IdleBillingReason::StopHookContinuation,
+                    _ => IdleBillingReason::Unknown,
+                })
+            }
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+                self.visit_str(&value)
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(IdleBillingReason::Unknown)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(IdleBillingReason::Unknown)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(IdleBillingReason::Unknown)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(IdleBillingReason::Unknown)
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(IdleBillingReason::Unknown)
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(IdleBillingReason::Unknown)
+            }
+            fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+                IdleBillingReason::deserialize(d)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(IdleBillingReason::Unknown)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(IdleBillingReason::Unknown)
+            }
+        }
+        deserializer.deserialize_any(Reason)
     }
 }
 
