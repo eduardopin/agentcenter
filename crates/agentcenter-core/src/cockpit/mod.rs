@@ -27,7 +27,9 @@ pub mod spend;
 
 pub use handoff::{Handoff, HandoffIndex, latest_handoff};
 pub use session::{
-    Cockpit, CompactionQuality, CompactionTrigger, Loops, TTL_1H_MS, TTL_5M_MS, Tokens, clean_name,
+    Cockpit, CompactionQuality, CompactionTrigger, IDLE_REQUEST_RING, IDLE_SUBAGENT_CAP,
+    IDLE_USER_THRESHOLD_MS, IdleBilling, IdleBillingReason, IdleSignals, Loops,
+    RECENT_BILLING_WINDOW_MS, SUBAGENT_ORPHAN_TTL_MS, TTL_1H_MS, TTL_5M_MS, Tokens, clean_name,
 };
 pub use spend::{SPEND_WINDOW_MIN, SpendWindow};
 

@@ -92,7 +92,8 @@ pub mod tools;
 
 use super::{HerdrOverlay, Overlay, OverlayStatus, SessionOverlay};
 use crate::cockpit::{
-    self, Cockpit, CompactionQuality, HandoffIndex, Loops, SpendWindow, Thresholds, Tokens,
+    self, Cockpit, CompactionQuality, HandoffIndex, IdleSignals, Loops, SpendWindow, Thresholds,
+    Tokens,
 };
 use crate::procfs::stat::parse_stat;
 use crate::procfs::system::start_epoch_ms;
@@ -279,6 +280,8 @@ pub struct Usage {
     /// and whether its dropped tokens still have to be added (the metadata
     /// carried no `cumulativeDroppedTokens`).
     pub(crate) compact_pending: Option<(u64, bool)>,
+    /// Claude: timestamps and counters of the idle-but-billing signals.
+    pub idle: IdleSignals,
 }
 
 impl Usage {
@@ -324,6 +327,18 @@ impl Usage {
         if let Some(id) = id.filter(|id| valid_session_id(id)) {
             self.session_id = Some(id);
         }
+    }
+
+    /// A subagent call (hash of its tool-use id, and when it started) that is
+    /// still open; [`IdleSignals::subagent_started`] owns the cap and the
+    /// orphan expiry.
+    pub(crate) fn subagent_started(&mut self, id: Option<u64>, at_ms: Option<u64>) {
+        self.idle.subagent_started(id, at_ms);
+    }
+
+    /// Result of a subagent call; an id of another tool changes nothing.
+    pub(crate) fn subagent_finished(&mut self, id: u64) {
+        self.idle.subagent_finished(id);
     }
 
     /// Horario da linha (tambem devolvido, para a tool call da linha).
@@ -397,6 +412,7 @@ impl Usage {
             requests: self.requests,
             cost_usd: self.cost_usd,
             compaction,
+            idle: self.idle,
         })
     }
 
@@ -755,6 +771,46 @@ pub(crate) mod lenient {
 
     pub fn number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
         d.deserialize_any(Num)
+    }
+
+    struct Bool;
+    impl<'de> Visitor<'de> for Bool {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("any value")
+        }
+        fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, m: A) -> Result<Self::Value, A::Error> {
+            drain_map(m).map(|()| false)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, s: A) -> Result<Self::Value, A::Error> {
+            drain_seq(s).map(|()| false)
+        }
+    }
+
+    /// A JSON boolean as `bool`; any other type is `false`.
+    pub fn boolean<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+        d.deserialize_any(Bool)
     }
 
     /// Numero ausente ou de outro tipo conta 0, como `u.get(k, 0)`.
@@ -1517,7 +1573,7 @@ impl Transcripts {
                 });
                 let handoff = handoff.as_ref().map(|(n, age)| (n.as_str(), *age));
                 let loops = st.meta.loops.unwrap_or_default();
-                Cockpit::compute_with_loops(&self.thresholds, &t, loops, idle, handoff)
+                Cockpit::compute_with_loops_at(&self.thresholds, &t, loops, idle, handoff, now_ms())
             });
         }
         Some(&st.meta)
