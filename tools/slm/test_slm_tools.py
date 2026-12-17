@@ -135,9 +135,38 @@ class ScrubTests(unittest.TestCase):
                 self.assertNotIn("hunter2", out)
                 self.assertIn("REDACTED", out)
 
+    def test_keeps_mysql_command_and_user_flags(self):
+        out = scrub_module.scrub("mysqldump -u root -psecret db")
+        self.assertTrue(out.startswith("mysqldump -u root -p<REDACTED"), out)
+        self.assertTrue(out.endswith(" db"), out)
+
     def test_keeps_mysql_port_flag(self):
         text = "mysql -P3306 -u root"
         self.assertEqual(scrub_module.scrub(text), text)
+
+    def test_redacts_headless_key_with_trailing_whitespace(self):
+        line = "MIIE" + "A" * 60
+        text = "  │ " + line + "  \t\n  │ " + line + "\t\n-----END PRIVATE KEY-----\n"
+        out = scrub_module.scrub(text)
+        self.assertNotIn(line, out)
+        self.assertIn("REDACTED", out)
+
+    def test_redacts_headless_key_with_short_final_line(self):
+        line = "MIIE" + "A" * 60
+        text = line + "\n" + line + "\nAbC=\n-----END PRIVATE KEY-----\n"
+        out = scrub_module.scrub(text)
+        self.assertNotIn(line, out)
+        self.assertNotIn("AbC=", out)
+        self.assertIn("REDACTED", out)
+
+    def test_full_pem_block_preserves_surrounding_text(self):
+        line = "MIIE" + "A" * 60
+        text = "before\n-----BEGIN PRIVATE KEY-----\n" + line + "\n-----END PRIVATE KEY-----\nafter\n"
+        out = scrub_module.scrub(text)
+        self.assertIn("before\n", out)
+        self.assertIn("\nafter\n", out)
+        self.assertNotIn(line, out)
+        self.assertNotIn("BEGIN PRIVATE KEY", out)
 
     def test_long_certificate_body_is_not_key_material(self):
         body = "\n".join(["QUJD" * 16] * 40) + "\n-----END CERTIFICATE-----\n"

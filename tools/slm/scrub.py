@@ -14,6 +14,7 @@ import sys
 PRIVATE_KEY_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 PRIVATE_KEY_END_LINE = re.compile(r"(?m)^[^\n]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
 BASE64_TAIL = re.compile(r"[A-Za-z0-9+/=]{16,76}\Z")
+BASE64_TAIL_SHORT = re.compile(r"[A-Za-z0-9+/=]{4,76}\Z")
 KEY_PLACEHOLDER = "<REDACTED:PRIVATE_KEY>"
 
 RULES = [
@@ -37,8 +38,8 @@ RULES = [
     ("CLI_SECRET", re.compile(r"(?i)(--(?:password|passwd|token|api[-_]?key|secret|account[-_]?key)\s+)(\S+)")),
     ("CLI_P", re.compile(r"(?<!\S)(-p\s+)(?=\S*[0-9])\S{10,}")),
     ("CLI_P_ATTACHED", re.compile(
-        r"\b(?:mysql(?:dump|admin|import|check|show)?|mariadb(?:-dump)?|mongo(?:sh|dump|restore|export|import)?)"
-        r"\b[^\n]*?(?<!\S)(-p)([^\s=]{2,})")),
+        r"(\b(?:mysql(?:dump|admin|import|check|show)?|mariadb(?:-dump)?|mongo(?:sh|dump|restore|export|import)?)"
+        r"\b[^\n]*?(?<!\S)-p)([^\s=]{2,})")),
     ("ENV_SECRET", re.compile(r"\b([A-Z][A-Z0-9_]{2,}=)([A-Za-z0-9+/_\-]{24,}={0,2})(?=\s|$|['\"])")),
     ("URL_CREDS", re.compile(r"(://[^/\s:@]+:)[^/\s@]{3,}(@)")),
     ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")),
@@ -60,9 +61,18 @@ def _line_ending(line: str) -> str:
     return line[len(line.rstrip("\r\n")):]
 
 
+def _base64_body(line: str) -> str:
+    return line.rstrip(" \t\r\n").rstrip("│|").rstrip(" \t")
+
+
 def _has_base64_tail(line: str) -> bool:
-    body = line.rstrip("\r\n")
+    body = _base64_body(line)
     return bool(body) and BASE64_TAIL.search(body) is not None
+
+
+def _has_short_base64_tail(line: str) -> bool:
+    body = _base64_body(line)
+    return bool(body) and BASE64_TAIL_SHORT.search(body) is not None
 
 
 def _redact_headless_private_keys(text: str) -> str:
@@ -73,6 +83,11 @@ def _redact_headless_private_keys(text: str) -> str:
         if _has_base64_tail(line):
             if run_start is None:
                 run_start = index
+            continue
+        if (run_start is not None
+                and _has_short_base64_tail(line)
+                and index + 1 < len(lines)
+                and PRIVATE_KEY_END.search(lines[index + 1])):
             continue
         if run_start is not None:
             if PRIVATE_KEY_END.search(line):
@@ -88,8 +103,13 @@ def _redact_headless_private_keys(text: str) -> str:
 
 
 def scrub(text: str) -> str:
+    for name, rx in RULES:
+        if name == "PRIVATE_KEY":
+            text = rx.sub("<REDACTED:%s>" % name, text)
     text = _redact_headless_private_keys(text)
     for name, rx in RULES:
+        if name == "PRIVATE_KEY":
+            continue
         if name in PREFIX_RULES:
             text = rx.sub(lambda m: m.group(1) + "<REDACTED:%s>" % name, text)
         elif name == "URL_CREDS":

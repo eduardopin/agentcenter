@@ -218,6 +218,26 @@ class TeacherGateTest(unittest.TestCase):
                 self.assertNotIn(leak, out)
                 self.assertIn("REDACTED", out)
 
+    def test_scrub_full_pem_block_preserves_surrounding_text(self):
+        line = "MIIE" + "A" * 60
+        text = "before\n-----BEGIN PRIVATE KEY-----\n" + line + "\n-----END PRIVATE KEY-----\nafter\n"
+        out = scrub_module.scrub(text)
+        self.assertIn("before\n", out)
+        self.assertIn("\nafter\n", out)
+        self.assertNotIn(line, out)
+        self.assertNotIn("BEGIN PRIVATE KEY", out)
+
+    def test_scrub_headless_key_with_trailing_whitespace_and_short_tail(self):
+        line = "MIIE" + "A" * 60
+        trailing = line + "  \t\n" + line + "\t\n-----END PRIVATE KEY-----\n"
+        short = line + "\n" + line + "\nAbC=\n-----END PRIVATE KEY-----\n"
+        for text in (trailing, short):
+            with self.subTest(text=text):
+                out = scrub_module.scrub(text)
+                self.assertNotIn(line, out)
+                self.assertNotIn("AbC=", out)
+                self.assertIn("REDACTED", out)
+
     def test_scrub_keeps_long_certificate_body_quickly(self):
         body = "\n".join(["QUJD" * 16] * 40) + "\n-----END CERTIFICATE-----\n"
         started = time.perf_counter()
