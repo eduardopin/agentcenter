@@ -49,5 +49,10 @@
       <summary>Theme</summary>
       <description>View > Theme: follow the system style, or force light or dark.</description>
     </key>
+    <key name="slm-read-pane-text" type="b">
+      <default>false</default>
+      <summary>Let the local model read pane text</summary>
+      <description>Off on a fresh install. When on, the tail of the active pane is sent to a loopback model for a local state classification. A non-loopback endpoint is refused before any pane text is read.</description>
+    </key>
   </schema>
 </schemalist>

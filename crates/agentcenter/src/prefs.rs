@@ -23,6 +23,12 @@ pub const KEY_HEIGHT: &str = "window-height";
 pub const KEY_MAXIMIZED: &str = "window-maximized";
 /// Optional: a schema installed before the menu bar has no such key.
 pub const KEY_THEME: &str = "color-scheme";
+/// Optional: a schema installed before the pane-state job has no such key.
+#[allow(dead_code)]
+pub const KEY_SLM_READ_PANE_TEXT: &str = "slm-read-pane-text";
+/// The label of the opt-in switch in the settings page.
+#[allow(dead_code)]
+pub const SLM_READ_PANE_TEXT_LABEL: &str = "Let the local model read pane text";
 
 /// Faixas e padroes do schema, repetidos aqui para o modo sem schema; o teste
 /// `defaults_match_the_schema` confere que nao divergem.
@@ -155,6 +161,32 @@ impl Prefs {
         self.settings.as_ref().filter(|s| {
             s.settings_schema()
                 .is_some_and(|schema| schema.has_key(KEY_THEME))
+        })
+    }
+
+    /// The opt-in switch of the pane-state job. Off without a schema or with one that predates
+    /// the key, which is what a fresh install runs on.
+    #[allow(dead_code)]
+    pub fn slm_read_pane_text(&self) -> bool {
+        self.slm_settings()
+            .is_some_and(|s| s.boolean(KEY_SLM_READ_PANE_TEXT))
+    }
+
+    #[allow(dead_code)]
+    pub fn set_slm_read_pane_text(&self, on: bool) {
+        if let Some(s) = self.slm_settings()
+            && s.boolean(KEY_SLM_READ_PANE_TEXT) != on
+        {
+            let _ = s.set_boolean(KEY_SLM_READ_PANE_TEXT, on);
+        }
+    }
+
+    /// The settings, when their schema has the pane-state key.
+    #[allow(dead_code)]
+    fn slm_settings(&self) -> Option<&gio::Settings> {
+        self.settings.as_ref().filter(|s| {
+            s.settings_schema()
+                .is_some_and(|schema| schema.has_key(KEY_SLM_READ_PANE_TEXT))
         })
     }
 
@@ -313,6 +345,45 @@ mod tests {
         let w = p.window_size();
         assert!(w.maximized);
         assert_eq!((w.width, w.height), (360, 900));
+    }
+
+    #[test]
+    fn pane_text_read_is_off_by_default_and_round_trips_through_the_backend() {
+        let none = Prefs::from_source(None, None);
+        assert!(!none.slm_read_pane_text());
+        none.set_slm_read_pane_text(true);
+        assert!(
+            !none.slm_read_pane_text(),
+            "without a schema nothing is saved"
+        );
+
+        let dir = compiled("pane-text");
+        let backend = gio::memory_settings_backend_new();
+        let p = Prefs::from_source(Some(&source(&dir)), Some(&backend));
+        assert!(!p.slm_read_pane_text(), "off on a fresh install");
+        p.set_slm_read_pane_text(true);
+        let q = Prefs::from_source(Some(&source(&dir)), Some(&backend));
+        assert!(q.slm_read_pane_text(), "on survives a second reader");
+        q.set_slm_read_pane_text(false);
+        assert!(!p.slm_read_pane_text(), "off survives a second writer");
+        assert_eq!(
+            SLM_READ_PANE_TEXT_LABEL,
+            "Let the local model read pane text"
+        );
+    }
+
+    /// A schema released before the pane-state key keeps the switch off and skips the write.
+    #[test]
+    fn a_schema_without_the_pane_text_key_keeps_the_switch_off() {
+        let dir = compiled_pre_menu("pre-pane-text");
+        let p = memory_prefs(&dir);
+        assert!(
+            p.is_persistent(),
+            "the old schema still serves the other keys"
+        );
+        assert!(!p.slm_read_pane_text(), "off without the key");
+        p.set_slm_read_pane_text(true);
+        assert!(!p.slm_read_pane_text(), "nothing is saved without the key");
     }
 
     /// An old dconf value the menu no longer offers reads as the default.

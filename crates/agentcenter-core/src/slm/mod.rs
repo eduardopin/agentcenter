@@ -13,10 +13,17 @@ mod router;
 mod server;
 mod worker;
 
+pub mod jobs;
+
 pub use client::{ClientError, complete, connection_attempts};
 pub use endpoint::{Endpoint, EndpointError};
 pub use guard::{Guard, Refusal, Verdict};
 pub use job::{DEFAULT_MAX_TOKENS, Job, Message};
+pub use jobs::{
+    PANE_STATE_LABELS, PANE_STATE_MAX_TOKENS, PANE_STATE_TIMEOUT, PaneState, PaneStateConfig,
+    PaneStateDecision, PaneStateError, STATE_GBNF, STATE_SYSTEM_PROMPT, bounded_tail,
+    classify_pane_state,
+};
 pub use probe::{DEFAULT_PROBE_TIMEOUT, ProbeStatus, probe};
 pub use router::{
     ROUTER_GBNF, ROUTER_SYSTEM_PROMPT, RouteAction, RouteDecision, RouterSession, route,
