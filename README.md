@@ -92,6 +92,25 @@ session text to the provider selected in Pi. See the
 [known limitations](docs/KNOWN_LIMITATIONS.md#session-actions) for the privacy
 boundary.
 
+## Supported platforms
+
+Linux only for v1.0. macOS and Windows are out of scope. The minimums are
+Rust 1.99 (MSRV), GTK 4.20 and libadwaita 1.8, with both Wayland and X11
+display backends. The GUI tests render on Broadway when CI has no display.
+
+| Component | Minimum |
+|---|---|
+| Rust | 1.99 |
+| GTK | 4.20 |
+| libadwaita | 1.8 |
+| Display | Wayland and X11 (Broadway for tests) |
+
+Ubuntu 26.04 LTS, Fedora 43, Debian 14 and Arch meet all three. Ubuntu 24.04
+LTS ships GTK 4.14 and libadwaita 1.5, and Debian 13 ships GTK 4.18, so both
+are below the floor. [docs/PLATFORMS.md](docs/PLATFORMS.md) lists every distro
+version, the API calls that set each minimum, and the Wayland and X11 capture
+evidence.
+
 ## Install details
 
 Linux only for now. From a checkout of this repository, one command builds
@@ -103,10 +122,10 @@ bash install.sh
 ```
 
 It needs Rust from [rustup](https://rustup.rs) (stable, at least the
-`rust-version` in `Cargo.toml`), a C linker, `pkg-config`, GTK >= 4.22 and
-libadwaita >= 1.9 (Ubuntu 26.04 ships both). When a build library is missing
-it prints the exact `apt-get` line; `bash install.sh --deps` runs it with
-`sudo`. Then open AgentCenter from the menu, or run `agentcenter` (the
+`rust-version` in `Cargo.toml`), a C linker, `pkg-config`, GTK 4.20 and
+libadwaita 1.8 (Ubuntu 26.04 and Fedora 43 ship both). When a build library
+is missing it prints the exact `apt-get` line; `bash install.sh --deps` runs
+it with `sudo`. Then open AgentCenter from the menu, or run `agentcenter` (the
 installer puts it in `~/.local/bin`).
 
 | What | Where (default prefix `~/.local`) |
