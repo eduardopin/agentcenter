@@ -1351,13 +1351,13 @@ mod tests {
         shown_as(name, None)
     }
 
-    /// As [`shown`], with the page running inside session `own`.
+    /// As [`shown`], with the page running inside session `own`. Without
+    /// one the page runs as PID 0, which is never a user session, so the
+    /// fixture's PIDs cannot collide with the test runner's own OS PID.
     fn shown_as(name: &str, own: Option<u32>) -> (ReclaimPage, adw::Window, Arc<Snapshot>) {
         load_css();
         let mut page = ReclaimPage::new();
-        if let Some(own) = own {
-            page.own = own;
-        }
+        page.own = own.unwrap_or(0);
         let snap = fixture(name);
         for _ in 0..WINDOW_TICKS {
             page.observe(&snap);
@@ -1566,7 +1566,8 @@ mod tests {
     /// The page in a `w` x `h` window.
     fn shown_at(w: i32, h: i32) -> (ReclaimPage, adw::Window) {
         load_css();
-        let page = ReclaimPage::new();
+        let mut page = ReclaimPage::new();
+        page.own = 0;
         let snap = fixture("tipico-40.json");
         for _ in 0..WINDOW_TICKS {
             page.observe(&snap);
@@ -1918,7 +1919,8 @@ mod tests {
         gtk::test_synced(|| {
             adw::init().expect("GTK display (Broadway)");
             load_css();
-            let page = ReclaimPage::new();
+            let mut page = ReclaimPage::new();
+            page.own = 0;
             let snap = fixture("tipico-40.json");
             let seen: Rc<RefCell<Vec<(bool, gtk::Button)>>> = Rc::default();
             let log = seen.clone();
