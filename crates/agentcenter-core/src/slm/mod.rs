@@ -9,6 +9,7 @@ mod endpoint;
 mod guard;
 mod job;
 mod probe;
+mod router;
 mod server;
 mod worker;
 
@@ -17,16 +18,20 @@ pub use endpoint::{Endpoint, EndpointError};
 pub use guard::{Guard, Refusal, Verdict};
 pub use job::{DEFAULT_MAX_TOKENS, Job, Message};
 pub use probe::{DEFAULT_PROBE_TIMEOUT, ProbeStatus, probe};
+pub use router::{
+    ROUTER_GBNF, ROUTER_SYSTEM_PROMPT, RouteAction, RouteDecision, RouterSession, route,
+    route_by_rules,
+};
 pub use server::{
     DEFAULT_CTX_SIZE, DEFAULT_MODEL_BUDGET_BYTES, DEFAULT_READY_TIMEOUT, DEFAULT_SHUTDOWN_TIMEOUT,
     DEFAULT_THREADS, Server, ServerConfig, ServerError, validate_model,
 };
 pub use worker::{JobHandle, Worker};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// De onde veio o texto mostrado.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Rules,
