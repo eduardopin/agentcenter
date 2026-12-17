@@ -211,6 +211,16 @@ fn rules_route_superlatives_deterministically() {
     );
     expect_rules("handoff the biggest", RouteAction::Handoff, Some("web-ui"));
     expect_rules("open the idle one", RouteAction::Open, Some("web-ui"));
+    expect_rules(
+        "compact the one that's almost full",
+        RouteAction::Compact,
+        Some("api-server"),
+    );
+    expect_rules(
+        "reclaim the idle pi session",
+        RouteAction::Reclaim,
+        Some("web-ui"),
+    );
 }
 
 #[test]
@@ -286,6 +296,33 @@ fn an_unknown_named_target_never_reaches_the_model() {
 }
 
 #[test]
+fn a_descriptive_command_without_a_named_target_reaches_the_model() {
+    let _guard = serial();
+    let (endpoint, server) = fake(
+        r#"{"action": "compact", "target": "api-server"}"#,
+        Duration::ZERO,
+    );
+    let before = connection_attempts();
+    let decision = route(
+        Some(&endpoint),
+        "open the blocked session",
+        &sessions(),
+        Duration::from_secs(5),
+    );
+    let _request = server.join().unwrap();
+    assert_eq!(
+        connection_attempts(),
+        before + 1,
+        "exactly one model call is allowed"
+    );
+    assert_eq!(decision.action, RouteAction::Compact);
+    assert_eq!(decision.target.as_deref(), Some("api-server"));
+    assert_eq!(decision.target_pid, Some(11));
+    assert_eq!(decision.source, Source::Model);
+    assert_eq!(decision.refused, None);
+}
+
+#[test]
 fn destructive_user_verbs_are_refused_outright() {
     for command in [
         "kill the heaviest to free memory",
@@ -328,7 +365,13 @@ fn action_words_match_whole_words_not_session_name_prefixes() {
 
 #[test]
 fn a_new_session_needs_handoff_or_a_switch_verb() {
-    for command in ["open a new session", "abre uma nova sessao"] {
+    let commands = [
+        "open a new session",
+        "abre uma nova sessao",
+        "open a new one",
+        "open new",
+    ];
+    for command in commands {
         let decision = route_by_rules(command, &sessions());
         assert_eq!(decision.action, RouteAction::None, "{command}");
         assert_eq!(decision.target, None, "{command}");
@@ -338,7 +381,7 @@ fn a_new_session_needs_handoff_or_a_switch_verb() {
             "{command}"
         );
     }
-    for command in ["open a new session", "abre uma nova sessao"] {
+    for command in commands {
         let decision = route_by_rules(command, &sole_web());
         assert_eq!(decision.action, RouteAction::None, "{command}");
         assert_eq!(decision.target, None, "{command}");

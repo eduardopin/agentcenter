@@ -614,14 +614,22 @@ fn sole_fallback_allowed(words: &[String]) -> bool {
     !words.is_empty() && words.iter().all(|w| is_known_token(w))
 }
 
-/// Resolves a target in the documented order: exact name, superlative, then the sole session
-/// when the command names nothing else. Anything ambiguous or naming an unknown session is an
-/// error carrying the reason, so the caller can refuse instead of delegating to the model.
+/// True when an unknown token carries a character a session name may carry but a plain command
+/// word does not, so it reads as an explicit non-existent session identifier.
+fn looks_like_session_id(word: &str) -> bool {
+    word.contains('-') || word.contains('_') || word.contains('.')
+}
+
+/// Resolves a target in the documented order: exact name, an unknown session identifier, a
+/// superlative, then the sole session when the command names nothing else. A command that is
+/// merely descriptive and names no live session resolves to `Ok(None)`, so the caller can hand
+/// it to the model. Anything ambiguous or naming an unknown identifier is an error carrying the
+/// reason, so the caller can refuse instead of delegating.
 fn resolve_target<'a>(
     words: &[String],
     action_words: &[String],
     sessions: &'a [RouterSession],
-) -> Result<&'a RouterSession, &'static str> {
+) -> Result<Option<&'a RouterSession>, &'static str> {
     let exact: Vec<&RouterSession> = sessions
         .iter()
         .filter(|s| {
@@ -630,23 +638,33 @@ fn resolve_target<'a>(
         })
         .collect();
     match exact.len() {
-        1 => return Ok(exact[0]),
+        1 => return Ok(Some(exact[0])),
         0 => {}
         _ => return Err(REFUSED_AMBIGUOUS),
     }
-    if action_words.iter().any(|w| !is_known_token(w)) {
-        return Err(REFUSED_TARGET);
+    let mut unknown = false;
+    for word in action_words {
+        if is_known_token(word) {
+            continue;
+        }
+        unknown = true;
+        if looks_like_session_id(word) {
+            return Err(REFUSED_TARGET);
+        }
     }
-    let picked = match selector_of(action_words) {
-        Some(Selector::Fullest) => pick_fullest(sessions),
-        Some(Selector::Heaviest) => pick_heaviest(sessions),
-        Some(Selector::Idle) => pick_idle(sessions),
-        None => match sessions {
-            [only] if sole_fallback_allowed(action_words) => Some(only),
-            _ => None,
-        },
-    };
-    picked.ok_or(REFUSED_TARGET)
+    if let Some(selector) = selector_of(action_words) {
+        let picked = match selector {
+            Selector::Fullest => pick_fullest(sessions),
+            Selector::Heaviest => pick_heaviest(sessions),
+            Selector::Idle => pick_idle(sessions),
+        };
+        return picked.map(Some).ok_or(REFUSED_TARGET);
+    }
+    match sessions {
+        [only] if !unknown && sole_fallback_allowed(action_words) => Ok(Some(only)),
+        _ if unknown => Ok(None),
+        _ => Err(REFUSED_TARGET),
+    }
 }
 
 /// Routes `command` with local rules only: no socket, no clock, no randomness.
@@ -678,7 +696,8 @@ pub fn route_by_rules(command: &str, sessions: &[RouterSession]) -> RouteDecisio
     }
     let switching =
         has_handoff(&action_norm, &action_words) || has_word(&action_words, SWITCH_WORDS);
-    if action == RouteAction::Open && has_new_session_phrase(&action_norm) && !switching {
+    let fresh = has_new_session_phrase(&action_norm) || has_word(&action_words, FRESH_WORDS);
+    if action == RouteAction::Open && fresh && !switching {
         return RouteDecision {
             action: RouteAction::None,
             target: None,
@@ -688,10 +707,17 @@ pub fn route_by_rules(command: &str, sessions: &[RouterSession]) -> RouteDecisio
         };
     }
     match resolve_target(&words, &action_words, sessions) {
-        Ok(session) => RouteDecision {
+        Ok(Some(session)) => RouteDecision {
             action,
             target: Some(session.name.clone()),
             target_pid: Some(session.pid),
+            source: Source::Rules,
+            refused: None,
+        },
+        Ok(None) => RouteDecision {
+            action: RouteAction::None,
+            target: None,
+            target_pid: None,
             source: Source::Rules,
             refused: None,
         },
