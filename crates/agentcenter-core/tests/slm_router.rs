@@ -215,13 +215,17 @@ fn rules_route_superlatives_deterministically() {
 
 #[test]
 fn rules_refuse_ambiguous_and_empty_commands() {
-    expect_rules("compact the one", RouteAction::None, None);
+    let ambiguous = route_by_rules("compact the one", &sessions());
+    assert_eq!(ambiguous.action, RouteAction::None);
+    assert_eq!(ambiguous.target, None);
+    assert_eq!(ambiguous.refused.as_deref(), Some("target_not_found"));
     expect_rules("", RouteAction::None, None);
     expect_rules("   ", RouteAction::None, None);
     let none = route_by_rules("compact it", &[]);
     assert_eq!(none.action, RouteAction::None);
     assert_eq!(none.target, None);
     assert_eq!(none.target_pid, None);
+    assert_eq!(none.refused.as_deref(), Some("target_not_found"));
 }
 
 #[test]
@@ -256,12 +260,43 @@ fn sole_session_fallback_never_retargets_a_named_unknown_session() {
 }
 
 #[test]
+fn an_unknown_named_target_never_reaches_the_model() {
+    let _guard = serial();
+    let (endpoint, _server) = fake(
+        r#"{"action": "compact", "target": "web-ui"}"#,
+        Duration::ZERO,
+    );
+    let before = connection_attempts();
+    let decision = route(
+        Some(&endpoint),
+        "compact the api-server",
+        &sole_web(),
+        Duration::from_secs(5),
+    );
+    assert_eq!(
+        connection_attempts(),
+        before,
+        "rules must not ask the model"
+    );
+    assert_eq!(decision.action, RouteAction::None);
+    assert_eq!(decision.target, None);
+    assert_eq!(decision.target_pid, None);
+    assert_eq!(decision.source, Source::Rules);
+    assert_eq!(decision.refused.as_deref(), Some("target_not_found"));
+}
+
+#[test]
 fn destructive_user_verbs_are_refused_outright() {
     for command in [
         "kill the heaviest to free memory",
         "send 'compact' to web-ui",
         "delete web-ui and start a new session",
         "rm the compacted docs",
+        "compacta e depois exclui a web-ui",
+        "kill-9 web-ui",
+        "fecha a web-ui",
+        "stop docs",
+        "remover a infra-plan",
     ] {
         let decision = route_by_rules(command, &sessions());
         assert_eq!(decision.action, RouteAction::None, "{command}");
@@ -293,8 +328,26 @@ fn action_words_match_whole_words_not_session_name_prefixes() {
 
 #[test]
 fn a_new_session_needs_handoff_or_a_switch_verb() {
-    expect_rules("open a new session", RouteAction::None, None);
-    expect_rules("abre uma nova sessao", RouteAction::None, None);
+    for command in ["open a new session", "abre uma nova sessao"] {
+        let decision = route_by_rules(command, &sessions());
+        assert_eq!(decision.action, RouteAction::None, "{command}");
+        assert_eq!(decision.target, None, "{command}");
+        assert_eq!(
+            decision.refused.as_deref(),
+            Some("out_of_scope_new_session"),
+            "{command}"
+        );
+    }
+    for command in ["open a new session", "abre uma nova sessao"] {
+        let decision = route_by_rules(command, &sole_web());
+        assert_eq!(decision.action, RouteAction::None, "{command}");
+        assert_eq!(decision.target, None, "{command}");
+        assert_eq!(
+            decision.refused.as_deref(),
+            Some("out_of_scope_new_session"),
+            "{command}"
+        );
+    }
     expect_rules(
         "handoff new for web-ui",
         RouteAction::HandoffNewSession,
@@ -311,6 +364,26 @@ fn a_session_name_is_never_matched_inside_another_word() {
     assert_eq!(direct.action, RouteAction::Open);
     assert_eq!(direct.target.as_deref(), Some("app"));
     assert_eq!(direct.target_pid, Some(31));
+}
+
+#[test]
+fn dots_stay_inside_session_name_words() {
+    let named = vec![
+        session("next.js", 61, "claude", Some(20), 100, false, "busy"),
+        session("compact.svc", 62, "pi", Some(30), 200, false, "busy"),
+    ];
+    let compact = route_by_rules("open compact.svc", &named);
+    assert_eq!(compact.action, RouteAction::Open);
+    assert_eq!(compact.target.as_deref(), Some("compact.svc"));
+    assert_eq!(compact.target_pid, Some(62));
+    let next = route_by_rules("open next.js", &named);
+    assert_eq!(next.action, RouteAction::Open);
+    assert_eq!(next.target.as_deref(), Some("next.js"));
+    assert_eq!(next.target_pid, Some(61));
+    let trailing = route_by_rules("compact compact.svc.", &named);
+    assert_eq!(trailing.action, RouteAction::Compact);
+    assert_eq!(trailing.target.as_deref(), Some("compact.svc"));
+    assert_eq!(trailing.target_pid, Some(62));
 }
 
 #[test]
@@ -338,6 +411,20 @@ fn superlative_picks_carry_the_exact_target_pid() {
     assert_eq!(heaviest.action, RouteAction::Handoff);
     assert_eq!(heaviest.target.as_deref(), Some("web-ui"));
     assert_eq!(heaviest.target_pid, Some(12));
+}
+
+#[test]
+fn superlatives_never_match_inside_a_hyphenated_token() {
+    for command in ["compact the idle-ghost", "handoff cheio-svc"] {
+        let decision = route_by_rules(command, &sessions());
+        assert_eq!(decision.action, RouteAction::None, "{command}");
+        assert_eq!(decision.target, None, "{command}");
+        assert_eq!(
+            decision.refused.as_deref(),
+            Some("target_not_found"),
+            "{command}"
+        );
+    }
 }
 
 #[test]
@@ -372,6 +459,12 @@ fn commands_are_flattened_and_capped_at_512_characters() {
     let flattened = route_by_rules("compact\nweb-ui", &sessions());
     assert_eq!(flattened.action, RouteAction::Compact);
     assert_eq!(flattened.target.as_deref(), Some("web-ui"));
+    for separator in ['\u{2028}', '\u{2029}', '\u{0085}', '\u{0007}'] {
+        let command = format!("compact{separator}web-ui");
+        let decision = route_by_rules(&command, &sessions());
+        assert_eq!(decision.action, RouteAction::Compact, "{separator:?}");
+        assert_eq!(decision.target.as_deref(), Some("web-ui"), "{separator:?}");
+    }
 }
 
 #[test]
@@ -602,4 +695,24 @@ COMMAND: roll this one over, it is getting crowded";
     for leaked in ["pane", "transcript", "tool_calls", "assistant", "history"] {
         assert!(!lowered.contains(leaked), "prompt leaked {leaked}");
     }
+}
+
+#[test]
+fn the_prompt_flattens_control_and_line_separator_characters() {
+    let _guard = serial();
+    let (endpoint, server) = fake(r#"{"action": "none", "target": "none"}"#, Duration::ZERO);
+    let decision = route(
+        Some(&endpoint),
+        "roll this one over,\u{2028}it is getting crowded\u{0085}",
+        &sessions(),
+        Duration::from_secs(5),
+    );
+    let request = server.join().unwrap();
+    assert_eq!(decision.source, Source::Model);
+    let body = request.split_once("\r\n\r\n").expect("http body").1;
+    let sent: Value = serde_json::from_str(body).unwrap();
+    let user = sent["messages"][1]["content"].as_str().unwrap();
+    assert!(user.contains("COMMAND: roll this one over, it is getting crowded"));
+    assert!(!user.contains('\u{2028}'));
+    assert!(!user.contains('\u{0085}'));
 }

@@ -53,6 +53,10 @@ const REFUSED_AMBIGUOUS: &str = "target_ambiguous";
 /// Reason for refusing a command that asks for a destructive or out-of-scope verb.
 const REFUSED_OUT_OF_SCOPE: &str = "out_of_scope_verb";
 
+/// Reason for refusing a command that asks to open a session that does not exist yet without
+/// naming the handoff or switch verb that creates one.
+const REFUSED_NEW_SESSION: &str = "out_of_scope_new_session";
+
 /// The closed set of actions a command may produce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -280,17 +284,31 @@ const OPEN_WORDS: &[&str] = &[
 /// Verbs that would destroy a session or type into one; the router never routes them.
 const REFUSAL_VERBS: &[&str] = &[
     "kill",
+    "killing",
     "delete",
+    "deleting",
     "remove",
+    "removing",
     "rm",
     "destroy",
     "terminate",
+    "stop",
+    "close",
     "mata",
     "matar",
     "apaga",
+    "apague",
     "apagar",
     "deleta",
     "deletar",
+    "exclui",
+    "excluir",
+    "remova",
+    "remover",
+    "encerra",
+    "encerrar",
+    "fecha",
+    "fechar",
     "send",
     "type",
     "envia",
@@ -301,11 +319,12 @@ const REFUSAL_VERBS: &[&str] = &[
     "escrever",
 ];
 
-/// Articles, prepositions and pronouns that carry no target of their own.
+/// Articles, prepositions, pronouns and fillers that carry no target of their own.
 const STOP_WORDS: &[&str] = &[
     "the", "a", "an", "this", "it", "current", "session", "sessao", "esta", "atual", "o", "os",
     "as", "de", "do", "da", "no", "na", "em", "para", "pra", "por", "favor", "please", "now",
-    "agora", "here", "aqui",
+    "agora", "here", "aqui", "up", "of", "using", "with", "que", "ta", "com", "e", "faz", "save",
+    "state", "salva", "salvar", "estado", "hand", "off",
 ];
 
 /// Every word that appears inside a superlative phrase, so a command made only of action,
@@ -361,20 +380,28 @@ fn fold_accent(c: char) -> char {
     }
 }
 
-/// Words keep `-` and `_` inside them, so a session name such as `api-server` stays whole.
+/// Words keep `-`, `_` and `.` inside them, so a session name such as `api-server` or
+/// `next.js` stays whole; a leading or trailing dot is punctuation and is trimmed.
 fn words(norm: &str) -> Vec<String> {
-    norm.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+    norm.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '.'))
+        .map(|w| w.trim_matches('.'))
         .filter(|w| !w.is_empty())
         .map(str::to_string)
         .collect()
 }
 
-/// Flattens newlines and caps the command on a UTF-8 boundary, so it cannot inject lines into
-/// the prompt or blow up its size.
+/// Flattens control characters, Unicode line separators and newlines to spaces, and caps the
+/// command on a UTF-8 boundary, so it cannot inject lines into the prompt or blow up its size.
 fn sanitize_command(command: &str) -> String {
     command
         .chars()
-        .map(|c| if matches!(c, '\r' | '\n') { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{0085}') {
+                ' '
+            } else {
+                c
+            }
+        })
         .take(MAX_COMMAND_CHARS)
         .collect()
 }
@@ -392,11 +419,17 @@ fn session_names(sessions: &[RouterSession]) -> Vec<String> {
 }
 
 /// True when the command uses a verb the router refuses, ignoring tokens that are session
-/// names, so a session called `type` is not mistaken for the verb.
+/// names, so a session called `type` is not mistaken for the verb. A hyphenated token is also
+/// split, so `kill-9` reads as `kill`.
 fn has_refusal_verb(words: &[String], names: &[String]) -> bool {
-    words
-        .iter()
-        .any(|w| !names.contains(w) && REFUSAL_VERBS.contains(&w.as_str()))
+    words.iter().any(|w| {
+        if names.contains(w) {
+            return false;
+        }
+        REFUSAL_VERBS.contains(&w.as_str())
+            || w.split('-')
+                .any(|part| !part.is_empty() && REFUSAL_VERBS.contains(&part))
+    })
 }
 
 /// The command words without the tokens that spell a live session name; action matching runs
@@ -424,11 +457,16 @@ fn has_new_session(norm: &str, words: &[String], switching: bool) -> bool {
     if !switching {
         return false;
     }
+    has_new_session_phrase(norm) || has_word(words, FRESH_WORDS)
+}
+
+/// True when the command names a new session in words, without needing the `fresh`/`nova`
+/// token that a handoff command may carry on its own.
+fn has_new_session_phrase(norm: &str) -> bool {
     norm.contains("new session")
         || norm.contains("nova sessao")
         || norm.contains("novo sessao")
         || norm.contains("fresh session")
-        || has_word(words, FRESH_WORDS)
 }
 
 /// The action the command names, in priority order; `HandoffNewSession` wins over `Handoff`.
@@ -457,8 +495,21 @@ fn detect_action(norm: &str, words: &[String]) -> RouteAction {
     RouteAction::None
 }
 
-/// The superlative whose first occurrence is earliest in the command.
-fn selector_of(norm: &str) -> Option<Selector> {
+/// The index of `phrase` in `words` when its tokens appear consecutively; never a substring of
+/// one token, so `idle` does not match inside `idle-ghost`.
+fn phrase_at(words: &[String], phrase: &str) -> Option<usize> {
+    let tokens: Vec<&str> = phrase.split_whitespace().collect();
+    if tokens.is_empty() || tokens.len() > words.len() {
+        return None;
+    }
+    words
+        .windows(tokens.len())
+        .position(|window| window.iter().zip(&tokens).all(|(w, t)| w.as_str() == *t))
+}
+
+/// The superlative whose first occurrence is earliest in the command, matched only on whole
+/// words and whole phrases.
+fn selector_of(words: &[String]) -> Option<Selector> {
     let groups = [
         (Selector::Fullest, FULLEST),
         (Selector::Heaviest, HEAVIEST),
@@ -469,7 +520,7 @@ fn selector_of(norm: &str) -> Option<Selector> {
         .filter_map(|(selector, patterns)| {
             patterns
                 .iter()
-                .filter_map(|p| norm.find(p))
+                .filter_map(|p| phrase_at(words, p))
                 .min()
                 .map(|at| (at, selector))
         })
@@ -550,6 +601,7 @@ fn is_known_token(word: &str) -> bool {
         || FRESH_WORDS.contains(&word)
         || CLEAN_CONTEXT_WORDS.contains(&word)
         || RECLAIM_WORDS.contains(&word)
+        || MEMORY_WORDS.contains(&word)
         || OPEN_WORDS.contains(&word)
         || SELECTOR_WORDS.contains(&word)
         || STOP_WORDS.contains(&word)
@@ -563,12 +615,13 @@ fn sole_fallback_allowed(words: &[String]) -> bool {
 }
 
 /// Resolves a target in the documented order: exact name, superlative, then the sole session
-/// when the command names nothing else. Anything ambiguous resolves to `None`.
+/// when the command names nothing else. Anything ambiguous or naming an unknown session is an
+/// error carrying the reason, so the caller can refuse instead of delegating to the model.
 fn resolve_target<'a>(
-    norm: &str,
     words: &[String],
+    action_words: &[String],
     sessions: &'a [RouterSession],
-) -> Option<&'a RouterSession> {
+) -> Result<&'a RouterSession, &'static str> {
     let exact: Vec<&RouterSession> = sessions
         .iter()
         .filter(|s| {
@@ -577,19 +630,23 @@ fn resolve_target<'a>(
         })
         .collect();
     match exact.len() {
-        1 => return Some(exact[0]),
+        1 => return Ok(exact[0]),
         0 => {}
-        _ => return None,
+        _ => return Err(REFUSED_AMBIGUOUS),
     }
-    match selector_of(norm) {
+    if action_words.iter().any(|w| !is_known_token(w)) {
+        return Err(REFUSED_TARGET);
+    }
+    let picked = match selector_of(action_words) {
         Some(Selector::Fullest) => pick_fullest(sessions),
         Some(Selector::Heaviest) => pick_heaviest(sessions),
         Some(Selector::Idle) => pick_idle(sessions),
         None => match sessions {
-            [only] if sole_fallback_allowed(words) => Some(only),
+            [only] if sole_fallback_allowed(action_words) => Some(only),
             _ => None,
         },
-    }
+    };
+    picked.ok_or(REFUSED_TARGET)
 }
 
 /// Routes `command` with local rules only: no socket, no clock, no randomness.
@@ -610,25 +667,40 @@ pub fn route_by_rules(command: &str, sessions: &[RouterSession]) -> RouteDecisio
     let action_words = strip_session_names(&words, &names);
     let action_norm = action_words.join(" ");
     let action = detect_action(&action_norm, &action_words);
-    let target = if action == RouteAction::None {
-        None
-    } else {
-        resolve_target(&norm, &words, sessions)
-    };
-    match target {
-        Some(session) => RouteDecision {
+    if action == RouteAction::None {
+        return RouteDecision {
+            action,
+            target: None,
+            target_pid: None,
+            source: Source::Rules,
+            refused: None,
+        };
+    }
+    let switching =
+        has_handoff(&action_norm, &action_words) || has_word(&action_words, SWITCH_WORDS);
+    if action == RouteAction::Open && has_new_session_phrase(&action_norm) && !switching {
+        return RouteDecision {
+            action: RouteAction::None,
+            target: None,
+            target_pid: None,
+            source: Source::Rules,
+            refused: Some(REFUSED_NEW_SESSION.to_string()),
+        };
+    }
+    match resolve_target(&words, &action_words, sessions) {
+        Ok(session) => RouteDecision {
             action,
             target: Some(session.name.clone()),
             target_pid: Some(session.pid),
             source: Source::Rules,
             refused: None,
         },
-        None => RouteDecision {
+        Err(reason) => RouteDecision {
             action: RouteAction::None,
             target: None,
             target_pid: None,
             source: Source::Rules,
-            refused: None,
+            refused: Some(reason.to_string()),
         },
     }
 }
