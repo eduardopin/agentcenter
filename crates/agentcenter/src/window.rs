@@ -71,8 +71,11 @@ pub struct Window {
     history: RefCell<MachineHistory>,
     /// The Reclaim page's window of ticks, kept here too so the map's
     /// Reclaim button counts what that page lists.
-    reclaim_ring: RefCell<crate::reclaim_page::Ring>,
+    reclaim_ring: Rc<RefCell<crate::reclaim_page::Ring>>,
     map: Rc<MapPage>,
+    /// Ticks arrived while the map page was off screen; it is fed once when
+    /// it is mapped again.
+    map_stale: Rc<Cell<bool>>,
     #[cfg_attr(not(test), expect(dead_code, reason = "read by tests"))]
     switcher_bar: adw::ViewSwitcherBar,
     model: RefCell<SessionModel>,
@@ -998,14 +1001,37 @@ impl Window {
             }
         });
 
+        let spend: Rc<RefCell<SpendTracker>> = Rc::default();
+        let reclaim_ring: Rc<RefCell<crate::reclaim_page::Ring>> = Rc::default();
+        let map_stale = Rc::new(Cell::new(false));
+        {
+            let (page, last, spend, ring, stale) = (
+                Rc::downgrade(&map),
+                last.clone(),
+                spend.clone(),
+                reclaim_ring.clone(),
+                map_stale.clone(),
+            );
+            map.widget().connect_map(move |_| {
+                let Some(page) = page.upgrade() else { return };
+                if !stale.replace(false) {
+                    return;
+                }
+                if let Some(snap) = last.borrow().clone() {
+                    feed_map(&page, &snap, &spend.borrow(), &ring.borrow());
+                }
+            });
+        }
+
         Self {
             window,
             title,
             banner,
             strip,
             history: RefCell::new(MachineHistory::new()),
-            reclaim_ring: RefCell::default(),
+            reclaim_ring,
             map,
+            map_stale,
             switcher_bar,
             model: RefCell::new(model),
             list,
@@ -1022,7 +1048,7 @@ impl Window {
             reclaim,
             actions,
             probed: Cell::new(false),
-            spend: Rc::default(),
+            spend,
         }
     }
 
@@ -1047,27 +1073,26 @@ impl Window {
         let m = &snap.machine;
         self.banner
             .set_revealed(m.io_stall_source == IoStallSource::DState);
-        let readout = Readout::of(snap);
         {
             let mut history = self.history.borrow_mut();
             history.record(snap);
             self.strip.update(snap, &history);
         }
-        {
-            // One tracker for both views: updated first, then read by the
-            // token map and the list.
-            let mut spend = self.spend.borrow_mut();
-            spend.update(snap.taken_at_ms, crate::spend::inputs(snap));
-            self.map
-                .set_token_input(TokenInput::from_snapshot(snap, &spend));
+        self.spend
+            .borrow_mut()
+            .update(snap.taken_at_ms, crate::spend::inputs(snap));
+        self.reclaim_ring.borrow_mut().push(&frame.snapshot);
+        if self.map.on_screen() {
+            self.map_stale.set(false);
+            feed_map(
+                &self.map,
+                snap,
+                &self.spend.borrow(),
+                &self.reclaim_ring.borrow(),
+            );
+        } else {
+            self.map_stale.set(true);
         }
-        {
-            let mut ring = self.reclaim_ring.borrow_mut();
-            ring.push(&frame.snapshot);
-            self.map
-                .set_window_reclaim(ring.reclaim(Some(std::process::id())));
-        }
-        self.map.update(snap, &readout);
         self.list.describe(snap);
 
         let mut model = self.model.borrow_mut();
@@ -1267,6 +1292,28 @@ fn force_focus_ring(
 }
 
 #[cfg(test)]
+thread_local! {
+    /// Ticks the window built map inputs for, read by the tests.
+    static MAP_FEEDS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Builds the map page's inputs for `snap` from the spend tracker, which the
+/// list reads too, and the Reclaim page's window of ticks, then hands them
+/// over.
+fn feed_map(
+    map: &MapPage,
+    snap: &Snapshot,
+    spend: &SpendTracker,
+    ring: &crate::reclaim_page::Ring,
+) {
+    #[cfg(test)]
+    MAP_FEEDS.with(|f| f.set(f.get() + 1));
+    map.set_token_input(TokenInput::from_snapshot(snap, spend));
+    map.set_window_reclaim(ring.reclaim(Some(std::process::id())));
+    map.update(snap, &Readout::of(snap));
+}
+
+#[cfg(test)]
 #[path = "window_qa_tests.rs"]
 mod qa_tests;
 
@@ -1307,4 +1354,66 @@ fn delayacct_dialog() -> adw::AlertDialog {
     dialog.set_default_response(Some("close"));
     dialog.set_close_response("close");
     dialog
+}
+
+#[cfg(test)]
+mod map_defer_tests {
+    use super::*;
+
+    fn settle_until(done: impl Fn() -> bool) -> bool {
+        let context = gtk::glib::MainContext::default();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < until {
+            while context.iteration(false) {}
+            if done() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        done()
+    }
+
+    #[test]
+    fn an_off_screen_map_page_is_fed_once_when_it_is_mapped() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let app = adw::Application::builder()
+                .application_id("io.agentcenter.MapDeferQA")
+                .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(None::<&gtk::gio::Cancellable>).unwrap();
+            let window = Window::new(&app, false, &Prefs::from_source(None, None), |_| {});
+            window.window.set_default_size(1280, 800);
+            let snap = Arc::new(crate::machine_history::tests::fixture("tipico-40"));
+            let before = MAP_FEEDS.with(Cell::get);
+            for _ in 0..3 {
+                window.apply(Ok(Frame {
+                    snapshot: Arc::clone(&snap),
+                    history: None,
+                }));
+            }
+            assert!(!window.map.widget().is_mapped(), "not presented yet");
+            assert_eq!(
+                MAP_FEEDS.with(Cell::get) - before,
+                0,
+                "no map input is built while the page is off screen"
+            );
+            window.window.present();
+            assert!(
+                settle_until(|| window.map.widget().is_mapped()),
+                "the page maps"
+            );
+            assert_eq!(
+                MAP_FEEDS.with(Cell::get) - before,
+                1,
+                "three hidden ticks become one feed on map"
+            );
+            assert!(
+                settle_until(|| !window.map.memory_map().tiles().is_empty()),
+                "the memory map shows the last tick"
+            );
+            window.window.close();
+            while gtk::glib::MainContext::default().iteration(false) {}
+        });
+    }
 }

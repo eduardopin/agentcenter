@@ -913,6 +913,8 @@ struct StripCell {
     child: gtk::FlowBoxChild,
     readout: gtk::Label,
     strip: Strip,
+    /// The accessible label last set on the strip and its cell.
+    spoken: RefCell<String>,
 }
 
 /// Painel de faixas: `GtkFlowBox` sem selecao, celulas da mesma largura, ate
@@ -960,6 +962,7 @@ fn strip_panel(
                 child,
                 readout,
                 strip,
+                spoken: RefCell::default(),
             }
         })
         .collect();
@@ -982,11 +985,34 @@ fn draw_cells(cells: &[StripCell], data: &[StripData]) {
             },
         );
         set_classes(&c.strip, if d.alert { &["alert"] } else { &[] });
-        c.strip
-            .update_property(&[gtk::accessible::Property::Label(&d.a11y)]);
-        c.child
-            .update_property(&[gtk::accessible::Property::Label(&d.a11y)]);
+        if replace_if_changed(&c.spoken, &d.a11y) {
+            speak(&c.strip, &d.a11y);
+            speak(&c.child, &d.a11y);
+        }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Accessible labels the history panels set, read by the tests.
+    static SPOKEN: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Stores `new` in `cache` and says whether it differed: an accessible label
+/// is rewritten (and announced again) only when its text changed.
+fn replace_if_changed(cache: &RefCell<String>, new: &str) -> bool {
+    if *cache.borrow() == new {
+        return false;
+    }
+    cache.replace(new.to_string());
+    true
+}
+
+/// Sets `w`'s accessible label.
+fn speak(w: &impl IsA<gtk::Accessible>, text: &str) {
+    #[cfg(test)]
+    SPOKEN.with(|s| s.set(s.get() + 1));
+    w.update_property(&[gtk::accessible::Property::Label(text)]);
 }
 
 /// One kernel chart card: title, unit and the newest reading on top, the
@@ -999,6 +1025,8 @@ struct ChartCell {
     value: gtk::Label,
     sub: gtk::Label,
     timeline: Timeline,
+    /// The accessible label last set on the timeline and its card.
+    spoken: RefCell<String>,
 }
 
 /// The four charts, two per line where they fit, one per line in a narrow
@@ -1050,6 +1078,7 @@ fn chart_panel() -> (gtk::FlowBox, Vec<ChartCell>) {
                 value,
                 sub,
                 timeline,
+                spoken: RefCell::default(),
             }
         })
         .collect();
@@ -1083,9 +1112,10 @@ fn draw_charts(cells: &[ChartCell], data: &[ChartData], span_secs: u64) {
         t.set_alert(d.alert);
         t.set_values(&d.primary, d.second.as_deref(), d.band.as_deref(), d.cap);
         set_tip(&c.child, &d.tooltip);
-        t.update_property(&[gtk::accessible::Property::Label(&d.a11y)]);
-        c.child
-            .update_property(&[gtk::accessible::Property::Label(&d.a11y)]);
+        if replace_if_changed(&c.spoken, &d.a11y) {
+            speak(t, &d.a11y);
+            speak(&c.child, &d.a11y);
+        }
     }
 }
 
@@ -2554,6 +2584,56 @@ mod tests {
     /// The detail of the typical fixture's busiest session draws four
     /// 10-minute timelines (axis, stall threshold) and one hatched bar per
     /// process, largest memory first; the action menus only exist live.
+    #[test]
+    fn a_second_identical_history_draw_speaks_and_repaints_nothing() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let snap = crate::machine_history::tests::fixture("tipico-40");
+            let pid = crate::window::pick_detail("busiest", &snap).expect("a session");
+            let mut h = History::new(HISTORY_LEN);
+            for _ in 0..5 {
+                h.record(&snap.sessions, |_| 1);
+            }
+            let h = Arc::new(h);
+            let detail = Detail::new(false);
+            detail.show(Some(pid), Some(&snap), Some(&h), None);
+            detail.history.draw();
+            let before = SPOKEN.with(Cell::get);
+            detail.history.draw();
+            assert_eq!(
+                SPOKEN.with(Cell::get) - before,
+                0,
+                "same history: no accessible label set again"
+            );
+            let span = span_text(0);
+            let data = ChartData::of(h.get(pid), IoStallSource::Delayacct, &span);
+            for (c, d) in detail.history.charts.iter().zip(&data) {
+                assert!(
+                    !c.timeline.set_values(
+                        &d.primary,
+                        d.second.as_deref(),
+                        d.band.as_deref(),
+                        d.cap
+                    ),
+                    "same values: the timeline does not repaint"
+                );
+            }
+            let mut busier = snap.sessions.clone();
+            for s in busier.iter_mut().filter(|s| s.pid == pid) {
+                s.cpu_pct = Some(s.cpu_pct.unwrap_or(0.0) + 50.0);
+            }
+            let mut more = (*h).clone();
+            more.record(&busier, |_| 1);
+            detail.show(Some(pid), Some(&snap), Some(&Arc::new(more)), None);
+            let before = SPOKEN.with(Cell::get);
+            detail.history.draw();
+            assert!(
+                SPOKEN.with(Cell::get) > before,
+                "a longer history speaks again"
+            );
+        });
+    }
+
     #[test]
     fn detail_draws_four_timelines_and_process_bars_from_the_typical_fixture() {
         gtk::test_synced(|| {

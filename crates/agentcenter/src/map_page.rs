@@ -1115,6 +1115,12 @@ impl Ui {
         self.root.root().is_some() && !self.root.is_mapped()
     }
 
+    /// Whether a tick given now is applied at once; a page in a window but
+    /// off screen keeps it until it is mapped.
+    pub fn on_screen(&self) -> bool {
+        !self.deferred()
+    }
+
     fn flush(&self) {
         let Pending { map, token } = self.pending.take();
         if map.is_none() && token.is_none() {

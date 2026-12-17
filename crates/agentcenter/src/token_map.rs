@@ -327,7 +327,7 @@ enum Kind {
 }
 
 /// Everything a tile draws; set by the map, read by the tile's snapshot.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Shown {
     kind: Kind,
     name: String,
@@ -400,15 +400,21 @@ impl TokenTile {
         self.imp().shown.borrow().kind.clone()
     }
 
-    fn show(&self, next: Shown, label: &str) {
-        self.imp().shown.replace(next);
+    /// Replaces what the tile shows; repaints only when it differs from what
+    /// the tile last drew. Returns whether the tile changed.
+    fn show(&self, next: Shown, label: &str) -> bool {
         if *self.imp().spoken.borrow() != label {
             self.imp().spoken.replace(label.to_owned());
             self.update_property(&[gtk::accessible::Property::Label(label)]);
         }
+        if *self.imp().shown.borrow() == next {
+            return false;
+        }
+        self.imp().shown.replace(next);
         #[cfg(test)]
         DRAWS.with(|d| d.set(d.get() + 1));
         self.queue_draw();
+        true
     }
 }
 
@@ -584,6 +590,9 @@ mod imp {
         pub merged: RefCell<Vec<super::TokenTile>>,
         pub(super) fonts: RefCell<Option<Fonts>>,
         pub selected: Cell<Option<u32>>,
+        /// Selection and that tile's visibility the selection ring was last
+        /// queued for; `None` before the first refresh.
+        pub ring: Cell<Option<(Option<u32>, bool)>>,
         pub on_activated: RefCell<Vec<Activated>>,
         pub hovered: Cell<bool>,
         pub has_focus: Cell<bool>,
@@ -943,6 +952,7 @@ impl TokenMap {
         let sessions = imp.sessions.borrow();
         let mut shown_pids = BTreeSet::new();
         let mut merged = imp.merged.borrow().clone().into_iter();
+        let mut changed = false;
         for tile in &layout.tiles {
             let (widget, shown, label, bin) = match &tile.kind {
                 TileKind::Session(pid) => {
@@ -950,7 +960,7 @@ impl TokenMap {
                         continue;
                     };
                     shown_pids.insert(*pid);
-                    set_class(w, "selected", selected == Some(*pid));
+                    changed |= set_class(w, "selected", selected == Some(*pid));
                     let shown = Shown {
                         kind: Kind::Session(*pid),
                         name: s.name.clone(),
@@ -966,7 +976,7 @@ impl TokenMap {
                     let members: Vec<&&TokenSession> =
                         ids.iter().filter_map(|id| by_pid.get(id)).collect();
                     if members.is_empty() {
-                        w.set_visible(false);
+                        changed |= set_visible(&w, false);
                         w.set_focusable(false);
                         continue;
                     }
@@ -986,26 +996,32 @@ impl TokenMap {
                         glyph: Glyph::of(tile.state),
                         ..Shown::default()
                     };
-                    set_class(&w, "selected", false);
+                    changed |= set_class(&w, "selected", false);
                     (w, shown, label, bin)
                 }
             };
             for b in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
-                set_class(&widget, heat_class(b), b == bin);
+                changed |= set_class(&widget, heat_class(b), b == bin);
             }
-            widget.set_visible(true);
+            changed |= set_visible(&widget, true);
             widget.set_focusable(true);
-            widget.show(shown, &label);
+            changed |= widget.show(shown, &label);
         }
         for (pid, w) in sessions.iter() {
             if !shown_pids.contains(pid) {
-                w.set_visible(false);
+                changed |= set_visible(w, false);
                 w.set_focusable(false);
             }
         }
-        #[cfg(test)]
-        DRAWS.with(|d| d.set(d.get() + 1));
-        self.queue_draw();
+        let ring_shown = selected
+            .and_then(|pid| sessions.get(&pid))
+            .is_some_and(|t| t.is_visible());
+        let ring = Some((selected, ring_shown));
+        if imp.ring.replace(ring) != ring || changed {
+            #[cfg(test)]
+            DRAWS.with(|d| d.set(d.get() + 1));
+            self.queue_draw();
+        }
     }
 
     fn focus_targets(&self) -> Vec<(TokenTile, Rect)> {
@@ -1081,12 +1097,27 @@ impl TokenMap {
     }
 }
 
-fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+/// Adds or removes `class`; touches the widget only when it differs.
+/// Returns whether it changed.
+fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) -> bool {
+    if w.has_css_class(class) == on {
+        return false;
+    }
     if on {
         w.add_css_class(class);
     } else {
         w.remove_css_class(class);
     }
+    true
+}
+
+/// Shows or hides `w`; returns whether its visibility changed.
+fn set_visible(w: &impl IsA<gtk::Widget>, on: bool) -> bool {
+    if w.is_visible() == on {
+        return false;
+    }
+    w.set_visible(on);
+    true
 }
 
 #[cfg(test)]
@@ -1838,9 +1869,9 @@ mod tests {
             win.present();
             let input = TokenInput {
                 sessions: vec![
-                    sess(1, TileState::Busy, 0, Some(2)),
-                    sess(2, TileState::Waiting, 0, Some(5)),
-                    sess(3, TileState::Idle, 0, None),
+                    sess(1, TileState::Busy, 500_000, Some(2)),
+                    sess(2, TileState::Waiting, 300_000, Some(4)),
+                    sess(3, TileState::Idle, 200_000, None),
                 ],
                 taken_at_ms: 50_000,
             };
