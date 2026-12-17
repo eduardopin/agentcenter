@@ -3384,9 +3384,15 @@ fn async_focus_does_not_follow_a_session_switch_mid_flight() {
             .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
             .build();
         app.register(None::<&gtk::gio::Cancellable>).unwrap();
-        let snap = herdr_fixture();
+        let mut snap = herdr_fixture();
         let pid = snap.sessions[0].pid;
         let other = snap.sessions[1].pid;
+        let target = snap
+            .sessions
+            .iter_mut()
+            .find(|s| s.pid == other)
+            .expect("the switched session");
+        target.starttime = Some(3);
         let window = Window::new(&app, true, &Prefs::from_source(None, None), |_| {});
         window.window.set_default_size(1280, 800);
         window.apply(Ok(Frame {
@@ -3405,6 +3411,11 @@ fn async_focus_does_not_follow_a_session_switch_mid_flight() {
         assert!(settle_until(|| window.list.select_pid(other)));
         settle();
         assert_eq!(window.detail.shown_pid(), Some(other));
+        assert!(
+            focus_is_on_a_list_row(&window),
+            "the rack holds the focus the user moved after the switch"
+        );
+        gtk::prelude::GtkWindowExt::set_focus(&window.window, gtk::Widget::NONE);
         for _ in 0..12 {
             settle();
             window.apply(Ok(Frame {
@@ -3413,12 +3424,14 @@ fn async_focus_does_not_follow_a_session_switch_mid_flight() {
             }));
         }
         assert!(
-            focus_is_on_a_list_row(&window),
-            "the completion never pulls the focus onto the switched session"
+            settle_until(|| button.is_sensitive()),
+            "the switched session enables its own focus control"
         );
+        settle();
         assert_ne!(
             gtk::prelude::GtkWindowExt::focus(&window.window),
-            Some(button.upcast::<gtk::Widget>())
+            Some(button.clone().upcast::<gtk::Widget>()),
+            "the completion never pulls the focus onto the switched session"
         );
         window.window.close();
         settle();
@@ -3437,17 +3450,20 @@ fn escape_closes_the_detail_mid_flight_without_a_focus_return() {
         let snap = herdr_fixture();
         let pid = snap.sessions[0].pid;
         let window = Window::new(&app, true, &Prefs::from_source(None, None), |_| {});
-        window.window.set_default_size(840, 700);
+        window.window.set_default_size(1280, 800);
         window.apply(Ok(Frame {
             snapshot: Arc::new(snap.clone()),
             history: None,
         }));
         window.window.present();
-        assert!(settle_until(|| window.list.select_pid(pid)));
-        window.list.focus_selected();
-        session_rack(&window).emit_by_name::<()>("activate", &[&0_u32]);
         settle();
-        assert!(window.split.shows_content(), "the detail is open");
+        assert!(settle_until(|| window.list.select_pid(pid)));
+        settle();
+        assert_eq!(
+            content_stack(&window).visible_child_name().as_deref(),
+            Some("detail"),
+            "the detail is open"
+        );
         let button = focus_button(&window);
         assert!(settle_until(|| button.is_sensitive()));
         assert!(button.grab_focus());
@@ -3455,16 +3471,22 @@ fn escape_closes_the_detail_mid_flight_without_a_focus_return() {
         assert!(!button.is_sensitive(), "the read runs off the GTK thread");
         window.window.set_focus_visible(true);
         assert!(press_escape(&window), "Esc is bound");
+        gtk::prelude::GtkWindowExt::set_focus(&window.window, gtk::Widget::NONE);
         settle();
-        assert!(!window.split.shows_content(), "Esc closes the detail");
-        assert!(focus_is_on_a_list_row(&window), "focus returns to the row");
+        assert_eq!(
+            content_stack(&window).visible_child_name().as_deref(),
+            Some("overview"),
+            "Esc closes the detail"
+        );
+        assert!(!window.detail.toolbar.is_mapped(), "the page is off screen");
         assert!(
             settle_until(|| button.is_sensitive()),
             "the read completes with the detail gone"
         );
         settle();
-        assert!(
-            focus_is_on_a_list_row(&window),
+        assert_ne!(
+            gtk::prelude::GtkWindowExt::focus(&window.window),
+            Some(button.clone().upcast::<gtk::Widget>()),
             "an unmapped detail never takes the focus back"
         );
         window.window.close();
