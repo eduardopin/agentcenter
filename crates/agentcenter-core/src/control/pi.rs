@@ -792,6 +792,16 @@ pub struct PickupEvidence {
     pub loaded_entry_id: Option<String>,
 }
 
+/// The static code a validated reply names, from the protocol tables. A caller
+/// that has to show the refusal's own code keeps it without owning the tables.
+pub fn known_code(code: &str) -> Option<&'static str> {
+    CODES
+        .iter()
+        .chain(PICKUP_CODES)
+        .find(|c| **c == code)
+        .copied()
+}
+
 /// Converts a validated protocol 3 reply that carries a pickup record. The
 /// handoff file is only stat'ed (size, mtime), never opened.
 pub fn progress(r: &Reply) -> Result<(pickup::Progress, PickupEvidence), Error> {
@@ -799,12 +809,7 @@ pub fn progress(r: &Reply) -> Result<(pickup::Progress, PickupEvidence), Error> 
         .pickup
         .as_ref()
         .ok_or_else(|| unknown("reply has no pickup record"))?;
-    let code = CODES
-        .iter()
-        .chain(PICKUP_CODES)
-        .find(|c| **c == r.code)
-        .copied()
-        .ok_or_else(|| unknown("reply carries an unknown code"))?;
+    let code = known_code(&r.code).ok_or_else(|| unknown("reply carries an unknown code"))?;
     let handoff = match &p.handoff {
         None => None,
         Some(h) => {

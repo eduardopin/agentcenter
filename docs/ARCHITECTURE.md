@@ -334,6 +334,27 @@ the action flow end to end on a machine without an input injector (ydotool,
 wtype); the core `Guard` still refuses pid 1, the app itself, herdr and other
 users' processes, and the actions are never automatic otherwise.
 
+### Handoff + new session in the GUI
+
+`actions_ui::session_control` offers `Handoff + new session` only when the
+session can run it: a Pi session needs a herdr pane whose process is that exact
+Pi instance with an enabled handoff, and a Claude Code session needs an enabled
+handoff in herdr. The button opens one confirmation, and the panel then runs the
+pickup on the worker thread and polls the same operation ID:
+
+- Claude Code: `control::claude::Controller::pickup_start` and `pickup_status`
+  (CC6).
+- Pi: `control::pi::handoff_pickup` and `pickup_status` (CC5, protocol 3).
+
+Both adapters return `control::pickup::Progress`, so the panel shows the same six
+stages up to `pickup_loaded`. A failed or unknown stage keeps the old session
+selected and shows its resume route, and the panel never sends one operation
+twice. `scripts/e2e-gui-pickup.sh` always runs the GUI port tests. It runs the
+isolated Herdr runs, one Claude Code session and one Pi session up to
+`pickup_loaded`, only when all of these are present: `herdr`, `jq`, `node`,
+`claude`, a handoff skill (`clear-pickup` or `handoff`) and the private Pi
+runtime. A missing one skips that run with its reason.
+
 ## Opt-in session control (CC1)
 
 `agentcenter-core::control` is an explicit control boundary, separate from the
