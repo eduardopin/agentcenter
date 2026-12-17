@@ -39,6 +39,7 @@ use adw::prelude::*;
 use agentcenter_core::actions::Target;
 use agentcenter_core::cockpit::{LOOP_REPEATS, Thresholds};
 use agentcenter_core::control::herdr::{Endpoint, Target as FocusTarget};
+use agentcenter_core::graphify::BlastRadius;
 use agentcenter_core::{HISTORY_LEN, History, IoStallSource, Session, SessionHistory, Snapshot};
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -1038,6 +1039,247 @@ fn speak(w: &impl IsA<gtk::Accessible>, text: &str) {
     w.update_property(&[gtk::accessible::Property::Label(text)]);
 }
 
+/// Communities and inferred leads the blast card lists before `+N more`.
+const BLAST_COMMUNITIES: usize = 3;
+const BLAST_LEADS: usize = 3;
+/// Entries the tooltip spells out; the card itself never grows past these.
+const BLAST_TIP_LEADS: usize = 8;
+const BLAST_TIP_FILES: usize = 10;
+
+fn counted(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+/// The blast card's text, without GTK: one line of counts, the communities,
+/// the inferred leads and the one sentence a screen reader hears.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BlastText {
+    pub summary: String,
+    pub communities: String,
+    pub leads: String,
+    pub tooltip: String,
+    pub a11y: String,
+}
+
+impl BlastText {
+    /// Text for a resolved blast radius. Graph values are sanitized: a label
+    /// comes from a file graphify parsed, not from this program.
+    pub fn of(b: &BlastRadius) -> Self {
+        let files = b.changed_files.len();
+        let leads: Vec<(String, String, String)> = b
+            .dependents
+            .iter()
+            .filter(|d| d.is_lead())
+            .map(|d| {
+                (
+                    sanitize(&d.label).into_owned(),
+                    sanitize(&d.file).into_owned(),
+                    sanitize(&d.relation).into_owned(),
+                )
+            })
+            .collect();
+        let dependents = if b.truncated {
+            format!("{}+ dependents", b.dependents.len())
+        } else {
+            counted(b.dependents.len(), "dependent", "dependents")
+        };
+        let summary = format!(
+            "{} \u{b7} {dependents} \u{b7} {}",
+            counted(files, "changed file", "changed files"),
+            counted(leads.len(), "inferred lead", "inferred leads"),
+        );
+
+        let communities: Vec<String> = b
+            .communities
+            .iter()
+            .map(|c| {
+                let nodes = c.changed_nodes;
+                let name = if c.name.is_empty() {
+                    format!("#{}", c.id)
+                } else {
+                    sanitize(&c.name).into_owned()
+                };
+                format!("{name} ({nodes})")
+            })
+            .collect();
+        let communities_text = if communities.is_empty() {
+            String::new()
+        } else {
+            let listed = communities
+                .iter()
+                .take(BLAST_COMMUNITIES)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            match communities.len().checked_sub(BLAST_COMMUNITIES) {
+                Some(rest) if rest > 0 => format!("Communities: {listed}, +{rest} more"),
+                _ => format!("Communities: {listed}"),
+            }
+        };
+
+        let leads_text = if leads.is_empty() {
+            String::new()
+        } else {
+            let listed = leads
+                .iter()
+                .take(BLAST_LEADS)
+                .map(|(label, _, _)| label.clone())
+                .collect::<Vec<_>>()
+                .join(", ");
+            match leads.len().checked_sub(BLAST_LEADS) {
+                Some(rest) if rest > 0 => format!("{listed}, +{rest} more"),
+                _ => listed,
+            }
+        };
+
+        let mut tooltip = summary.clone();
+        if !communities.is_empty() {
+            tooltip.push_str(&format!(". Communities: {}", communities.join(", ")));
+        }
+        if !leads.is_empty() {
+            let listed = leads
+                .iter()
+                .take(BLAST_TIP_LEADS)
+                .map(
+                    |(label, file, relation)| match (file.is_empty(), relation.is_empty()) {
+                        (true, true) => label.clone(),
+                        (false, true) => format!("{label} ({file})"),
+                        (true, false) => format!("{label} ({relation})"),
+                        (false, false) => format!("{label} ({file}, {relation})"),
+                    },
+                )
+                .collect::<Vec<_>>()
+                .join(", ");
+            tooltip.push_str(&format!(". Inferred leads: {listed}"));
+        }
+        if files > 0 {
+            let changed = b
+                .changed_files
+                .iter()
+                .take(BLAST_TIP_FILES)
+                .map(|f| sanitize(f).into_owned())
+                .collect::<Vec<_>>()
+                .join(", ");
+            tooltip.push_str(&format!(". Changed: {changed}"));
+        }
+
+        let mut a11y = format!(
+            "Blast radius, {files}: {dependents}",
+            files = counted(files, "changed file", "changed files")
+        );
+        if !communities.is_empty() {
+            a11y.push_str(&format!(
+                ", {}",
+                counted(communities.len(), "community", "communities")
+            ));
+        }
+        if !leads.is_empty() {
+            let listed = leads
+                .iter()
+                .take(BLAST_LEADS)
+                .map(|(label, _, _)| label.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            a11y.push_str(&format!(
+                ", including {}: {listed}",
+                counted(leads.len(), "inferred lead", "inferred leads")
+            ));
+        }
+
+        Self {
+            summary,
+            communities: communities_text,
+            leads: leads_text,
+            tooltip,
+            a11y,
+        }
+    }
+}
+
+fn wrap_label(l: &gtk::Label) {
+    l.set_wrap(true);
+    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    l.set_hexpand(true);
+}
+
+/// The blast card: counts, communities and the INFERRED leads. It is built
+/// hidden and only shows once a graph answers, so a session without one takes
+/// no room and the detail shifts nothing.
+struct BlastCard {
+    row: gtk::Box,
+    summary: gtk::Label,
+    communities: gtk::Label,
+    leads_row: gtk::Box,
+    leads: gtk::Label,
+    /// The text last drawn; an identical one repaints and speaks nothing.
+    shown: RefCell<Option<BlastText>>,
+    /// The accessible label last spoken for the card.
+    spoken: RefCell<String>,
+}
+
+impl BlastCard {
+    fn new() -> Self {
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        row.add_css_class("detail-blast");
+        row.set_visible(false);
+        let title = label(&["blast-title"]);
+        title.set_label("Blast radius");
+        title.set_accessible_role(gtk::AccessibleRole::Heading);
+        let caption = label(&["blast-caption"]);
+        caption.set_label("graphify");
+        caption.set_hexpand(true);
+        caption.set_xalign(1.0);
+        caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        head.append(&title);
+        head.append(&caption);
+        let summary = label(&["blast-line", "blast-summary"]);
+        wrap_label(&summary);
+        let communities = label(&["blast-line"]);
+        wrap_label(&communities);
+        communities.set_visible(false);
+        let badge = label(&["ac-pill", "blast-badge"]);
+        badge.set_label("INFERRED");
+        badge.set_valign(gtk::Align::Start);
+        let leads = label(&["blast-line"]);
+        wrap_label(&leads);
+        let leads_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        leads_row.append(&badge);
+        leads_row.append(&leads);
+        leads_row.set_visible(false);
+        row.append(&head);
+        row.append(&summary);
+        row.append(&communities);
+        row.append(&leads_row);
+        Self {
+            row,
+            summary,
+            communities,
+            leads_row,
+            leads,
+            shown: RefCell::default(),
+            spoken: RefCell::default(),
+        }
+    }
+
+    fn draw(&self, t: &BlastText) {
+        set_label(&self.summary, &t.summary);
+        set_label(&self.communities, &t.communities);
+        self.communities.set_visible(!t.communities.is_empty());
+        set_label(&self.leads, &t.leads);
+        self.leads_row.set_visible(!t.leads.is_empty());
+        set_tip(&self.row, &t.tooltip);
+        if replace_if_changed(&self.spoken, &t.a11y) {
+            speak(&self.row, &t.a11y);
+        }
+        self.row.set_visible(true);
+    }
+}
+
 /// One kernel chart card: title, unit and the newest reading on top, the
 /// line under it, and a [`Timeline`] with its axis.
 struct ChartCell {
@@ -1471,6 +1713,8 @@ pub struct Detail {
     idle_billing_value: gtk::Label,
     /// Accessible label last spoken for the idle-but-billing row.
     idle_billing_spoken: RefCell<String>,
+    /// Blast radius of the working tree, when a graphify graph answered.
+    blast: BlastCard,
     procs_head: gtk::Label,
     history: Rc<HistoryView>,
     procs: Rc<ProcessBars>,
@@ -1732,6 +1976,8 @@ impl Detail {
         idle_billing_row.append(&idle_billing_value);
         idle_billing_row.set_visible(false);
 
+        let blast = BlastCard::new();
+
         let procs_head = label(&["detail-section"]);
         procs_head.set_accessible_role(gtk::AccessibleRole::Heading);
         // One short caption on the heading's row; the accounting is its tooltip.
@@ -1764,6 +2010,7 @@ impl Detail {
         body.append(&transcript.widget);
         body.append(&compaction_row);
         body.append(&idle_billing_row);
+        body.append(&blast.row);
         body.append(&history.cockpit_note);
         body.append(&history.cockpit_panel);
         body.append(&session.widget);
@@ -1869,6 +2116,7 @@ impl Detail {
             idle_billing_row,
             idle_billing_value,
             idle_billing_spoken: RefCell::default(),
+            blast,
             procs_head,
             history,
             procs,
@@ -1945,6 +2193,27 @@ impl Detail {
         });
     }
 
+    /// Shows the blast radius resolved for the shown session, or hides the
+    /// card. The caller supplies the value its worker already answered with:
+    /// this side never runs git, reads a file or waits on a clock, and an
+    /// identical value repaints nothing.
+    pub fn set_blast_radius(&self, blast: Option<&BlastRadius>) {
+        let text = blast.map(BlastText::of);
+        if self.blast.shown.borrow().as_ref() == text.as_ref() {
+            return;
+        }
+        match &text {
+            Some(t) => {
+                self.blast.draw(t);
+                self.blast.shown.replace(Some(t.clone()));
+            }
+            None => {
+                self.blast.row.set_visible(false);
+                self.blast.shown.replace(None);
+            }
+        }
+    }
+
     /// The session the detail shows, for the window's tests.
     #[cfg(test)]
     pub fn shown_pid(&self) -> Option<u32> {
@@ -2011,6 +2280,7 @@ impl Detail {
             );
             self.procs.clear();
             self.shown.replace(None);
+            self.set_blast_radius(None);
         }
         match snap {
             Some(s) => self.apply(s, history, home),
@@ -2059,6 +2329,7 @@ impl Detail {
                         "{name} is no longer running. Choose another session in the list."
                     ))));
                 self.procs.clear();
+                self.set_blast_radius(None);
                 self.set_page(STACK_ENDED);
             }
             return;
@@ -2292,6 +2563,7 @@ mod tests {
     use super::*;
     use crate::state_glyph::Shape;
     use agentcenter_core::adapters::AgentRole;
+    use agentcenter_core::graphify::{CommunityHit, Confidence, Dependent};
     use agentcenter_core::overlay::{HerdrOverlay, SessionOverlay};
 
     fn session(role: AgentRole) -> Session {
@@ -2777,6 +3049,216 @@ mod tests {
                 "an identical tick repaints nothing"
             );
             assert_eq!(shown.get(), first_shown, "nor shows or hides the row");
+        });
+    }
+
+    /// A blast radius with more communities and inferred leads than the card
+    /// lists, and labels long enough to overflow a card that does not wrap.
+    fn blast() -> BlastRadius {
+        let lead = |id: &str, label: &str| Dependent {
+            id: id.into(),
+            label: label.into(),
+            file: "crates/agentcenter/src/detail.rs".into(),
+            relation: "calls".into(),
+            confidence: Confidence::Inferred,
+            community: Some(3),
+        };
+        BlastRadius {
+            changed_files: vec![
+                "crates/agentcenter/src/detail.rs".into(),
+                "crates/agentcenter-core/src/graphify.rs".into(),
+                "docs/specs/blast-radius.md".into(),
+            ],
+            communities: vec![
+                CommunityHit {
+                    id: 3,
+                    name: "detail ui".into(),
+                    changed_nodes: 12,
+                },
+                CommunityHit {
+                    id: 5,
+                    name: "graphify parse".into(),
+                    changed_nodes: 6,
+                },
+                CommunityHit {
+                    id: 7,
+                    name: "blast resolve".into(),
+                    changed_nodes: 4,
+                },
+                CommunityHit {
+                    id: 9,
+                    name: "cli".into(),
+                    changed_nodes: 2,
+                },
+                CommunityHit {
+                    id: 11,
+                    name: String::new(),
+                    changed_nodes: 1,
+                },
+            ],
+            dependents: vec![
+                Dependent {
+                    id: "fact".into(),
+                    label: "Detail::render".into(),
+                    file: "crates/agentcenter/src/detail.rs".into(),
+                    relation: "calls".into(),
+                    confidence: Confidence::Extracted,
+                    community: Some(3),
+                },
+                Dependent {
+                    id: "window".into(),
+                    label: "Window::show".into(),
+                    file: "crates/agentcenter/src/window.rs".into(),
+                    relation: "calls".into(),
+                    confidence: Confidence::Extracted,
+                    community: Some(3),
+                },
+                lead(
+                    "lead-1",
+                    "agentcenter_surface::a_very_long_module_path::function_that_never_breaks",
+                ),
+                lead(
+                    "lead-2",
+                    "graphify_parse::resolve_communities_and_dependents_from_the_graph",
+                ),
+                lead(
+                    "lead-3",
+                    "cli::blast_radius::print_communities_and_inferred_leads",
+                ),
+                lead("lead-4", "tests::detail::blast_card_fits_the_narrow_page"),
+                lead("lead-5", "docs::specs::blast_radius_markdown_renderer"),
+            ],
+            truncated: false,
+        }
+    }
+
+    fn count_notifies(w: &impl IsA<gtk::Widget>, property: &str, counter: &Rc<Cell<u32>>) {
+        let seen = counter.clone();
+        w.connect_notify_local(Some(property), move |_, _| seen.set(seen.get() + 1));
+    }
+
+    #[test]
+    fn blast_card_stays_hidden_without_a_graph() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let detail = Detail::new(false);
+            assert!(
+                !detail.blast.row.is_visible(),
+                "the card is born hidden: no graph, no room"
+            );
+            detail.toolbar.set_content(gtk::Widget::NONE);
+            detail.stack.set_size_request(360, -1);
+            let win = gtk::Window::new();
+            win.set_child(Some(&detail.stack));
+            win.present();
+            detail.show(Some(42), Some(&snapshot_of(vec![described()])), None, None);
+            pump(200);
+            assert_eq!(detail.blast.row.width(), 0, "a hidden card takes no width");
+            assert_eq!(detail.blast.row.height(), 0, "nor any height");
+
+            detail.set_blast_radius(Some(&blast()));
+            pump(100);
+            assert!(detail.blast.row.is_visible(), "a graph shows the card");
+            assert!(detail.blast.summary.label().contains("3 changed files"));
+
+            let mut other = described();
+            other.pid = 43;
+            other.starttime = Some(1);
+            detail.show(Some(43), Some(&snapshot_of(vec![other])), None, None);
+            assert!(
+                !detail.blast.row.is_visible(),
+                "switching to a session without a graph hides it"
+            );
+            win.destroy();
+        });
+    }
+
+    #[test]
+    fn blast_card_shows_communities_and_inferred_leads_and_fits_360_px() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let detail = Detail::new(false);
+            detail.toolbar.set_content(gtk::Widget::NONE);
+            detail.stack.set_size_request(360, -1);
+            let win = gtk::Window::new();
+            win.set_child(Some(&detail.stack));
+            win.present();
+            detail.show(Some(42), Some(&snapshot_of(vec![described()])), None, None);
+            detail.set_blast_radius(Some(&blast()));
+            pump(300);
+            assert!(detail.blast.row.is_visible());
+            assert!(detail.blast.summary.label().contains("7 dependents"));
+            assert!(detail.blast.summary.label().contains("5 inferred leads"));
+            let communities = detail.blast.communities.label();
+            assert!(communities.contains("detail ui (12)"), "{communities}");
+            assert!(communities.contains("+2 more"), "{communities}");
+            let leads = detail.blast.leads.label();
+            assert!(
+                leads.contains("agentcenter_surface::a_very_long_module_path"),
+                "{leads}"
+            );
+            assert!(leads.contains("+2 more"), "{leads}");
+            assert!(detail.blast.leads_row.is_visible());
+            let badged = descendants(detail.blast.leads_row.upcast_ref())
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                .any(|l| l.label() == "INFERRED");
+            assert!(badged, "the leads are badged INFERRED");
+            for line in [
+                &detail.blast.summary,
+                &detail.blast.communities,
+                &detail.blast.leads,
+            ] {
+                assert!(line.wraps(), "{} wraps", line.label());
+                assert_eq!(line.wrap_mode(), gtk::pango::WrapMode::WordChar);
+            }
+            let (minimum, _, _, _) = detail.blast.row.measure(gtk::Orientation::Horizontal, -1);
+            assert!(minimum <= 360, "minimum width {minimum} overflows 360 px");
+            win.destroy();
+        });
+    }
+
+    #[test]
+    fn an_identical_blast_radius_repaints_and_speaks_nothing() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let detail = Detail::new(false);
+            let snap = snapshot_of(vec![described()]);
+            detail.show(Some(42), Some(&snap), None, None);
+            let summary = Rc::new(Cell::new(0));
+            let communities = Rc::new(Cell::new(0));
+            let leads = Rc::new(Cell::new(0));
+            let card = Rc::new(Cell::new(0));
+            let leads_row = Rc::new(Cell::new(0));
+            count_notifies(&detail.blast.summary, "label", &summary);
+            count_notifies(&detail.blast.communities, "label", &communities);
+            count_notifies(&detail.blast.leads, "label", &leads);
+            count_notifies(&detail.blast.row, "visible", &card);
+            count_notifies(&detail.blast.leads_row, "visible", &leads_row);
+            detail.set_blast_radius(Some(&blast()));
+            let first = (
+                summary.get(),
+                communities.get(),
+                leads.get(),
+                card.get(),
+                leads_row.get(),
+            );
+            let spoken = SPOKEN.with(Cell::get);
+            detail.apply(&snap, None, None);
+            detail.set_blast_radius(Some(&blast()));
+            assert_eq!(
+                (
+                    summary.get(),
+                    communities.get(),
+                    leads.get(),
+                    card.get(),
+                    leads_row.get(),
+                ),
+                first,
+                "an identical blast radius repaints nothing"
+            );
+            assert_eq!(SPOKEN.with(Cell::get), spoken, "nor announces it again");
+            assert!(detail.focus_target.borrow().is_none(), "focus untouched");
         });
     }
 

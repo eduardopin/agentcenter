@@ -170,3 +170,35 @@ procbar.mux > hatch {
   padding-right: var(--ac-space-1);
   min-width: 0;
 }
+
+/* ==== Blast radius ==== What the graphify graph says about the working tree:
+ * counts, the communities it touches and the INFERRED leads. The card is built
+ * hidden and only takes room once a graph answers, so a session without one
+ * leaves the detail exactly as it was. The labels wrap at any character: a
+ * long symbol from the graph must never push the card past 360 px. */
+.session-detail .detail-blast {
+  margin: var(--ac-space-2) var(--ac-space-4) 0;
+  padding: var(--ac-space-2) var(--ac-space-3);
+  border-radius: 12px;
+  background-color: var(--ac-surface-panel);
+}
+.session-detail .blast-title {
+  font-size: 0.86em;
+  font-weight: 700;
+  color: var(--ac-text-primary);
+}
+.session-detail .blast-caption {
+  font-size: 0.8em;
+  color: var(--ac-text-secondary);
+}
+.session-detail .blast-line {
+  font-size: 0.86em;
+  color: var(--ac-text-primary);
+}
+.session-detail .blast-summary {
+  font-feature-settings: "tnum";
+}
+.session-detail .detail-blast .blast-badge {
+  padding: 0 var(--ac-space-1);
+  font-size: 0.72em;
+}
