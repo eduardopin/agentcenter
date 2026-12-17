@@ -27,3 +27,9 @@ In scope: the `agentcenter` and `agentcenter-cli` programs, `install.sh`, and
 the extensions and integrations in this repository. Out of scope: the agents
 AgentCenter observes, and vulnerabilities in third-party dependencies that
 have an upstream advisory (report those upstream).
+
+## Threat model
+
+The control surface, its trust boundaries and the data it reads are described in
+[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). Each statement there links to the
+code or test that enforces it.
