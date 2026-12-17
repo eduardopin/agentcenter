@@ -12,10 +12,17 @@ mod probe;
 mod server;
 mod worker;
 
+pub mod jobs;
+
 pub use client::{ClientError, complete, connection_attempts};
 pub use endpoint::{Endpoint, EndpointError};
 pub use guard::{Guard, Refusal, Verdict};
 pub use job::{DEFAULT_MAX_TOKENS, Job, Message};
+pub use jobs::{
+    PANE_STATE_LABELS, PANE_STATE_MAX_TOKENS, PANE_STATE_TIMEOUT, PaneState, PaneStateConfig,
+    PaneStateDecision, PaneStateError, STATE_GBNF, STATE_SYSTEM_PROMPT, bounded_tail,
+    classify_pane_state,
+};
 pub use probe::{DEFAULT_PROBE_TIMEOUT, ProbeStatus, probe};
 pub use server::{
     DEFAULT_CTX_SIZE, DEFAULT_MODEL_BUDGET_BYTES, DEFAULT_READY_TIMEOUT, DEFAULT_SHUTDOWN_TIMEOUT,
@@ -23,10 +30,10 @@ pub use server::{
 };
 pub use worker::{JobHandle, Worker};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// De onde veio o texto mostrado.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Rules,
