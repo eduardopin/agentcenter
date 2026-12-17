@@ -14,6 +14,7 @@
 //! (actions_ui.rs).
 
 use crate::actions_ui::Actions;
+use crate::command_bar::{CommandBar, Hooks, Mutation};
 use crate::detail::Detail;
 use crate::machine_history::{MachineHistory, Readout};
 use crate::machine_strip::MachineStrip;
@@ -25,6 +26,7 @@ use crate::spend::SpendTracker;
 use crate::token_map::TokenInput;
 use adw::prelude::*;
 use agentcenter_core::procfs::ReadError;
+use agentcenter_core::slm::{Endpoint, RouterSession};
 use agentcenter_core::{Frame, History, IoStallSource, Snapshot};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -97,6 +99,10 @@ pub struct Window {
     probed: Cell<bool>,
     /// One tracker for the token map and the list, fed on every snapshot.
     pub(crate) spend: Rc<RefCell<SpendTracker>>,
+    /// Ctrl+K: routes a typed command and dispatches it through the same
+    /// controls the list and the detail already use.
+    #[cfg_attr(not(test), expect(dead_code, reason = "kept alive; read by tests"))]
+    command_bar: Rc<CommandBar>,
 }
 
 /// What the vertical paned's top child shows.
@@ -799,6 +805,100 @@ impl Window {
 
         let last: Rc<RefCell<Option<Arc<Snapshot>>>> = Rc::default();
         let last_history: Rc<RefCell<Option<Arc<History>>>> = Rc::default();
+
+        let bar_endpoint = prefs
+            .slm_endpoint()
+            .and_then(|value| match Endpoint::parse(&value) {
+                Ok(endpoint) => Some(endpoint),
+                Err(e) => {
+                    eprintln!("agentcenter: slm-endpoint ignored: {e}");
+                    None
+                }
+            });
+        let bar_sessions = {
+            let last = last.clone();
+            Rc::new(move || {
+                last.borrow()
+                    .as_ref()
+                    .map(|snapshot| {
+                        snapshot
+                            .sessions
+                            .iter()
+                            .map(RouterSession::from_session)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+        };
+        let bar_open = {
+            let (list, split, narrow, content, toast) = (
+                list.clone(),
+                split.clone(),
+                narrow.clone(),
+                content.clone(),
+                toasts.clone(),
+            );
+            Rc::new(move |pid: u32| {
+                if !list.select_pid(pid) {
+                    toast.add_toast(adw::Toast::new("That session is no longer in the list."));
+                    return;
+                }
+                if narrow.get() {
+                    split.set_show_content(true);
+                } else {
+                    content.set_visible_child_name("detail");
+                }
+            })
+        };
+        let bar_reclaim = {
+            let view = view.clone();
+            Rc::new(move || view.set_visible_child_name(VIEW_RECLAIM))
+        };
+        let bar_mutate = {
+            let (list, split, narrow, content, detail, toast) = (
+                list.clone(),
+                split.clone(),
+                narrow.clone(),
+                content.clone(),
+                detail.clone(),
+                toasts.clone(),
+            );
+            Rc::new(move |pid: u32, mutation: Mutation| {
+                if !list.select_pid(pid) {
+                    toast.add_toast(adw::Toast::new("That session is no longer in the list."));
+                    return;
+                }
+                if narrow.get() {
+                    split.set_show_content(true);
+                } else {
+                    content.set_visible_child_name("detail");
+                }
+                let op = mutation.row_op();
+                let toast = toast.clone();
+                detail.request(pid, op, move || {
+                    toast.add_toast(adw::Toast::new(&format!(
+                        "{} is not available for this session now",
+                        op.label()
+                    )));
+                });
+            })
+        };
+        let bar_fallback = {
+            let list = list.clone();
+            Rc::new(move || list.focus_selected())
+        };
+        let command_bar = CommandBar::new(
+            &window,
+            Hooks {
+                sessions: bar_sessions,
+                endpoint: Rc::new(move || bar_endpoint.clone()),
+                open: bar_open,
+                reclaim: bar_reclaim,
+                mutate: bar_mutate,
+                fallback_focus: bar_fallback,
+            },
+        );
+        body.prepend(&command_bar.widget);
         let (d, lst, lh, h, mp) = (
             detail.clone(),
             last.clone(),
@@ -1060,6 +1160,7 @@ impl Window {
             actions,
             probed: Cell::new(false),
             spend,
+            command_bar,
         }
     }
 

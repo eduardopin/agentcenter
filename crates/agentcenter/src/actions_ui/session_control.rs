@@ -1014,6 +1014,12 @@ impl SessionControls {
     pub fn set_poll(&self, every: std::time::Duration) {
         self.panel.poll.set(every);
     }
+    /// An operation was confirmed and not yet terminal, for the command bar's
+    /// no-action-before-confirmation test.
+    #[cfg(test)]
+    pub fn has_operation(&self) -> bool {
+        self.panel.controller.borrow().query().is_some()
+    }
     /// Screen-reader announcements made so far, oldest first (bounded).
     #[allow(dead_code)]
     pub fn announcements(&self) -> Vec<String> {

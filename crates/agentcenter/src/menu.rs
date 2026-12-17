@@ -86,6 +86,7 @@ pub fn model() -> gio::Menu {
         themes.append_item(&item);
     }
     let view = gio::Menu::new();
+    view.append(Some("_Command Bar"), Some("win.command-bar"));
     view.append_section(Some("Theme"), &themes);
 
     let help = gio::Menu::new();

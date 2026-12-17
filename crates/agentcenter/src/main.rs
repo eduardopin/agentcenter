@@ -4,6 +4,7 @@
 
 mod actions_ui;
 mod app;
+mod command_bar;
 mod context_gauge;
 mod detail;
 mod feed;
