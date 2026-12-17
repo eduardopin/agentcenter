@@ -455,8 +455,8 @@ the first and the sessions at or above 75 % in the second.
 
 ```
 wide and compact
-( ⁄ ) 11   Sessions      Context 77 %     ( ⁄ )
-      11 of 40           orbit-web-perf-pass
+Sessions  ( ⁄ 11 )      Context 77 %  ( ⁄ )
+11 of 40                orbit-web-perf-pass
 ```
 
 - **Wide and compact.** Each cell is two lines tall at every width. The
@@ -464,10 +464,12 @@ wide and compact
   and the context session name ellipsizes at 24 characters with the full
   text in the tooltip. At 360 px both cells keep their two lines and stay
   under the window width.
-- **Empty and single.** No open session prints a dash, never 0, with
-  `no open sessions`; a session without a context prints
-  `no context reading`. One session and one live sub-session use the
-  singular in the spoken label (`1 open session, 1 live sub-session`).
+- **Empty and single.** In Context, no open session prints a dash, never 0,
+  with `no open sessions`; in Sessions, a dash appears before the first
+  snapshot and `0` appears once updated with zero sessions. A session
+  without a context prints `no context reading`. One session and one live
+  sub-session use the singular in the spoken label (`1 open session, 1 live
+  sub-session`).
 - **One sentence per widget.** The menu button of each gauge carries the
   whole summary as its accessible label, and the percent and the name that
   the gauge creates are `Presentation`, with the number inside the ring.

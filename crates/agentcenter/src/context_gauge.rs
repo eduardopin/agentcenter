@@ -626,7 +626,11 @@ mod tests {
                     win.set_child(Some(&gauge.root));
                     win.present();
                     settle();
-                    assert!(gauge.root.width() <= width, "{name} at {width}");
+                    assert!(
+                        (1..=width).contains(&gauge.root.width()),
+                        "{name} at {width}: rendered width {}",
+                        gauge.root.width()
+                    );
                     assert_ne!(
                         gauge.button.accessible_role(),
                         gtk::AccessibleRole::Presentation,

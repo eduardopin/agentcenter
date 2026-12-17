@@ -424,13 +424,14 @@ impl Strip {
     ) -> bool {
         let imp = self.imp();
         let mut changed = false;
-        for (l, v) in imp.lines.borrow().iter().zip(series) {
+        for (i, l) in imp.lines.borrow().iter().enumerate() {
+            let v = series.get(i).copied().unwrap_or(&[]);
             changed |= l.set(v, max, cap);
         }
         let mut relayout = false;
         let at: Vec<f64> = limits
             .iter()
-            .filter(|l| max > 0.0 && l.is_finite() && (0.0..=max).contains(l))
+            .filter(|l| max.is_finite() && max > 0.0 && l.is_finite() && (0.0..=max).contains(l))
             .map(|l| l / max)
             .collect();
         if *imp.limits.borrow() != at {
@@ -447,17 +448,22 @@ impl Strip {
             relayout = true;
         }
         let len = series.first().map_or(0, |s| s.len());
-        let next = (bands.to_vec(), len, cap);
+        let valid: Vec<Range<usize>> = bands
+            .iter()
+            .filter(|r| r.start < r.end && r.end <= len)
+            .cloned()
+            .collect();
+        let next = (valid.clone(), len, cap);
         if *imp.bands.borrow() != next {
             let mut boxes = imp.band_boxes.borrow_mut();
-            while boxes.len() < bands.len() {
+            while boxes.len() < valid.len() {
                 let b = mark_box();
                 b.add_css_class("band");
                 b.insert_before(self, None::<&gtk::Widget>);
                 boxes.push(b);
             }
             for (i, b) in boxes.iter().enumerate() {
-                b.set_visible(i < bands.len());
+                b.set_visible(i < valid.len());
             }
             imp.bands.replace(next);
             relayout = true;
@@ -685,6 +691,19 @@ mod tests {
                 "clearing the bands is a change"
             );
             assert!(s.bands_now().0.is_empty());
+            let b = [5.0];
+            assert!(
+                s.set_marked(&[&a, &b], 4.0, 8, &[2.0], &[]),
+                "second series drawn"
+            );
+            assert!(
+                s.set_marked(&[], 4.0, 8, &[2.0], &[]),
+                "omitting the series clears the drawn lines"
+            );
+            assert!(
+                !s.set_marked(&[], 4.0, 8, &[2.0], &[]),
+                "omitted series stay empty: nothing left to clear"
+            );
         });
     }
 
@@ -697,7 +716,13 @@ mod tests {
             gtk_init();
             let s = Strip::new(1);
             let a = [1.0, 2.0];
-            s.set_marked(&[&a], 4.0, 8, &[2.0, 3.0, 8.0, -1.0, f64::NAN], &[]);
+            s.set_marked(
+                &[&a],
+                4.0,
+                8,
+                &[2.0, 3.0, 8.0, -1.0, f64::NAN, f64::INFINITY],
+                &[],
+            );
             assert_eq!(s.limits_now(), vec![0.5, 0.75]);
             let marks = s.mark_widgets();
             assert_eq!(marks.len(), 2, "one born with the strip, one on demand");
@@ -711,6 +736,11 @@ mod tests {
             s.allocate(100, 40, -1, None);
             assert_eq!(s.limits_now(), vec![1.0]);
             assert_eq!(marks[0].allocation().y(), 0, "the top of the scale");
+            s.set_marked(&[&a], f64::INFINITY, 8, &[4.0], &[]);
+            assert!(
+                s.limits_now().is_empty(),
+                "an infinite top rejects every limit"
+            );
         });
     }
 
@@ -727,15 +757,12 @@ mod tests {
                 s.set_marked(&[], 1.0, HISTORY_LEN, &[], &[0..3]),
                 "no series to repaint, but the band state is stored"
             );
-            assert_eq!(s.bands_now(), (vec![0..3], 0, HISTORY_LEN));
+            assert_eq!(s.bands_now(), (vec![], 0, HISTORY_LEN));
             let one = [2.0];
-            assert!(s.set_marked(&[&one], 4.0, HISTORY_LEN, &[], &[3..9]));
+            assert!(s.set_marked(&[&one], 4.0, HISTORY_LEN, &[], &[0..1]));
             s.allocate(100, 20, -1, None);
             let bars = s.band_widgets();
             assert!(bars[0].is_visible(), "the run exists in the state");
-            assert_eq!(bars[0].width(), 0, "past the series: nothing drawn");
-            assert!(s.set_marked(&[&one], 4.0, HISTORY_LEN, &[], &[0..1]));
-            s.allocate(100, 20, -1, None);
             let bar = bars[0].allocation();
             assert!(
                 bar.x() >= 0 && bar.x() + bar.width() <= 100,
@@ -747,7 +774,14 @@ mod tests {
             );
             assert_eq!(bar.y(), 20 - BAND_PX, "always at the footer");
             assert_eq!(bar.height(), BAND_PX);
-            assert!(s.set_marked(&[&one], 4.0, HISTORY_LEN, &[], &[]));
+            assert!(s.set_marked(&[&one], 4.0, HISTORY_LEN, &[], &[3..9]));
+            s.allocate(100, 20, -1, None);
+            assert!(s.bands_now().0.is_empty(), "past the series is dropped");
+            assert!(
+                !bars[0].is_visible(),
+                "out-of-range band hidden, not left stale on screen"
+            );
+            assert!(!s.set_marked(&[&one], 4.0, HISTORY_LEN, &[], &[]));
             assert!(!bars[0].is_visible(), "cleared back to &[]");
         });
     }
