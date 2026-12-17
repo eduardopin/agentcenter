@@ -7,7 +7,9 @@
 //! do script (`human`, `:.0%`, `:g`).
 
 use agentcenter_core::adapters::AgentRole;
-use agentcenter_core::cockpit::{Reason, Recommendation, ctx_pct, round_n};
+use agentcenter_core::cockpit::{
+    CompactionQuality, CompactionTrigger, Reason, Recommendation, ctx_pct, round_n,
+};
 use agentcenter_core::{ProcRoot, Registry, Sampler, SamplerConfig, Session, Snapshot, Summary};
 use std::fmt::Write as _;
 use std::io::Write;
@@ -272,6 +274,52 @@ pub fn py_g(x: f64) -> String {
     }
 }
 
+/// One line of compaction quality from the transcript: `auto, -48.2k tok,
+/// 4.2 s, 3 refetches, 2 compactions`; `None` without a boundary.
+pub fn compaction_line(q: Option<&CompactionQuality>) -> Option<String> {
+    let q = q.filter(|q| q.boundaries_seen > 0)?;
+    let trigger = match q.last_trigger {
+        Some(CompactionTrigger::Auto) => "auto",
+        Some(CompactionTrigger::Manual) => "manual",
+        Some(CompactionTrigger::Unknown) | None => "unknown",
+    };
+    let mut parts = vec![trigger.to_string()];
+    if q.last_pre_tokens > 0 {
+        let dropped = q.last_pre_tokens.saturating_sub(q.last_post_tokens);
+        parts.push(if dropped == 0 {
+            "0 tok".to_string()
+        } else {
+            format!("-{} tok", human(dropped as f64))
+        });
+    }
+    if q.last_duration_ms > 0 {
+        parts.push(if q.last_duration_ms >= 1000 {
+            format!("{:.1} s", q.last_duration_ms as f64 / 1000.0)
+        } else {
+            format!("{} ms", q.last_duration_ms)
+        });
+    }
+    let refetches = q.refetches_after_last_compact;
+    parts.push(format!(
+        "{refetches} {}",
+        if refetches == 1 {
+            "refetch"
+        } else {
+            "refetches"
+        }
+    ));
+    let total = q.boundaries_seen;
+    parts.push(format!(
+        "{total} {}",
+        if total == 1 {
+            "compaction"
+        } else {
+            "compactions"
+        }
+    ));
+    Some(parts.join(", "))
+}
+
 /// O motivo no texto de `analyse()` do script.
 pub fn reason_text(r: &Reason) -> String {
     match *r {
@@ -378,8 +426,9 @@ fn dash(v: Option<String>) -> String {
     v.unwrap_or_else(|| "-".to_string())
 }
 
-/// Celulas da sessao e a linha de motivos (vazia sem motivo).
-fn row(s: &Session, home: Option<&str>) -> ([String; 13], String) {
+/// Celulas da sessao, a linha de compactacao (vazia sem limite) e a de
+/// motivos (vazia sem motivo).
+fn row(s: &Session, home: Option<&str>) -> ([String; 13], Option<String>, String) {
     let o = s.overlay.as_ref();
     let c = o.and_then(|o| o.cockpit.as_ref());
     let name = o.and_then(|o| {
@@ -435,10 +484,11 @@ fn row(s: &Session, home: Option<&str>) -> ([String; 13], String) {
         dash(c.and_then(|c| c.idle_min).map(|m| int0(m) + "m")),
         cwd_cell(s.cwd.as_deref(), home),
     ];
+    let compact = compaction_line(c.and_then(|c| c.compaction.as_ref()));
     let why: Vec<String> = c
         .map(|c| c.reasons.iter().map(reason_text).collect())
         .unwrap_or_default();
-    (cells, why.join("; "))
+    (cells, compact, why.join("; "))
 }
 
 /// `(-ctx_pct, -burn)` do script, com o `ctx_pct` arredondado como ele o
@@ -469,10 +519,11 @@ pub fn render(snap: &Snapshot, all: bool, home: Option<&str>) -> String {
         (None, None) => std::cmp::Ordering::Equal,
     });
     let clean = |c: String| crate::table::sanitize(&c).into_owned();
-    let mut rows: Vec<([String; 13], String)> = vec![(HEADERS.map(String::from), String::new())];
+    let mut rows: Vec<([String; 13], Option<String>, String)> =
+        vec![(HEADERS.map(String::from), None, String::new())];
     rows.extend(sessions.iter().map(|s| {
-        let (cells, why) = row(s, home);
-        (cells.map(clean), clean(why))
+        let (cells, compact, why) = row(s, home);
+        (cells.map(clean), compact.map(clean), clean(why))
     }));
 
     let mut out = clean(summary_line(&snap.summary));
@@ -482,12 +533,12 @@ pub fn render(snap: &Snapshot, all: bool, home: Option<&str>) -> String {
         return out;
     }
     let mut widths = [0usize; 13];
-    for (r, _) in &rows {
+    for (r, _, _) in &rows {
         for (w, c) in widths.iter_mut().zip(r) {
             *w = (*w).max(c.chars().count());
         }
     }
-    for (r, why) in &rows {
+    for (r, compact, why) in &rows {
         let mut line = String::new();
         for (i, c) in r.iter().enumerate() {
             // Numeros a direita (CTX..IDLE), texto a esquerda; CWD sem preenchimento.
@@ -501,6 +552,9 @@ pub fn render(snap: &Snapshot, all: bool, home: Option<&str>) -> String {
         }
         out.push_str(line.trim_end());
         out.push('\n');
+        if let Some(compact) = compact {
+            let _ = writeln!(out, "{:9} compact: {compact}", "");
+        }
         if !why.is_empty() {
             let _ = writeln!(out, "{:9} motivo: {why}", "");
         }
@@ -764,6 +818,55 @@ mod tests {
         assert!(all.contains("OCIOSA"), "{all}");
         assert!(all.contains("motivo: sem atividade ha 200 min"), "{all}");
         assert!(!all.contains("herdr"), "{all}");
+    }
+
+    #[test]
+    fn compaction_quality_is_one_line_under_the_row_and_absent_without_it() {
+        let mut c = cockpit(100_000, 1_000_000, 1.0, None);
+        c.compaction = Some(CompactionQuality {
+            boundaries_seen: 2,
+            manual_count: 1,
+            auto_count: 1,
+            last_pre_tokens: 50_000,
+            last_post_tokens: 1_800,
+            last_duration_ms: 4_200,
+            last_trigger: Some(CompactionTrigger::Auto),
+            cumulative_dropped_tokens: 48_200,
+            total_refetches: 5,
+            refetches_after_last_compact: 3,
+        });
+        let out = render(&snap_with(vec![(20, with_cockpit(c))]), false, None);
+        let line = out
+            .lines()
+            .find(|l| l.trim_start().starts_with("compact:"))
+            .unwrap_or_else(|| panic!("no compaction line: {out}"));
+        assert_eq!(
+            line.trim(),
+            "compact: auto, -48.2k tok, 4.2 s, 3 refetches, 2 compactions"
+        );
+
+        let plain = render(
+            &snap_with(vec![(
+                20,
+                with_cockpit(cockpit(100_000, 1_000_000, 1.0, None)),
+            )]),
+            false,
+            None,
+        );
+        assert!(!plain.contains("compact:"), "{plain}");
+
+        let mut bare = cockpit(100_000, 1_000_000, 1.0, None);
+        bare.compaction = Some(CompactionQuality {
+            boundaries_seen: 1,
+            last_trigger: Some(CompactionTrigger::Unknown),
+            ..Default::default()
+        });
+        let out = render(&snap_with(vec![(20, with_cockpit(bare))]), false, None);
+        let line = out
+            .lines()
+            .find(|l| l.trim_start().starts_with("compact:"))
+            .unwrap_or_else(|| panic!("no compaction line: {out}"));
+        assert_eq!(line.trim(), "compact: unknown, 0 refetches, 1 compaction");
     }
 
     #[test]

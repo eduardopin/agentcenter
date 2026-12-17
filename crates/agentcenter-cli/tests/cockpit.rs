@@ -15,6 +15,7 @@
 use agentcenter_core::fixture::TempDir;
 use serde_json::Value;
 use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -112,11 +113,11 @@ impl World {
         self.dir.path().join("home")
     }
 
-    /// O binario com o ambiente so do mundo (nada do HOME real, nem herdr).
-    fn cli(&self, args: &[&str], env: &[(&str, &str)]) -> (Output, Duration) {
+    /// O binario com o ambiente so do mundo, no subcomando dado.
+    fn command(&self, sub: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
         let root = self.dir.path();
-        let mut cmd = Command::new(BIN);
-        cmd.arg("cockpit")
+        Command::new(BIN)
+            .arg(sub)
             .args(args)
             .env_clear()
             .env("HOME", self.home())
@@ -124,10 +125,15 @@ impl World {
             .env("CODEX_HOME", root.join("codex"))
             .env("PI_CODING_AGENT_DIR", root.join("pi"))
             .envs(env.iter().copied())
-            .stdin(Stdio::null());
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    /// O binario com o ambiente so do mundo (nada do HOME real, nem herdr).
+    fn cli(&self, args: &[&str], env: &[(&str, &str)]) -> (Output, Duration) {
         let t0 = Instant::now();
-        let out = cmd.output().unwrap();
-        (out, t0.elapsed())
+        (self.command("cockpit", args, env), t0.elapsed())
     }
 }
 
@@ -201,6 +207,15 @@ fn stdout(o: &Output) -> String {
 
 fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn session_of(snap: &Value, pid: u32) -> &Value {
+    snap["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["pid"].as_u64() == Some(u64::from(pid)))
+        .unwrap_or_else(|| panic!("pid {pid} fora do snapshot"))
 }
 
 /// (REC, CTX, BURN, CACHE, RELEI, PBACK) do C21 para cada fixture.
@@ -328,6 +343,79 @@ fn cockpit_table_and_json_match_the_c21_reference_values() {
         claude.contains("claude  anthropic  claude-opus-5-5"),
         "{claude}"
     );
+}
+
+#[test]
+fn compaction_quality_appears_in_cockpit_and_snapshot_only_after_a_boundary() {
+    let w = world(&["claude"]);
+    let pid = w.agents[0].1;
+
+    let (out, _) = w.cli(&["--json", "--all"], &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let snap: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let cockpit = &session_of(&snap, pid)["overlay"]["cockpit"];
+    assert!(
+        cockpit.get("compaction").is_none(),
+        "no boundary, no compaction key: {cockpit}"
+    );
+    let out = w.command("cockpit", &["--all"], &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stdout(&out).contains("compact:"), "{}", stdout(&out));
+
+    let path = w
+        .dir
+        .path()
+        .join("claude/projects/-elsewhere")
+        .join(format!("{SID}.jsonl"));
+    let mut transcript = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(
+        transcript,
+        "{{\"type\":\"system\",\"subtype\":\"compact_boundary\",\
+         \"compactMetadata\":{{\"trigger\":\"auto\",\"preTokens\":50000,\
+         \"postTokens\":1800,\"durationMs\":4200}}}}"
+    )
+    .unwrap();
+    writeln!(
+        transcript,
+        "{{\"type\":\"assistant\",\"sessionId\":\"{SID}\",\
+         \"requestId\":\"req_after_compact\",\"message\":{{\
+         \"model\":\"claude-opus-5-5\",\"role\":\"assistant\",\"content\":[\
+         {{\"type\":\"tool_use\",\"id\":\"toolu_again\",\"name\":\"Bash\",\
+         \"input\":{{\"command\":\"echo AGENTCENTER-CANARY-7f3a9c\",\
+         \"description\":\"AGENTCENTER-CANARY-7f3a9c\"}}}}],\
+         \"usage\":{{\"input_tokens\":10,\"output_tokens\":1}}}}}}"
+    )
+    .unwrap();
+    transcript.flush().unwrap();
+    drop(transcript);
+
+    let (out, _) = w.cli(&["--json", "--all"], &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let snap: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let q = &session_of(&snap, pid)["overlay"]["cockpit"]["compaction"];
+    assert_eq!(q["boundaries_seen"], 1, "{q}");
+    assert_eq!(q["auto_count"], 1, "{q}");
+    assert_eq!(q["last_trigger"], "auto", "{q}");
+    assert_eq!(q["last_pre_tokens"], 50_000, "{q}");
+    assert_eq!(q["last_post_tokens"], 1_800, "{q}");
+    assert_eq!(q["last_duration_ms"], 4_200, "{q}");
+    assert_eq!(q["cumulative_dropped_tokens"], 48_200, "{q}");
+    assert_eq!(q["refetches_after_last_compact"], 1, "{q}");
+
+    let out = w.command("cockpit", &["--all"], &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("compact: auto, -48.2k tok, 4.2 s, 1 refetch, 1 compaction"),
+        "{text}"
+    );
+
+    let out = w.command("snapshot", &["--json", "--interval-ms", "0"], &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let snap: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let q = &session_of(&snap, pid)["overlay"]["cockpit"]["compaction"];
+    assert_eq!(q["last_trigger"], "auto", "{q}");
+    assert_eq!(q["refetches_after_last_compact"], 1, "{q}");
 }
 
 #[test]
