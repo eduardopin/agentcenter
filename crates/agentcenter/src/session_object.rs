@@ -108,6 +108,13 @@ mod imp {
         /// Watch warning: session context is at or above 75%.
         #[property(get, set)]
         handoff_due: Cell<bool>,
+        /// Badge of a session billing with no human at the keyboard; empty
+        /// when the signal is absent or inactive.
+        #[property(get, set)]
+        idle_billing: RefCell<String>,
+        /// The same signal in words, for the badge tooltip.
+        #[property(get, set)]
+        idle_billing_tooltip: RefCell<String>,
         /// Weighted tokens of the last 30 minutes; -1 unknown. Set by the
         /// list from the spend tracker, not by `apply`.
         #[property(get, set, default = -1)]
@@ -151,7 +158,7 @@ glib::wrapper! {
 
 /// Propriedades do objeto, na ordem dos bits de [`Changed`] e das chamadas
 /// de `sync!` em [`SessionObject::apply`] (conferido em build de debug).
-pub const PROPS: [&str; 46] = [
+pub const PROPS: [&str; 48] = [
     "pid",
     "agent",
     "name",
@@ -198,6 +205,8 @@ pub const PROPS: [&str; 46] = [
     "a11y-label",
     "reason",
     "handoff-due",
+    "idle-billing",
+    "idle-billing-tooltip",
 ];
 
 /// Conjunto de propriedades que mudaram num `apply`, um bit por [`PROPS`].
@@ -322,6 +331,12 @@ impl SessionObject {
         sync!(a11y_label, set_a11y_label, row.a11y_label.as_str());
         sync!(reason, set_reason, row.reason.as_str());
         sync!(handoff_due, set_handoff_due, row.handoff_due);
+        sync!(idle_billing, set_idle_billing, row.idle_billing.as_str());
+        sync!(
+            idle_billing_tooltip,
+            set_idle_billing_tooltip,
+            row.idle_billing_tooltip.as_str()
+        );
         debug_assert_eq!(i, PROPS.len());
         changed
     }

@@ -8,7 +8,7 @@
 
 use agentcenter_core::adapters::AgentRole;
 use agentcenter_core::cockpit::{
-    CompactionQuality, CompactionTrigger, Reason, Recommendation, ctx_pct, round_n,
+    CompactionQuality, CompactionTrigger, IdleBilling, Reason, Recommendation, ctx_pct, round_n,
 };
 use agentcenter_core::{ProcRoot, Registry, Sampler, SamplerConfig, Session, Snapshot, Summary};
 use std::fmt::Write as _;
@@ -37,6 +37,10 @@ the weighted burn and % of the session budget (CLAUDE_SESSION_BUDGET), CACHE
 cache_read / tokens_in, RELEI the weighted re-read share (it decides
 HANDOFF), PBACK turns until a new session pays off, HANDOFF the age and name
 of the project's last handoff, IDLE minutes since the transcript was written.
+
+A session spending with no human prompt for two minutes or more shows a
+`billing:` line under its row: idle time, requests since the prompt, live
+subagents, scheduled fires and Stop-hook continuations.
 
 Not measured here (contexto.py does): LOOP (repeated tool calls) and files
 re-read many times. A session the script calls LOOP shows its other verdict.
@@ -320,6 +324,57 @@ pub fn compaction_line(q: Option<&CompactionQuality>) -> Option<String> {
     Some(parts.join(", "))
 }
 
+/// Time since the last human prompt, compact: `12m`, `1h05m`; `None` when
+/// the transcript did not time one.
+fn idle_span(ms: Option<u64>) -> Option<String> {
+    let min = ms? / 60_000;
+    Some(if min < 60 {
+        format!("{min}m")
+    } else {
+        format!("{}h{:02}m", min / 60, min % 60)
+    })
+}
+
+/// One line of unattended spend from the transcript: `12m idle, 6 requests
+/// (1.2/min), 1 subagent live`; `None` while the signal is absent or the
+/// session has a human at the keyboard.
+pub fn billing_line(b: Option<&IdleBilling>) -> Option<String> {
+    let b = b.filter(|b| b.active)?;
+    let mut parts = Vec::new();
+    parts.push(match idle_span(b.since_last_user_prompt_ms) {
+        Some(span) => format!("{span} idle"),
+        None => "no prompt on record".to_string(),
+    });
+    if b.requests_since_user_prompt > 0 {
+        let mut requests = count(b.requests_since_user_prompt as usize, "request", "requests");
+        if b.requests_per_min > 0.0 && b.requests_per_min.is_finite() {
+            let _ = write!(requests, " ({:.1}/min)", b.requests_per_min);
+        }
+        parts.push(requests);
+    }
+    if b.live_subagents > 0 {
+        parts.push(format!(
+            "{} live",
+            count(b.live_subagents as usize, "subagent", "subagents")
+        ));
+    }
+    if b.scheduled_task_fires > 0 {
+        parts.push(count(
+            b.scheduled_task_fires as usize,
+            "scheduled fire",
+            "scheduled fires",
+        ));
+    }
+    if b.stop_hook_continuations > 0 {
+        parts.push(count(
+            b.stop_hook_continuations as usize,
+            "stop-hook continuation",
+            "stop-hook continuations",
+        ));
+    }
+    Some(parts.join(", "))
+}
+
 /// O motivo no texto de `analyse()` do script.
 pub fn reason_text(r: &Reason) -> String {
     match *r {
@@ -426,9 +481,13 @@ fn dash(v: Option<String>) -> String {
     v.unwrap_or_else(|| "-".to_string())
 }
 
-/// Celulas da sessao, a linha de compactacao (vazia sem limite) e a de
-/// motivos (vazia sem motivo).
-fn row(s: &Session, home: Option<&str>) -> ([String; 13], Option<String>, String) {
+/// Uma linha da tabela: celulas, compactacao, gasto sem ninguem no teclado e
+/// motivos; cada uma aparece abaixo da linha so quando tem texto.
+type Line = ([String; 13], Option<String>, Option<String>, String);
+
+/// Celulas da sessao, a linha de compactacao (vazia sem limite), a de gasto
+/// sem ninguem no teclado (vazia sem sinal) e a de motivos (vazia sem motivo).
+fn row(s: &Session, home: Option<&str>) -> Line {
     let o = s.overlay.as_ref();
     let c = o.and_then(|o| o.cockpit.as_ref());
     let name = o.and_then(|o| {
@@ -485,10 +544,11 @@ fn row(s: &Session, home: Option<&str>) -> ([String; 13], Option<String>, String
         cwd_cell(s.cwd.as_deref(), home),
     ];
     let compact = compaction_line(c.and_then(|c| c.compaction.as_ref()));
+    let billing = billing_line(c.and_then(|c| c.idle_billing.as_ref()));
     let why: Vec<String> = c
         .map(|c| c.reasons.iter().map(reason_text).collect())
         .unwrap_or_default();
-    (cells, compact, why.join("; "))
+    (cells, compact, billing, why.join("; "))
 }
 
 /// `(-ctx_pct, -burn)` do script, com o `ctx_pct` arredondado como ele o
@@ -519,11 +579,15 @@ pub fn render(snap: &Snapshot, all: bool, home: Option<&str>) -> String {
         (None, None) => std::cmp::Ordering::Equal,
     });
     let clean = |c: String| crate::table::sanitize(&c).into_owned();
-    let mut rows: Vec<([String; 13], Option<String>, String)> =
-        vec![(HEADERS.map(String::from), None, String::new())];
+    let mut rows: Vec<Line> = vec![(HEADERS.map(String::from), None, None, String::new())];
     rows.extend(sessions.iter().map(|s| {
-        let (cells, compact, why) = row(s, home);
-        (cells.map(clean), compact.map(clean), clean(why))
+        let (cells, compact, billing, why) = row(s, home);
+        (
+            cells.map(clean),
+            compact.map(clean),
+            billing.map(clean),
+            clean(why),
+        )
     }));
 
     let mut out = clean(summary_line(&snap.summary));
@@ -533,12 +597,12 @@ pub fn render(snap: &Snapshot, all: bool, home: Option<&str>) -> String {
         return out;
     }
     let mut widths = [0usize; 13];
-    for (r, _, _) in &rows {
+    for (r, ..) in &rows {
         for (w, c) in widths.iter_mut().zip(r) {
             *w = (*w).max(c.chars().count());
         }
     }
-    for (r, compact, why) in &rows {
+    for (r, compact, billing, why) in &rows {
         let mut line = String::new();
         for (i, c) in r.iter().enumerate() {
             // Numeros a direita (CTX..IDLE), texto a esquerda; CWD sem preenchimento.
@@ -554,6 +618,9 @@ pub fn render(snap: &Snapshot, all: bool, home: Option<&str>) -> String {
         out.push('\n');
         if let Some(compact) = compact {
             let _ = writeln!(out, "{:9} compact: {compact}", "");
+        }
+        if let Some(billing) = billing {
+            let _ = writeln!(out, "{:9} billing: {billing}", "");
         }
         if !why.is_empty() {
             let _ = writeln!(out, "{:9} motivo: {why}", "");
@@ -867,6 +934,73 @@ mod tests {
             .find(|l| l.trim_start().starts_with("compact:"))
             .unwrap_or_else(|| panic!("no compaction line: {out}"));
         assert_eq!(line.trim(), "compact: unknown, 0 refetches, 1 compaction");
+    }
+
+    fn billing(active: bool) -> IdleBilling {
+        IdleBilling {
+            active,
+            since_last_user_prompt_ms: Some(12 * 60_000),
+            requests_since_user_prompt: 6,
+            requests_per_min: 1.25,
+            scheduled_task_fires: 1,
+            live_subagents: 1,
+            stop_hook_continuations: 2,
+            reasons: vec![
+                agentcenter_core::cockpit::IdleBillingReason::BackgroundRequests,
+                agentcenter_core::cockpit::IdleBillingReason::LiveSubagents,
+            ],
+        }
+    }
+
+    #[test]
+    fn billing_line_reads_the_unattended_spend_and_is_absent_when_quiet() {
+        assert_eq!(
+            billing_line(Some(&billing(true))).unwrap(),
+            "12m idle, 6 requests (1.2/min), 1 subagent live, 1 scheduled fire, \
+             2 stop-hook continuations"
+        );
+        assert_eq!(billing_line(Some(&billing(false))), None);
+        assert_eq!(billing_line(None), None);
+        assert_eq!(idle_span(Some(65 * 60_000)).as_deref(), Some("1h05m"));
+        assert_eq!(idle_span(None), None);
+        let mut untimed = billing(true);
+        untimed.since_last_user_prompt_ms = None;
+        assert!(
+            billing_line(Some(&untimed))
+                .unwrap()
+                .starts_with("no prompt on record")
+        );
+    }
+
+    #[test]
+    fn a_billing_session_gets_one_line_under_its_row_and_nothing_when_attended() {
+        let mut c = cockpit(100_000, 1_000_000, 1.0, None);
+        c.idle_billing = Some(billing(true));
+        let out = render(&snap_with(vec![(20, with_cockpit(c))]), false, None);
+        let line = out
+            .lines()
+            .find(|l| l.trim_start().starts_with("billing:"))
+            .unwrap_or_else(|| panic!("no billing line: {out}"));
+        assert_eq!(
+            line.trim(),
+            "billing: 12m idle, 6 requests (1.2/min), 1 subagent live, \
+             1 scheduled fire, 2 stop-hook continuations"
+        );
+
+        let mut quiet = cockpit(100_000, 1_000_000, 1.0, None);
+        quiet.idle_billing = Some(billing(false));
+        let out = render(&snap_with(vec![(20, with_cockpit(quiet))]), false, None);
+        assert!(!out.contains("billing:"), "{out}");
+
+        let plain = render(
+            &snap_with(vec![(
+                20,
+                with_cockpit(cockpit(100_000, 1_000_000, 1.0, None)),
+            )]),
+            false,
+            None,
+        );
+        assert!(!plain.contains("billing:"), "{plain}");
     }
 
     #[test]

@@ -9,8 +9,8 @@
 
 use agentcenter_core::adapters::AgentRole;
 use agentcenter_core::cockpit::{
-    self, CompactionQuality, CompactionTrigger, Family, Forecast, Reason, Recommendation,
-    Thresholds,
+    self, CompactionQuality, CompactionTrigger, Family, Forecast, IdleBilling, IdleBillingReason,
+    Reason, Recommendation, Thresholds,
 };
 use agentcenter_core::overlay::SessionOverlay;
 use agentcenter_core::session::Metric;
@@ -370,6 +370,132 @@ pub fn compaction_text(q: Option<&CompactionQuality>) -> Option<String> {
     Some(parts.join(" \u{b7} "))
 }
 
+/// One count with its noun: `1 request`, `6 requests`.
+fn counted(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Idle time since the last human prompt, compact: `12m`, `1h05m`; `None`
+/// when the transcript did not time a prompt.
+pub fn idle_span(ms: Option<u64>) -> Option<String> {
+    let min = ms? / 60_000;
+    Some(if min < 60 {
+        format!("{min}m")
+    } else {
+        format!("{}h{:02}m", min / 60, min % 60)
+    })
+}
+
+/// The reasons an idle session keeps billing, short: `background requests,
+/// live subagents`. A reason this build does not know is named, never
+/// dropped.
+pub fn idle_billing_reasons(reasons: &[IdleBillingReason]) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for r in reasons {
+        let text = match r {
+            IdleBillingReason::BackgroundRequests => "background requests",
+            IdleBillingReason::ScheduledTaskFire => "scheduled task fired",
+            IdleBillingReason::LiveSubagents => "live subagents",
+            IdleBillingReason::StopHookContinuation => "stop-hook continuation",
+            IdleBillingReason::Unknown => "another signal",
+        };
+        if !out.contains(&text) {
+            out.push(text);
+        }
+    }
+    out.join(", ")
+}
+
+/// The row's warning badge: `idle 12m · 6 req`; `None` while the signal is
+/// absent or inactive.
+pub fn idle_billing_badge(b: Option<&IdleBilling>) -> Option<String> {
+    let b = b.filter(|b| b.active)?;
+    let mut parts = Vec::new();
+    match idle_span(b.since_last_user_prompt_ms) {
+        Some(span) => parts.push(format!("idle {span}")),
+        None => parts.push("unattended".to_string()),
+    }
+    if b.requests_since_user_prompt > 0 {
+        parts.push(format!(
+            "{} req",
+            human(b.requests_since_user_prompt as u64)
+        ));
+    } else if b.live_subagents > 0 {
+        parts.push(counted(b.live_subagents as u64, "subagent", "subagents"));
+    }
+    Some(parts.join(" \u{b7} "))
+}
+
+/// The whole signal in one line for the detail panel: `idle 12m · 6 requests
+/// (1.2/min) · 1 subagent live`; `None` while the signal is absent or
+/// inactive.
+pub fn idle_billing_text(b: Option<&IdleBilling>) -> Option<String> {
+    let b = b.filter(|b| b.active)?;
+    let mut parts = Vec::new();
+    match idle_span(b.since_last_user_prompt_ms) {
+        Some(span) => parts.push(format!("idle {span}")),
+        None => parts.push("unattended".to_string()),
+    }
+    if b.requests_since_user_prompt > 0 {
+        let n = b.requests_since_user_prompt as u64;
+        let mut requests = format!(
+            "{} {}",
+            human(n),
+            if n == 1 { "request" } else { "requests" }
+        );
+        if b.requests_per_min > 0.0 && b.requests_per_min.is_finite() {
+            let _ = write!(requests, " ({:.1}/min)", b.requests_per_min);
+        }
+        parts.push(requests);
+    }
+    if b.live_subagents > 0 {
+        let mut live = counted(b.live_subagents as u64, "subagent", "subagents");
+        live.push_str(" live");
+        parts.push(live);
+    }
+    if b.scheduled_task_fires > 0 {
+        parts.push(counted(
+            b.scheduled_task_fires as u64,
+            "scheduled fire",
+            "scheduled fires",
+        ));
+    }
+    if b.stop_hook_continuations > 0 {
+        parts.push(counted(
+            b.stop_hook_continuations as u64,
+            "stop-hook continuation",
+            "stop-hook continuations",
+        ));
+    }
+    Some(parts.join(" \u{b7} "))
+}
+
+/// The same signal in words for the badge tooltip and the screen reader:
+/// `Idle but billing: no human prompt for 12m, 6 requests (1.2/min);
+/// background requests, live subagents`; `None` while inactive.
+pub fn idle_billing_tooltip(b: Option<&IdleBilling>) -> Option<String> {
+    let b = b.filter(|b| b.active)?;
+    let mut out = match idle_span(b.since_last_user_prompt_ms) {
+        Some(span) => format!("Idle but billing: no human prompt for {span}"),
+        None => "Idle but billing: no human prompt on record".to_string(),
+    };
+    if b.requests_since_user_prompt > 0 {
+        let _ = write!(
+            out,
+            ", {} requests",
+            human(b.requests_since_user_prompt as u64)
+        );
+        if b.requests_per_min > 0.0 && b.requests_per_min.is_finite() {
+            let _ = write!(out, " ({:.1}/min)", b.requests_per_min);
+        }
+    }
+    let why = idle_billing_reasons(&b.reasons);
+    if !why.is_empty() {
+        let _ = write!(out, "; {why}");
+    }
+    Some(out)
+}
+
 /// O motivo no texto do contexto.py (funcao `analyse`).
 pub fn reason_text(r: &Reason) -> String {
     match *r {
@@ -500,6 +626,9 @@ pub struct CockpitView {
     pub forecast: Option<Forecast>,
     /// Cost-state total of the transcript, USD.
     pub cost_usd: Option<f64>,
+    /// Background spend without a recent human prompt; `None` for a quiet
+    /// transcript.
+    pub idle_billing: Option<IdleBilling>,
 }
 
 impl CockpitView {
@@ -529,6 +658,7 @@ impl CockpitView {
             cache_miss_turns: c.cache_miss_turns,
             forecast: c.forecast,
             cost_usd: c.cost_usd.filter(|v| v.is_finite()),
+            idle_billing: c.idle_billing.clone(),
         }
     }
 }
@@ -595,6 +725,11 @@ pub struct Row {
     pub reason: String,
     /// Watch warning: context at or above 75% on an agent session.
     pub handoff_due: bool,
+    /// Badge of a session billing with no human at the keyboard; empty when
+    /// the signal is absent or inactive.
+    pub idle_billing: String,
+    /// The same signal in words, for the badge tooltip; empty as above.
+    pub idle_billing_tooltip: String,
 }
 
 fn cell<T: Copy>(
@@ -998,6 +1133,12 @@ impl Row {
         if handoff_due {
             a11y_label.push_str(", handoff due");
         }
+        let idle_billing = cockpit.idle_billing.as_ref();
+        let idle_badge = idle_billing_badge(idle_billing).unwrap_or_default();
+        let idle_tooltip = idle_billing_tooltip(idle_billing).unwrap_or_default();
+        if !idle_badge.is_empty() {
+            a11y_label.push_str(", idle but billing");
+        }
         // Chaves de bytes em i64: cabe ate 8 EiB e o -1 de ausente.
         let key_i64 = |k: f64| if k < 0.0 { -1 } else { k as i64 };
         Row {
@@ -1051,6 +1192,8 @@ impl Row {
                 _ => String::new(),
             },
             handoff_due,
+            idle_billing: idle_badge,
+            idle_billing_tooltip: idle_tooltip,
         }
     }
 }
@@ -1977,5 +2120,115 @@ mod tests {
             compaction_text(Some(&zero_drop)).unwrap(),
             "manual \u{b7} 0 tok \u{b7} 900 ms \u{b7} 0 refetches \u{b7} 1 compaction"
         );
+    }
+
+    fn billing(active: bool) -> IdleBilling {
+        IdleBilling {
+            active,
+            since_last_user_prompt_ms: Some(12 * 60_000),
+            requests_since_user_prompt: 6,
+            requests_per_min: 1.25,
+            scheduled_task_fires: 1,
+            live_subagents: 1,
+            stop_hook_continuations: 2,
+            reasons: vec![
+                IdleBillingReason::BackgroundRequests,
+                IdleBillingReason::LiveSubagents,
+            ],
+        }
+    }
+
+    #[test]
+    fn idle_billing_text_names_time_requests_and_reasons() {
+        assert_eq!(idle_span(Some(12 * 60_000)).as_deref(), Some("12m"));
+        assert_eq!(idle_span(Some(65 * 60_000)).as_deref(), Some("1h05m"));
+        assert_eq!(idle_span(Some(59_000)).as_deref(), Some("0m"));
+        assert_eq!(idle_span(None), None);
+        assert_eq!(
+            idle_billing_reasons(&[
+                IdleBillingReason::BackgroundRequests,
+                IdleBillingReason::ScheduledTaskFire,
+                IdleBillingReason::LiveSubagents,
+                IdleBillingReason::StopHookContinuation,
+                IdleBillingReason::Unknown,
+            ]),
+            "background requests, scheduled task fired, live subagents, \
+             stop-hook continuation, another signal"
+        );
+        let b = billing(true);
+        assert_eq!(
+            idle_billing_badge(Some(&b)).unwrap(),
+            "idle 12m \u{b7} 6 req"
+        );
+        assert_eq!(
+            idle_billing_text(Some(&b)).unwrap(),
+            "idle 12m \u{b7} 6 requests (1.2/min) \u{b7} 1 subagent live \u{b7} \
+             1 scheduled fire \u{b7} 2 stop-hook continuations"
+        );
+        assert_eq!(
+            idle_billing_tooltip(Some(&b)).unwrap(),
+            "Idle but billing: no human prompt for 12m, 6 requests (1.2/min); \
+             background requests, live subagents"
+        );
+    }
+
+    #[test]
+    fn idle_billing_is_none_while_absent_or_attended_and_keeps_large_counts() {
+        assert_eq!(idle_billing_badge(None), None);
+        assert_eq!(idle_billing_text(None), None);
+        assert_eq!(idle_billing_tooltip(None), None);
+        let quiet = billing(false);
+        assert_eq!(idle_billing_badge(Some(&quiet)), None);
+        assert_eq!(idle_billing_text(Some(&quiet)), None);
+        assert_eq!(idle_billing_tooltip(Some(&quiet)), None);
+        let mut timed = billing(true);
+        timed.since_last_user_prompt_ms = None;
+        assert_eq!(
+            idle_billing_badge(Some(&timed)).unwrap(),
+            "unattended \u{b7} 6 req"
+        );
+        let mut big = billing(true);
+        big.requests_since_user_prompt = 45_200;
+        assert_eq!(
+            idle_billing_badge(Some(&big)).unwrap(),
+            "idle 12m \u{b7} 45.2k req"
+        );
+        assert!(
+            idle_billing_text(Some(&big))
+                .unwrap()
+                .contains("45.2k requests (1.2/min)")
+        );
+    }
+
+    #[test]
+    fn the_row_badge_and_the_spoken_label_carry_the_billing_signal() {
+        let view = |signal: Option<IdleBilling>| {
+            let mut c = cockpit::Cockpit::compute(
+                &Thresholds::default(),
+                &cockpit::Tokens::default(),
+                None,
+                None,
+            );
+            c.idle_billing = signal;
+            SessionOverlay {
+                cockpit: Some(c),
+                ..Default::default()
+            }
+        };
+        let mut s = session();
+        s.overlay = Some(view(Some(billing(true))));
+        let r = Row::from_session(&s, IoStallSource::Delayacct, None);
+        assert_eq!(r.idle_billing, "idle 12m \u{b7} 6 req");
+        assert!(r.idle_billing_tooltip.starts_with("Idle but billing"));
+        assert!(
+            r.a11y_label.contains(", idle but billing"),
+            "{}",
+            r.a11y_label
+        );
+        s.overlay = Some(view(None));
+        let quiet = Row::from_session(&s, IoStallSource::Delayacct, None);
+        assert!(quiet.idle_billing.is_empty());
+        assert!(quiet.idle_billing_tooltip.is_empty());
+        assert!(!quiet.a11y_label.contains("idle but billing"));
     }
 }

@@ -58,6 +58,10 @@ cache_read / tokens_in, RELEI the weighted re\-read share (it decides
 HANDOFF), PBACK turns until a new session pays off, HANDOFF the age and name
 of the project's last handoff, IDLE minutes since the transcript was written.
 
+A session spending with no human prompt for two minutes or more shows a
+`billing:` line under its row: idle time, requests since the prompt, live
+subagents, scheduled fires and Stop\-hook continuations.
+
 Not measured here (contexto.py does): LOOP (repeated tool calls) and files
 re\-read many times. A session the script calls LOOP shows its other verdict.
 
