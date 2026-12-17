@@ -222,6 +222,7 @@ fn run_with_timeout(program: &Path, args: &[&str]) -> Option<String> {
             }
             Ok(None) => thread::sleep(Duration::from_millis(5)),
             Err(_) => {
+                kill_group(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = reader.join();

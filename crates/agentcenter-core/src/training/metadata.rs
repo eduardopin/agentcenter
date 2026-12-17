@@ -20,11 +20,32 @@ pub const MAX_HISTORY: usize = 64;
 const MAX_TARGET_MODULES: usize = 64;
 const MAX_CHECKPOINT_ENTRIES: usize = 16 * 1024;
 
+/// Valor sentinela gravado no lugar de `NaN`, `Infinity` e `-Infinity` para que o JSON continue
+/// valido e para que o passo de cada valor nao finito possa ser lido.
+const NON_FINITE_SENTINEL: &str = "__AGENTCENTER_NON_FINITE__";
+
 /// Impede que `read_bounded` siga um symlink apontado para fora do diretorio de saida.
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
 const O_NOFOLLOW: i32 = 0o400000;
 
+/// Impede que `read_bounded` siga um symlink apontado para fora do diretorio de saida.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const O_NOFOLLOW: i32 = 0o100000;
+
 /// Garante que a abertura de uma FIFO nunca bloqueie a thread de coleta.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+))]
 const O_NONBLOCK: i32 = 0o4000;
+
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+)))]
+compile_error!(
+    "training metadata reads need Linux O_NOFOLLOW and O_NONBLOCK constants for this architecture"
+);
 
 /// Resumo de `trainer_state.json` sem nenhum texto de amostra.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,8 +54,10 @@ pub struct TrainerStateSummary {
     pub max_steps: Option<u64>,
     pub epoch: Option<f64>,
     pub history: Vec<StepMetric>,
-    pub has_non_finite_loss: bool,
-    pub has_non_finite_grad_norm: bool,
+    #[serde(default)]
+    pub last_non_finite_loss_step: Option<u64>,
+    #[serde(default)]
+    pub last_non_finite_grad_norm_step: Option<u64>,
 }
 
 /// Metadados encontrados no diretorio de saida de uma execucao.
@@ -56,9 +79,7 @@ pub fn parse_adapter_config(path: &Path) -> Option<LoraConfig> {
 /// Le `trainer_state.json` (HF/TRL) e devolve os contadores e os ultimos pontos numericos.
 pub fn parse_trainer_state(path: &Path) -> Option<TrainerStateSummary> {
     let raw = read_bounded(path)?;
-    let has_non_finite_loss = has_non_finite_value(&raw, "loss");
-    let has_non_finite_grad_norm = has_non_finite_value(&raw, "grad_norm");
-    let cleaned = nullify_non_finite(&raw);
+    let cleaned = sentinel_non_finite(&raw);
     let value: Value = serde_json::from_str(&cleaned).ok()?;
     let object = value.as_object()?;
     let global_step = object
@@ -66,6 +87,7 @@ pub fn parse_trainer_state(path: &Path) -> Option<TrainerStateSummary> {
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let max_steps = object.get("max_steps").and_then(Value::as_u64);
+    let (last_non_finite_loss_step, last_non_finite_grad_norm_step) = non_finite_steps(object);
     let mut history = object
         .get("log_history")
         .and_then(Value::as_array)
@@ -84,8 +106,8 @@ pub fn parse_trainer_state(path: &Path) -> Option<TrainerStateSummary> {
         max_steps,
         epoch,
         history,
-        has_non_finite_loss,
-        has_non_finite_grad_norm,
+        last_non_finite_loss_step,
+        last_non_finite_grad_norm_step,
     })
 }
 
@@ -283,47 +305,65 @@ fn tokens_per_sec(row: &Value) -> Option<f64> {
     .find_map(|key| row.get(*key).and_then(Value::as_f64))
 }
 
-fn has_non_finite_value(raw: &str, key: &str) -> bool {
-    let needle = format!("\"{key}\"");
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut chars = raw.char_indices().peekable();
-    while let Some((index, c)) = chars.next() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_string = false;
-            }
-            continue;
+fn non_finite_steps(object: &serde_json::Map<String, Value>) -> (Option<u64>, Option<u64>) {
+    let mut last_loss = None;
+    let mut highest_finite_loss = None;
+    let mut last_grad_norm = None;
+    let mut highest_finite_grad_norm = None;
+    if let Some(rows) = object.get("log_history").and_then(Value::as_array) {
+        for row in rows {
+            let Some(step) = row.get("step").and_then(Value::as_u64) else {
+                continue;
+            };
+            track_non_finite(
+                row.get("loss"),
+                step,
+                &mut last_loss,
+                &mut highest_finite_loss,
+            );
+            track_non_finite(
+                row.get("grad_norm"),
+                step,
+                &mut last_grad_norm,
+                &mut highest_finite_grad_norm,
+            );
         }
-        if c != '"' {
-            continue;
-        }
-        let rest = &raw[index..];
-        if rest.starts_with(&needle) {
-            if let Some(value) = rest[needle.len()..].trim_start().strip_prefix(':') {
-                let value = value.trim_start();
-                if value.starts_with("NaN")
-                    || value.starts_with("Infinity")
-                    || value.starts_with("-Infinity")
-                {
-                    return true;
-                }
-            }
-            for _ in 0..needle.len() - 1 {
-                chars.next();
-            }
-            continue;
-        }
-        in_string = true;
     }
-    false
+    (
+        recovered(last_loss, highest_finite_loss),
+        recovered(last_grad_norm, highest_finite_grad_norm),
+    )
 }
 
-fn nullify_non_finite(raw: &str) -> String {
+fn track_non_finite(
+    value: Option<&Value>,
+    step: u64,
+    last_non_finite: &mut Option<u64>,
+    highest_finite: &mut Option<u64>,
+) {
+    match value {
+        Some(Value::String(text)) if text.as_str() == NON_FINITE_SENTINEL => {
+            *last_non_finite = Some(step);
+        }
+        Some(number) if number.as_f64().is_some_and(f64::is_finite) => {
+            *highest_finite = Some((*highest_finite).map_or(step, |current| current.max(step)));
+            if last_non_finite.is_some_and(|bad| step >= bad) {
+                *last_non_finite = None;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn recovered(last_non_finite: Option<u64>, highest_finite: Option<u64>) -> Option<u64> {
+    match (last_non_finite, highest_finite) {
+        (Some(bad), Some(finite)) if finite > bad => None,
+        _ => last_non_finite,
+    }
+}
+
+fn sentinel_non_finite(raw: &str) -> String {
+    let replacement = format!("\"{NON_FINITE_SENTINEL}\"");
     let mut out = String::with_capacity(raw.len());
     let mut in_string = false;
     let mut escaped = false;
@@ -349,7 +389,7 @@ fn nullify_non_finite(raw: &str) -> String {
         let mut replaced = false;
         for token in ["-Infinity", "Infinity", "NaN"] {
             if rest.starts_with(token) {
-                out.push_str("null");
+                out.push_str(&replacement);
                 for _ in 0..token.len() - 1 {
                     chars.next();
                 }

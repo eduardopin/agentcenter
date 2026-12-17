@@ -48,8 +48,8 @@ fn base_run() -> TrainingRun {
         gpu: None,
         seconds_since_last_step: Some(5),
         checkpoint_bytes: None,
-        has_non_finite_loss: false,
-        has_non_finite_grad_norm: false,
+        last_non_finite_loss_step: None,
+        last_non_finite_grad_norm_step: None,
     }
 }
 
@@ -308,6 +308,59 @@ fn detection_accepts_uv_running_a_python_script() {
 }
 
 #[test]
+fn detection_rejects_python_invoked_cli_tools_and_installers() {
+    let rejects: [&[&str]; 5] = [
+        &[
+            "python3",
+            "/usr/bin/conda",
+            "install",
+            "-c",
+            "conda-forge",
+            "peft",
+        ],
+        &["python3", "/usr/bin/poetry", "add", "trl"],
+        &["python3", "/usr/bin/pipx", "install", "axolotl"],
+        &["python3", "-m", "pytest", "tests/test_lora.py"],
+        &[
+            "python3",
+            "/usr/bin/huggingface-cli",
+            "download",
+            "unsloth/x",
+        ],
+    ];
+    for argv in rejects {
+        assert_eq!(
+            detect_training_process(argv[0], &args(argv)),
+            None,
+            "false positive for {argv:?}"
+        );
+    }
+}
+
+#[test]
+fn detection_accepts_a_launcher_whose_output_path_names_a_package_manager() {
+    let cmdline = args(&[
+        "accelerate",
+        "launch",
+        "train.py",
+        "--output_dir",
+        "/runs/pip-lora",
+        "--run_name",
+        "sft-pip-v2",
+        "--lora_r",
+        "16",
+    ]);
+    assert_eq!(
+        detect_training_process("accelerate", &cmdline),
+        Some((
+            TrainingFramework::Accelerate,
+            TrainingMethod::Lora,
+            Some("/runs/pip-lora".to_string())
+        ))
+    );
+}
+
+#[test]
 fn output_dir_supports_short_flag_equals_form_and_missing_value() {
     let short = args(&["llama-quantize", "in.gguf", "out.gguf", "-o", "/srv/q"]);
     assert_eq!(
@@ -400,6 +453,33 @@ fn metadata_parsers_reject_files_above_the_cap() {
 }
 
 #[test]
+fn metadata_reads_refuse_a_fifo_without_hanging() {
+    let dir = TempDir::new("ac-training-fifo").unwrap();
+    for name in ["adapter_config.json", "trainer_state.json"] {
+        let fifo = dir.path().join(name);
+        let Ok(status) = std::process::Command::new("mkfifo").arg(&fifo).status() else {
+            return;
+        };
+        if !status.success() {
+            return;
+        }
+    }
+    let started = std::time::Instant::now();
+    assert_eq!(
+        parse_adapter_config(&dir.path().join("adapter_config.json")),
+        None
+    );
+    assert_eq!(
+        parse_trainer_state(&dir.path().join("trainer_state.json")),
+        None
+    );
+    let metadata = discover_run_metadata(dir.path());
+    assert_eq!(metadata.adapter, None);
+    assert_eq!(metadata.trainer, None);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
 fn trainer_state_keeps_the_last_sixty_four_numeric_points() {
     let dir = TempDir::new("ac-training-state").unwrap();
     let mut rows = Vec::new();
@@ -420,8 +500,8 @@ fn trainer_state_keeps_the_last_sixty_four_numeric_points() {
     assert_eq!(state.history.len(), 64);
     assert_eq!(state.history.first().unwrap().step, 37);
     assert_eq!(state.history.last().unwrap().step, 100);
-    assert!(!state.has_non_finite_loss);
-    assert!(!state.has_non_finite_grad_norm);
+    assert_eq!(state.last_non_finite_loss_step, None);
+    assert_eq!(state.last_non_finite_grad_norm_step, None);
 }
 
 #[test]
@@ -440,8 +520,8 @@ fn trainer_state_flags_non_finite_values_and_filters_them_out() {
     assert_eq!(state.global_step, 120);
     assert_eq!(state.max_steps, Some(500));
     assert_eq!(state.epoch, Some(1.5));
-    assert!(state.has_non_finite_loss);
-    assert!(state.has_non_finite_grad_norm);
+    assert_eq!(state.last_non_finite_loss_step, None);
+    assert_eq!(state.last_non_finite_grad_norm_step, Some(2));
     assert_eq!(state.history.len(), 2);
     assert_eq!(state.history[0].step, 1);
     assert_eq!(state.history[1].step, 3);
@@ -480,14 +560,14 @@ fn non_finite_state_survives_metadata_and_json_round_trip_and_fires_both_rules()
     assert_eq!(run.latest_grad_norm, Some(0.9));
     assert_eq!(run.learning_rate, Some(0.0002));
     assert_eq!(run.history.len(), 1);
-    assert!(run.has_non_finite_loss);
-    assert!(run.has_non_finite_grad_norm);
+    assert_eq!(run.last_non_finite_loss_step, Some(120));
+    assert_eq!(run.last_non_finite_grad_norm_step, Some(120));
 
     let encoded = serde_json::to_string(&run).unwrap();
     let decoded: TrainingRun = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded, run);
-    assert!(decoded.has_non_finite_loss);
-    assert!(decoded.has_non_finite_grad_norm);
+    assert_eq!(decoded.last_non_finite_loss_step, Some(120));
+    assert_eq!(decoded.last_non_finite_grad_norm_step, Some(120));
 
     let findings = diagnose(&decoded);
     assert_eq!(
@@ -496,6 +576,74 @@ fn non_finite_state_survives_metadata_and_json_round_trip_and_fires_both_rules()
     );
     assert_eq!(findings[0].severity, Severity::Critical);
     assert_eq!(findings[1].severity, Severity::Critical);
+    assert!(findings[0].summary.contains("step 120"));
+    assert!(findings[0].required_facts.contains(&"step 120".to_string()));
+    assert!(findings[1].summary.contains("step 120"));
+    assert!(findings[1].required_facts.contains(&"step 120".to_string()));
+}
+
+#[test]
+fn transient_grad_norm_overflow_is_cleared_by_a_later_finite_point() {
+    let dir = TempDir::new("ac-training-grad-recovered").unwrap();
+    let path = write(
+        dir.path(),
+        "trainer_state.json",
+        r#"{"global_step": 60, "max_steps": 500,
+            "log_history": [
+                {"step": 20, "loss": 1.4, "grad_norm": Infinity},
+                {"step": 50, "loss": 1.2, "grad_norm": 0.8}
+            ]}"#,
+    );
+    let state = parse_trainer_state(&path).unwrap();
+    assert_eq!(state.last_non_finite_grad_norm_step, None);
+    assert_eq!(state.last_non_finite_loss_step, None);
+
+    let mut run = base_run();
+    run.apply_metadata(&discover_run_metadata(dir.path()));
+    assert_eq!(run.global_step, 60);
+    assert_eq!(run.latest_grad_norm, Some(0.8));
+    assert!(!codes(&diagnose(&run)).contains(&FindingCode::GradNormExplosion));
+}
+
+#[test]
+fn persistent_grad_norm_overflow_reports_the_step_where_it_happened() {
+    let dir = TempDir::new("ac-training-grad-persistent").unwrap();
+    let path = write(
+        dir.path(),
+        "trainer_state.json",
+        r#"{"global_step": 130, "max_steps": 500,
+            "log_history": [
+                {"step": 100, "loss": 1.25, "grad_norm": 0.9},
+                {"step": 120, "loss": 1.2, "grad_norm": Infinity}
+            ]}"#,
+    );
+    let state = parse_trainer_state(&path).unwrap();
+    assert_eq!(state.last_non_finite_grad_norm_step, Some(120));
+
+    let mut run = base_run();
+    run.global_step = state.global_step;
+    run.history = state.history.clone();
+    run.last_non_finite_grad_norm_step = state.last_non_finite_grad_norm_step;
+    run.last_non_finite_loss_step = state.last_non_finite_loss_step;
+    let decoded: TrainingRun = serde_json::from_str(&serde_json::to_string(&run).unwrap()).unwrap();
+    assert_eq!(decoded.last_non_finite_grad_norm_step, Some(120));
+
+    let findings = diagnose(&decoded);
+    let explosion = findings
+        .iter()
+        .find(|finding| finding.code == FindingCode::GradNormExplosion)
+        .unwrap();
+    assert_eq!(explosion.severity, Severity::Critical);
+    assert!(
+        explosion.summary.contains("step 120"),
+        "{}",
+        explosion.summary
+    );
+    assert!(
+        explosion.required_facts.contains(&"step 120".to_string()),
+        "{:?}",
+        explosion.required_facts
+    );
 }
 
 #[test]

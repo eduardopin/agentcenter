@@ -130,17 +130,17 @@ pub struct TrainingRun {
     pub seconds_since_last_step: Option<u64>,
     pub checkpoint_bytes: Option<u64>,
     #[serde(default)]
-    pub has_non_finite_loss: bool,
+    pub last_non_finite_loss_step: Option<u64>,
     #[serde(default)]
-    pub has_non_finite_grad_norm: bool,
+    pub last_non_finite_grad_norm_step: Option<u64>,
 }
 
 impl TrainingRun {
     /// Preenche a execucao com os metadados estruturados lidos do diretorio de saida.
     ///
-    /// Os sinalizadores de valor nao finito atravessam aqui porque o JSON descarta NaN e infinito:
-    /// sem eles um `trainer_state.json` com perda NaN chegaria ao diagnostico como uma execucao
-    /// saudavel.
+    /// Os passos com valor nao finito atravessam aqui porque o JSON descarta NaN e infinito: sem
+    /// eles um `trainer_state.json` com perda NaN chegaria ao diagnostico como uma execucao
+    /// saudavel. Um ponto posterior e finito zera o passo, porque o treino se recuperou.
     pub fn apply_metadata(&mut self, meta: &RunMetadata) {
         if let Some(adapter) = &meta.adapter {
             self.lora = Some(adapter.clone());
@@ -155,8 +155,8 @@ impl TrainingRun {
         self.max_steps = trainer.max_steps;
         self.epoch = trainer.epoch;
         self.history = trainer.history.clone();
-        self.has_non_finite_loss = trainer.has_non_finite_loss;
-        self.has_non_finite_grad_norm = trainer.has_non_finite_grad_norm;
+        self.last_non_finite_loss_step = trainer.last_non_finite_loss_step;
+        self.last_non_finite_grad_norm_step = trainer.last_non_finite_grad_norm_step;
         self.latest_loss = latest(&trainer.history, |point| point.loss);
         self.latest_eval_loss = latest(&trainer.history, |point| point.eval_loss);
         self.latest_grad_norm = latest(&trainer.history, |point| point.grad_norm);

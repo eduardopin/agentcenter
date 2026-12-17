@@ -16,24 +16,63 @@ const TRAINING_RUNTIMES: [&str; 7] = [
     "convert_hf_to_gguf",
 ];
 
-const PACKAGE_MANAGERS: [&str; 2] = ["pip", "pip3"];
+const NON_TRAINING_PROGRAMS: [&str; 36] = [
+    "pip",
+    "pip3",
+    "conda",
+    "mamba",
+    "micromamba",
+    "poetry",
+    "pipx",
+    "pdm",
+    "uv",
+    "pytest",
+    "unittest",
+    "huggingface-cli",
+    "hf",
+    "vim",
+    "nvim",
+    "nano",
+    "less",
+    "more",
+    "cat",
+    "head",
+    "tail",
+    "grep",
+    "rg",
+    "ag",
+    "sed",
+    "awk",
+    "ls",
+    "find",
+    "rm",
+    "cp",
+    "mv",
+    "git",
+    "bash",
+    "sh",
+    "zsh",
+    "fish",
+];
+
+struct Command {
+    program: String,
+    arguments: Vec<String>,
+}
 
 /// Classifica um processo como treino quando o programa e um runtime de treino e o argv traz
 /// marcadores conhecidos. Um marcador no argv nao basta: `pip install peft` e `vim lora.md`
-/// nomeiam bibliotecas e arquivos sem executar treino.
+/// nomeiam bibliotecas e arquivos sem executar treino. So o programa efetivamente executado e o
+/// alvo imediato de um interpretador Python sao comparados com a lista de nao treino, para que
+/// `--output_dir /runs/pip-lora` nao vire um falso positivo de gerenciador de pacotes.
 /// Devolve a ferramenta, o metodo e o `--output_dir` quando presente.
 pub fn detect_training_process(
     comm: &str,
     cmdline: &[String],
 ) -> Option<(TrainingFramework, TrainingMethod, Option<String>)> {
+    let command = resolve_command(comm, cmdline);
     let words = words(comm, cmdline);
-    if words
-        .iter()
-        .any(|word| PACKAGE_MANAGERS.contains(&word.as_str()))
-    {
-        return None;
-    }
-    if !is_training_runtime(comm, cmdline, &words) {
+    if is_non_training_command(&command) || !is_training_runtime(&command) {
         return None;
     }
     let framework = detect_framework(&words)?;
@@ -53,22 +92,114 @@ fn is_python(program: &str) -> bool {
     program.starts_with("python")
 }
 
-fn is_training_runtime(comm: &str, cmdline: &[String], words: &[String]) -> bool {
-    let from_argv = cmdline
-        .first()
-        .map_or_else(String::new, |arg| basename(arg.as_str()));
-    let programs = [basename(comm), from_argv];
-    if programs
-        .iter()
-        .any(|program| is_python(program) || TRAINING_RUNTIMES.contains(&program.as_str()))
-    {
+fn resolve_command(comm: &str, cmdline: &[String]) -> Command {
+    let tokens = if cmdline.is_empty() {
+        vec![comm.to_string()]
+    } else {
+        cmdline.to_vec()
+    };
+    let mut index = 0;
+    while index < tokens.len() && basename(&tokens[index]) == "env" {
+        index = next_command_index(&tokens, index + 1);
+    }
+    if index >= tokens.len() {
+        return Command {
+            program: basename(comm),
+            arguments: Vec::new(),
+        };
+    }
+    if basename(&tokens[index]) == "uv" {
+        let subcommand = next_command_index(&tokens, index + 1);
+        if subcommand < tokens.len() && basename(&tokens[subcommand]) == "run" {
+            let inner = next_command_index(&tokens, subcommand + 1);
+            if inner < tokens.len() {
+                let target = basename(&tokens[inner]);
+                if is_python(&target) {
+                    return Command {
+                        program: target,
+                        arguments: tokens[inner + 1..].to_vec(),
+                    };
+                }
+                if tokens[inner].ends_with(".py") {
+                    return Command {
+                        program: "python".to_string(),
+                        arguments: tokens[inner..].to_vec(),
+                    };
+                }
+                return Command {
+                    program: target,
+                    arguments: tokens[inner + 1..].to_vec(),
+                };
+            }
+        }
+    }
+    Command {
+        program: basename(&tokens[index]),
+        arguments: tokens[index + 1..].to_vec(),
+    }
+}
+
+fn next_command_index(tokens: &[String], start: usize) -> usize {
+    let mut index = start;
+    while index < tokens.len() {
+        let token = tokens[index].as_str();
+        if token.starts_with('-') || is_env_assignment(token) {
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    index
+}
+
+fn is_env_assignment(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && !name.contains('/')
+        && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+}
+
+fn python_target(command: &Command) -> Option<String> {
+    if !is_python(&command.program) {
+        return None;
+    }
+    let mut index = 0;
+    while index < command.arguments.len() {
+        let argument = command.arguments[index].as_str();
+        if argument == "-m" {
+            return command
+                .arguments
+                .get(index + 1)
+                .map(|module| basename(module));
+        }
+        if argument == "-c" {
+            return None;
+        }
+        if argument.starts_with('-') {
+            index += 1;
+            continue;
+        }
+        let target = basename(argument);
+        return target.ends_with(".py").then_some(target);
+    }
+    None
+}
+
+fn is_non_training_command(command: &Command) -> bool {
+    if NON_TRAINING_PROGRAMS.contains(&command.program.as_str()) {
         return true;
     }
-    if !programs.iter().any(|program| program == "uv") {
-        return false;
+    python_target(command).is_some_and(|target| NON_TRAINING_PROGRAMS.contains(&target.as_str()))
+}
+
+fn is_training_runtime(command: &Command) -> bool {
+    if is_python(&command.program) {
+        return python_target(command).is_some();
     }
-    words.iter().any(|word| is_python(word))
-        || cmdline.iter().any(|arg| basename(arg).ends_with(".py"))
+    TRAINING_RUNTIMES.contains(&command.program.as_str())
 }
 
 fn words(comm: &str, cmdline: &[String]) -> Vec<String> {

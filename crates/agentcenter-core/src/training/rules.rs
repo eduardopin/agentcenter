@@ -144,16 +144,13 @@ fn check_loss_non_finite(run: &TrainingRun, findings: &mut Vec<TrainingFinding>)
         findings.push(non_finite(point.step, loss));
         return;
     }
-    if run.has_non_finite_loss {
+    if let Some(step) = run.last_non_finite_loss_step {
         findings.push(finding(
             FindingCode::LossNonFinite,
             Severity::Critical,
-            format!(
-                "training loss is not finite at step {}, as recorded by the trainer state",
-                run.global_step
-            ),
+            format!("training loss is not finite at step {step}, as recorded by the trainer state"),
             "stop the run, lower the learning rate or enable gradient clipping, and resume from the last finite checkpoint",
-            vec![format!("step {}", run.global_step), "not finite".to_string()],
+            vec![format!("step {step}"), "not finite".to_string()],
         ));
     }
 }
@@ -225,16 +222,15 @@ fn check_grad_norm(run: &TrainingRun, findings: &mut Vec<TrainingFinding>) {
         findings.push(grad_non_finite(point.step, norm));
         return;
     }
-    if run.has_non_finite_grad_norm {
+    if let Some(step) = run.last_non_finite_grad_norm_step {
         findings.push(finding(
             FindingCode::GradNormExplosion,
             Severity::Critical,
             format!(
-                "gradient norm is not finite at step {}, as recorded by the trainer state",
-                run.global_step
+                "gradient norm is not finite at step {step}, as recorded by the trainer state"
             ),
             "enable gradient clipping at 1.0, lower the learning rate and restart from the last finite checkpoint",
-            vec![format!("step {}", run.global_step), "not finite".to_string()],
+            vec![format!("step {step}"), "not finite".to_string()],
         ));
         return;
     }
