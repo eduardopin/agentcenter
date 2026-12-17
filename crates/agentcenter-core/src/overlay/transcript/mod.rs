@@ -86,9 +86,14 @@
 
 pub mod claude;
 pub mod codex;
+pub mod paragraph;
 pub mod pi;
 pub mod subagents;
 pub mod tools;
+
+pub use paragraph::{
+    MAX_PARAGRAPH_CHARS, TAIL_BYTES, paragraph_reads, read_last_assistant_paragraph,
+};
 
 use super::{HerdrOverlay, Overlay, OverlayStatus, SessionOverlay};
 use crate::cockpit::{

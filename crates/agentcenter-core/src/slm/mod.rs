@@ -20,9 +20,12 @@ pub use endpoint::{Endpoint, EndpointError};
 pub use guard::{Guard, Refusal, Verdict};
 pub use job::{DEFAULT_MAX_TOKENS, Job, Message};
 pub use jobs::{
-    PANE_STATE_LABELS, PANE_STATE_MAX_TOKENS, PANE_STATE_TIMEOUT, PaneState, PaneStateConfig,
-    PaneStateDecision, PaneStateError, STATE_GBNF, STATE_SYSTEM_PROMPT, bounded_tail,
-    classify_pane_state,
+    ASSISTANT_PARAGRAPH_MAX_TOKENS, ASSISTANT_PARAGRAPH_SYSTEM_PROMPT, ASSISTANT_PARAGRAPH_TIMEOUT,
+    AssistantParagraphConfig, AssistantParagraphDecision, AssistantParagraphError,
+    DEFAULT_MAX_CHARS, MAX_PARAGRAPH_CHARS, MAX_SUMMARY_CHARS, PANE_STATE_LABELS,
+    PANE_STATE_MAX_TOKENS, PANE_STATE_TIMEOUT, PaneState, PaneStateConfig, PaneStateDecision,
+    PaneStateError, STATE_GBNF, STATE_SYSTEM_PROMPT, bounded_tail, classify_pane_state,
+    has_ungrounded_number, numeric_tokens, summarize_last_assistant_paragraph,
 };
 pub use probe::{DEFAULT_PROBE_TIMEOUT, ProbeStatus, probe};
 pub use router::{
