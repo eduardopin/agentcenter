@@ -24,7 +24,7 @@
 
 use super::tools::{self, Args, Empty};
 use super::{Usage, lenient, parse_line};
-use crate::cockpit;
+use crate::cockpit::{self, CompactionTrigger};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -40,8 +40,33 @@ struct Line {
     subtype: Option<String>,
     #[serde(rename = "totalCostUSD", default, deserialize_with = "lenient::float")]
     total_cost_usd: Option<f64>,
+    #[serde(
+        rename = "compactMetadata",
+        default,
+        deserialize_with = "lenient::object"
+    )]
+    compact: Option<CompactMeta>,
     #[serde(default, deserialize_with = "lenient::object")]
     message: Option<Message>,
+}
+
+/// Numeros de `compactMetadata`; nenhum texto passa por aqui.
+#[derive(Default, Deserialize)]
+struct CompactMeta {
+    #[serde(rename = "preTokens", default, deserialize_with = "lenient::number")]
+    pre_tokens: Option<u64>,
+    #[serde(rename = "postTokens", default, deserialize_with = "lenient::number")]
+    post_tokens: Option<u64>,
+    #[serde(
+        rename = "cumulativeDroppedTokens",
+        default,
+        deserialize_with = "lenient::number"
+    )]
+    cumulative_dropped_tokens: Option<u64>,
+    #[serde(rename = "durationMs", default, deserialize_with = "lenient::number")]
+    duration_ms: Option<u64>,
+    #[serde(default, deserialize_with = "lenient::string")]
+    trigger: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +130,44 @@ fn synthetic(model: Option<&str>, usage: Option<&Tokens>) -> bool {
         })
 }
 
+/// Aplica os numeros de um `compact_boundary`.
+fn compaction(meta: Option<CompactMeta>, u: &mut Usage) {
+    let m = meta.unwrap_or_default();
+    let pre = m.pre_tokens.unwrap_or(0);
+    u.compact_pending = None;
+    u.compaction.boundaries_seen = u.compaction.boundaries_seen.saturating_add(1);
+    u.compaction.manual_count = u
+        .compaction
+        .manual_count
+        .saturating_add(u32::from(m.trigger.as_deref() == Some("manual")));
+    u.compaction.auto_count = u
+        .compaction
+        .auto_count
+        .saturating_add(u32::from(m.trigger.as_deref() == Some("auto")));
+    u.compaction.last_trigger = match m.trigger.as_deref() {
+        Some("manual") => Some(CompactionTrigger::Manual),
+        Some("auto") => Some(CompactionTrigger::Auto),
+        Some(_) => Some(CompactionTrigger::Unknown),
+        None => None,
+    };
+    u.compaction.last_pre_tokens = pre;
+    u.compaction.last_post_tokens = m.post_tokens.unwrap_or(0);
+    u.compaction.last_duration_ms = m.duration_ms.unwrap_or(0);
+    u.compaction.cumulative_dropped_tokens = match m.cumulative_dropped_tokens {
+        Some(total) => total,
+        None => match m.post_tokens {
+            Some(post) => u
+                .compaction
+                .cumulative_dropped_tokens
+                .saturating_add(pre.saturating_sub(post)),
+            None => u.compaction.cumulative_dropped_tokens,
+        },
+    };
+    if m.post_tokens.is_none() {
+        u.compact_pending = Some((pre, m.cumulative_dropped_tokens.is_none()));
+    }
+}
+
 /// Aplica uma linha do transcript.
 pub fn feed(line: &[u8], u: &mut Usage) {
     let Some(d) = parse_line::<Line>(line) else {
@@ -114,6 +177,8 @@ pub fn feed(line: &[u8], u: &mut Usage) {
     match d.kind.as_deref() {
         Some("system") if d.subtype.as_deref() == Some("compact_boundary") => {
             u.turns = 0;
+            u.tools.boundary();
+            compaction(d.compact, u);
             return;
         }
         Some("cost-state") => {
@@ -192,6 +257,15 @@ pub fn feed(line: &[u8], u: &mut Usage) {
         }
         u.turns = u.turns.saturating_add(1);
         u.set_context(ctx);
+        if let Some((pre, count)) = u.compact_pending.take() {
+            u.compaction.last_post_tokens = ctx;
+            if count {
+                u.compaction.cumulative_dropped_tokens = u
+                    .compaction
+                    .cumulative_dropped_tokens
+                    .saturating_add(pre.saturating_sub(ctx));
+            }
+        }
     }
 }
 
@@ -355,6 +429,68 @@ mod tests {
         feed(b"not json", &mut u);
         feed(br#"{"type":"assistant","message":"texto"}"#, &mut u);
         assert_eq!(u.requests, 1);
+    }
+
+    #[test]
+    fn manual_and_auto_boundaries_record_their_metadata() {
+        let mut u = Usage::default();
+        feed(
+            br#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual","preTokens":1000,"postTokens":400,"durationMs":250}}"#,
+            &mut u,
+        );
+        assert_eq!((u.compaction.manual_count, u.compaction.auto_count), (1, 0));
+        assert_eq!(
+            (
+                u.compaction.last_pre_tokens,
+                u.compaction.last_post_tokens,
+                u.compaction.last_duration_ms,
+                u.compaction.last_trigger,
+                u.compaction.cumulative_dropped_tokens,
+            ),
+            (1000, 400, 250, Some(CompactionTrigger::Manual), 600)
+        );
+        feed(
+            br#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":700,"postTokens":300,"durationMs":120,"cumulativeDroppedTokens":900}}"#,
+            &mut u,
+        );
+        assert_eq!((u.compaction.manual_count, u.compaction.auto_count), (1, 1));
+        assert_eq!(
+            (
+                u.compaction.last_pre_tokens,
+                u.compaction.last_post_tokens,
+                u.compaction.last_duration_ms,
+                u.compaction.last_trigger,
+                u.compaction.cumulative_dropped_tokens,
+            ),
+            (700, 300, 120, Some(CompactionTrigger::Auto), 900)
+        );
+    }
+
+    #[test]
+    fn missing_post_tokens_come_from_the_first_request_after_the_boundary() {
+        let mut u = Usage::default();
+        feed(
+            br#"{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual","preTokens":500}}"#,
+            &mut u,
+        );
+        assert_eq!(
+            (
+                u.compaction.last_post_tokens,
+                u.compaction.cumulative_dropped_tokens
+            ),
+            (0, 0)
+        );
+        feed(
+            br#"{"type":"assistant","requestId":"r1","message":{"model":"m","usage":{"input_tokens":200,"output_tokens":1}}}"#,
+            &mut u,
+        );
+        assert_eq!(
+            (
+                u.compaction.last_post_tokens,
+                u.compaction.cumulative_dropped_tokens
+            ),
+            (200, 300)
+        );
     }
 
     #[test]

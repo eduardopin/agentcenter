@@ -512,8 +512,10 @@ fn transcript_content_never_reaches_the_snapshot() {
     let compact = format!(
         "{{\"type\":\"system\",\"subtype\":\"compact_boundary\",\
          \"timestamp\":\"2026-10-15T10:03:00.000Z\",\"content\":\"{CANARY}\",\
+         \"compact_summary\":\"{CANARY}\",\
          \"compactMetadata\":{{\"trigger\":\"auto\",\"preTokens\":123456,\
-         \"content\":\"{CANARY}\"}}}}\n"
+         \"postTokens\":456,\"content\":\"{CANARY}\",\
+         \"compact_summary\":\"{CANARY}\"}}}}\n"
     );
     let cost = format!(
         "{{\"type\":\"cost-state\",\"timestamp\":\"2026-10-15T10:03:01.000Z\",\
@@ -529,9 +531,23 @@ fn transcript_content_never_reaches_the_snapshot() {
          \"cache_creation\":{{\"ephemeral_5m_input_tokens\":1000,\
          \"ephemeral_1h_input_tokens\":1000,\"note\":\"{CANARY}\"}}}}}}}}\n"
     );
+    let tool = format!(
+        "{{\"type\":\"assistant\",\"timestamp\":\"2026-10-15T10:03:03.000Z\",\
+         \"requestId\":\"req_tool_canary\",\"message\":{{\"model\":\"claude-opus-5-5\",\
+         \"content\":[{{\"type\":\"tool_use\",\"id\":\"tool_canary\",\"name\":\"Bash\",\
+         \"input\":{{\"command\":\"echo {CANARY}\"}}}}],\
+         \"usage\":{{\"input_tokens\":2,\"output_tokens\":1}}}}}}\n"
+    );
+    let summary = format!(
+        "{{\"type\":\"user\",\"timestamp\":\"2026-10-15T10:03:00.500Z\",\
+         \"isCompactSummary\":true,\"message\":{{\"role\":\"user\",\
+         \"content\":\"{CANARY} summary text\"}}}}\n"
+    );
     append(&w.file, &compact);
+    append(&w.file, &summary);
     append(&w.file, &cost);
     append(&w.file, &cache);
+    append(&w.file, &tool);
     let snap = tick(&w.fp, &w.ov);
     assert!(!serde_json::to_string(&snap).unwrap().contains(CANARY));
     assert!(!format!("{snap:?}").contains(CANARY));

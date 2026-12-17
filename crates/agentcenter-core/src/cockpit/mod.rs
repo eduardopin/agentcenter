@@ -26,7 +26,9 @@ pub mod session;
 pub mod spend;
 
 pub use handoff::{Handoff, HandoffIndex, latest_handoff};
-pub use session::{Cockpit, Loops, TTL_1H_MS, TTL_5M_MS, Tokens, clean_name};
+pub use session::{
+    Cockpit, CompactionQuality, CompactionTrigger, Loops, TTL_1H_MS, TTL_5M_MS, Tokens, clean_name,
+};
 pub use spend::{SPEND_WINDOW_MIN, SpendWindow};
 
 use serde::{Deserialize, Serialize};
