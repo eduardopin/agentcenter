@@ -1,0 +1,27 @@
+[project]
+name = "agentcenter-slm-train"
+version = "0.1.0"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+  "torch>=2.4",
+  "transformers>=4.51",
+  "peft>=0.13",
+  "datasets>=3.0",
+  "accelerate>=1.0",
+  "sentencepiece",
+  "numpy",
+  "gguf",
+  "huggingface_hub",
+  "safetensors",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv]
+package = false

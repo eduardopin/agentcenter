@@ -1,0 +1,31 @@
+{
+  "base_model": "base/Qwen3-0.6B",
+  "train_file": "../data/labeled_train.jsonl",
+  "output_dir": "out/lora",
+  "max_seq_len": 768,
+  "epochs": 3,
+  "per_device_batch": 1,
+  "grad_accum": 16,
+  "learning_rate": 0.0002,
+  "warmup_steps": 10,
+  "weight_decay": 0.0,
+  "lora_r": 16,
+  "lora_alpha": 32,
+  "lora_dropout": 0.05,
+  "target_modules": [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "gate_proj",
+    "up_proj",
+    "down_proj"
+  ],
+  "checkpoint_every": 25,
+  "torch_threads": 10,
+  "dtype": "float32",
+  "budget_hours": 9.0,
+  "projection_after_steps": 20,
+  "seed": 42,
+  "gradient_checkpointing": true
+}
