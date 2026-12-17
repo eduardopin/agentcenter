@@ -4022,3 +4022,170 @@ fn escape_leaves_the_training_page_for_the_overview_wide() {
 fn escape_leaves_the_training_page_for_the_overview_narrow() {
     training_back_scenario("io.agentcenter.TrainingBackNarrowQA", 360);
 }
+
+/// The application's own accelerator registry as `(action, accelerator)`
+/// pairs: every detailed action name it lists, with every accelerator bound.
+fn registered_accels(app: &gtk::Application) -> std::collections::BTreeSet<(String, String)> {
+    let mut out = std::collections::BTreeSet::new();
+    for description in app.list_action_descriptions() {
+        for accel in app.accels_for_action(description.as_str()) {
+            out.insert((
+                description.to_string(),
+                crate::shortcuts::canonical_accel(accel.as_str()),
+            ));
+        }
+    }
+    out
+}
+
+#[test]
+fn ctrl_question_and_f1_are_bound_to_win_shortcuts_and_open_the_dialog() {
+    gtk::test_synced(|| {
+        let window = open("io.agentcenter.ShortcutsKeysQA", 1280, 800, &tipico());
+        let app = window.window.application().expect("application");
+        let bound: std::collections::BTreeSet<String> = app
+            .accels_for_action(crate::shortcuts::ACTION)
+            .iter()
+            .map(|accel| crate::shortcuts::canonical_accel(accel.as_str()))
+            .collect();
+        assert_eq!(
+            bound,
+            std::collections::BTreeSet::from(["<Primary>question".to_string(), "F1".to_string()]),
+            "Ctrl+? and F1 open the dialog"
+        );
+
+        gtk::prelude::WidgetExt::activate_action(&window.window, crate::shortcuts::ACTION, None)
+            .expect("the Ctrl+? action");
+        settle();
+        let dialog = window
+            .window
+            .visible_dialog()
+            .and_downcast::<adw::ShortcutsDialog>()
+            .expect("the shortcuts dialog");
+
+        gtk::prelude::WidgetExt::activate_action(&window.window, crate::shortcuts::ACTION, None)
+            .expect("a second Ctrl+?");
+        settle();
+        assert!(
+            window.window.visible_dialog().is_some(),
+            "a repeated shortcut keeps one dialog"
+        );
+        dialog.close();
+        settle();
+        assert!(
+            window.window.visible_dialog().is_none(),
+            "no duplicate dialog was stacked behind the first"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn every_application_accelerator_is_listed_in_the_shortcuts_table() {
+    gtk::test_synced(|| {
+        let window = open("io.agentcenter.ShortcutsParityQA", 1280, 800, &tipico());
+        let app = window.window.application().expect("application");
+        crate::app::install_accels(&app);
+        settle();
+        assert_eq!(
+            registered_accels(&app),
+            crate::shortcuts::listed_accelerators(),
+            "app accelerators and shortcuts.rs must name the same set"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn escape_closes_the_shortcuts_dialog_and_restores_the_opener_focus() {
+    gtk::test_synced(|| {
+        let snap = tipico();
+        let window = open("io.agentcenter.ShortcutsEscapeQA", 1280, 800, &snap);
+        assert!(window.list.select_pid(busiest_pid(&snap)));
+        settle();
+        window.list.focus_selected();
+        settle();
+        let opener = gtk::prelude::GtkWindowExt::focus(&window.window).expect("a cockpit row");
+
+        gtk::prelude::WidgetExt::activate_action(&window.window, crate::shortcuts::ACTION, None)
+            .expect("open the shortcuts dialog");
+        settle();
+        let dialog = window
+            .window
+            .visible_dialog()
+            .and_downcast::<adw::ShortcutsDialog>()
+            .expect("the shortcuts dialog");
+
+        let controllers = dialog.observe_controllers();
+        let pressed = (0..controllers.n_items())
+            .filter_map(|i| controllers.item(i))
+            .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+            .any(|keys| {
+                keys.emit_by_name::<bool>(
+                    "key-pressed",
+                    &[
+                        &gtk::gdk::Key::Escape,
+                        &0u32,
+                        &gtk::gdk::ModifierType::empty(),
+                    ],
+                )
+            });
+        assert!(pressed, "Escape is handled by the dialog");
+        assert!(
+            settle_until(|| window.window.visible_dialog().is_none()),
+            "Escape closes the dialog"
+        );
+        assert_eq!(
+            gtk::prelude::GtkWindowExt::focus(&window.window),
+            Some(opener),
+            "focus returns to the row that opened it"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn the_shortcuts_dialog_fits_at_360_and_1280() {
+    for (id, width) in [
+        ("io.agentcenter.ShortcutsNarrowQA", 360),
+        ("io.agentcenter.ShortcutsWideQA", 1280),
+    ] {
+        gtk::test_synced(move || {
+            let _font = DesktopLook::set();
+            let window = open(id, width, 800, &tipico());
+            gtk::prelude::WidgetExt::activate_action(
+                &window.window,
+                crate::shortcuts::ACTION,
+                None,
+            )
+            .expect("open the shortcuts dialog");
+            settle();
+            let dialog = window
+                .window
+                .visible_dialog()
+                .and_downcast::<adw::ShortcutsDialog>()
+                .expect("the shortcuts dialog");
+            assert!(
+                settle_until(|| dialog.is_mapped() && dialog.width() > 0),
+                "{width} px: the dialog is laid out"
+            );
+            assert!(
+                dialog.width() <= width,
+                "{width} px: the dialog is {} px wide",
+                dialog.width()
+            );
+            let (least, _, _, _) = dialog.measure(gtk::Orientation::Horizontal, -1);
+            assert!(
+                least <= width,
+                "{width} px: the dialog asks {least} px at the least"
+            );
+            dialog.close();
+            settle();
+            window.window.close();
+            settle();
+        });
+    }
+}

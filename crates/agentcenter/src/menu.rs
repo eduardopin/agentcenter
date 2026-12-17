@@ -91,6 +91,7 @@ pub fn model() -> gio::Menu {
     view.append_section(Some("Theme"), &themes);
 
     let help = gio::Menu::new();
+    help.append(Some("_Keyboard Shortcuts"), Some(crate::shortcuts::ACTION));
     help.append(Some("_About AgentCenter"), Some("app.about"));
 
     let bar = gio::Menu::new();
