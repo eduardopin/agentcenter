@@ -208,6 +208,7 @@ impl SessionGauge {
         let arc = ring(fill.clone());
         let number = gtk::Label::new(Some(DASH));
         number.add_css_class("gauge-number");
+        number.set_accessible_role(gtk::AccessibleRole::Presentation);
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&arc));
         overlay.add_overlay(&number);
@@ -322,6 +323,30 @@ pub(crate) fn row(name: &str, value: &str) -> gtk::Box {
     r.append(&n);
     r.append(&v);
     r
+}
+
+/// Text a screen reader would read from `root`'s subtree: visible `GtkLabel`s
+/// whose accessible role is not `Presentation`. The widget's own accessible
+/// label is not part of the subtree and is checked separately.
+#[cfg(test)]
+pub(crate) fn spoken_texts(root: &gtk::Widget) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(w) = stack.pop() {
+        if w.is_visible()
+            && w.accessible_role() != gtk::AccessibleRole::Presentation
+            && let Some(l) = w.downcast_ref::<gtk::Label>()
+            && !l.label().is_empty()
+        {
+            out.push(l.label().to_string());
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            stack.push(c.clone());
+            child = c.next_sibling();
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -497,6 +522,85 @@ mod tests {
                 gauge.button.tooltip_text().as_deref(),
                 Some(gauge.spoken().as_str())
             );
+        });
+    }
+
+    fn fixture(name: &str) -> Snapshot {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/snapshots")
+            .join(format!("{name}.json"));
+        serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("snapshot")
+    }
+
+    fn settle() {
+        let ctx = gtk::glib::MainContext::default();
+        for _ in 0..40 {
+            while ctx.pending() {
+                ctx.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// CC8: the button carries the whole summary once; the visible number and
+    /// the ring are presentation, so no child text repeats the sentence.
+    #[test]
+    fn the_summary_is_read_once_and_the_children_are_presentation() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let gauge = SessionGauge::new();
+            let snap = cockpit(|v| {
+                subagents(v, "atlas-api-auth-refactor", json!(4), json!(9));
+            });
+            gauge.update(&snap);
+            assert_eq!(gauge.spoken(), Counts::of(&snap).label());
+            assert!(
+                gtk::test_accessible_has_property(&gauge.button, gtk::AccessibleProperty::Label),
+                "the summary lives on the button"
+            );
+            assert_eq!(
+                spoken_texts(gauge.button.upcast_ref()),
+                Vec::<String>::new(),
+                "no visible child label is exposed a second time"
+            );
+        });
+    }
+
+    /// CC8: no session and one session, at the widest and at the 360 px
+    /// window, both draw a clean cell with a fitting minimum width.
+    #[test]
+    fn empty_and_single_states_render_at_wide_and_compact_widths() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            for (name, sessions) in [("vazio", 0usize), ("uma", 1)] {
+                for width in [1600, 360] {
+                    let gauge = SessionGauge::new();
+                    let snap = fixture(name);
+                    gauge.update(&snap);
+                    let counts = Counts::of(&snap);
+                    assert_eq!(counts.sessions, sessions, "{name}");
+                    assert_eq!(gauge.number.label(), sessions.to_string(), "{name}");
+                    let (min, _, _, _) = gauge.button.measure(gtk::Orientation::Horizontal, -1);
+                    assert!(min <= width, "{name} at {width}: min {min}px");
+                    assert!(
+                        (gauge.fill.get() - sessions as f64 / CEILING as f64).abs() < 1e-9,
+                        "{name}"
+                    );
+                    assert_eq!(gauge.spoken(), counts.label(), "{name}");
+                    let win = gtk::Window::new();
+                    win.set_default_size(width, 120);
+                    win.set_child(Some(&gauge.button));
+                    win.present();
+                    settle();
+                    assert!(gauge.button.width() <= width, "{name} at {width}");
+                    assert_ne!(
+                        gauge.button.accessible_role(),
+                        gtk::AccessibleRole::Presentation,
+                        "{name}: the control stays in the tree"
+                    );
+                    win.destroy();
+                }
+            }
         });
     }
 }

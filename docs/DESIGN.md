@@ -1,4 +1,4 @@
-# AgentCenter — visual direction (C16)
+# AgentCenter: visual direction (C16)
 
 Status: proposed · 2026-10-17 · waiting for the owner's approval before C17
 (gauges) and C18 (rich rows) leave TODO.
@@ -236,9 +236,9 @@ is never decorative.
 | RAM | `mem_total` | `summary.sessions_pss_bytes` | `meminfo`, `smaps_rollup` |
 | Swap | `swap_total` | `summary.sessions_swap_pss_bytes` | `meminfo`, `smaps_rollup` |
 | Parallel activity | cores (may overflow: the rule fills and the readout says "76 of 16 cores") | `working_child_processes` | per-process `stat` (state R/D, CPU >= 1 %) |
-| Memory / I/O pressure | 100 % of 10 s, limit tick at 10 % | — | `/proc/pressure` |
-| Sessions by agent, by state | the session total (100 % stacked) | — | adapters, overlay status |
-| Tool calls in flight, per minute; subagents | **none: counters** | — | transcripts (C14/C15) |
+| Memory / I/O pressure | 100 % of 10 s, limit tick at 10 % | none | `/proc/pressure` |
+| Sessions by agent, by state | the session total (100 % stacked) | none | adapters, overlay status |
+| Tool calls in flight, per minute; subagents | **none: counters** | none | transcripts (C14/C15) |
 
 ## 5. Rich session row (C18)
 
@@ -333,7 +333,7 @@ Decided by the owner on 17/10/2026:
    script's verdict name (COMPACTAR, OCIOSA, LOOP, lendo) so it matches
    `contexto.py`; the screen reader speaks it in English.
 
-### CC2 stage 1 — command center (owner brief, 2026-10-19)
+### CC2 stage 1: command center (owner brief, 2026-10-19)
 
 The unselected detail area becomes session resource history: CPU, PSS and
 SwapPss strips, using the existing amber/track tokens and graph widget, not
@@ -350,7 +350,7 @@ source as accessible text. There is no animation or independent timer.
 This implementation checkpoint is not visual acceptance: native captures,
 keyboard/Back, performance and compile checks remain pending.
 
-### CC2 native density correction — 2026-10-20
+### CC2 native density correction, 2026-10-20
 
 The first native captures show a 382px narrow header band (previous cockpit
 baseline: 215px) and a missing Swap rule. Header filters are desktop GTK
@@ -414,7 +414,7 @@ narrow (rack < 600 sp: the 1280, 840 and 360 px windows with the detail split)
   (`--ac-mark-alert`); colour is not the only channel, the HANDOFF pill sits
   beside it and the fill passes the mark.
 - **Burn**: % of the session budget, one mark where the floor reaches its
-  minimum (`SQUAD_BURN_CHEIO`). No reading: track only and "—", never 0.
+  minimum (`SQUAD_BURN_CHEIO`). No reading: track only and a dash, never 0.
 - **CPU / PSS / Swap**: CPU of one core; PSS and SwapPss as a share of the
   RAM and swap of the same tick (`Scale::of(&snap.machine)` in
   `session_list.rs`). Unknown capacity leaves the track only; a machine
@@ -442,3 +442,50 @@ vigia marks of its density, narrow draws no CPU/PSS/Swap rule), 18
 of `cockpit`, `tipico-40` and `nomes-longos` at 1280×800 (Wayland), 840×700
 and 360×640 (private Broadway) in both themes, 18 PNG, 0 overflow, in
 `target/cc8-captures`.
+
+## 10. Machine strip gauges and history bands (CC8, CC9)
+
+The machine strip has two cells that answer two questions. Sessions
+(`session_gauge.rs`) puts the count of open agent sessions in a 28 px ring:
+the arc is sessions plus live sub-sessions over the 40-slot squad-watch
+ceiling, and the number sits inside the ring. Context (`context_gauge.rs`)
+puts the fullest session's percent and name beside a ring of the same size.
+Both open a popover on click, with the per-tool and per-session breakdown in
+the first and the sessions at or above 75 % in the second.
+
+```
+wide and compact
+( ⁄ ) 11   Sessions      Context 77 %     ( ⁄ )
+      11 of 40           orbit-web-perf-pass
+```
+
+- **Wide and compact.** Each cell is two lines tall at every width. The
+  title and the readout share the first line, so the strip does not grow,
+  and the context session name ellipsizes at 24 characters with the full
+  text in the tooltip. At 360 px both cells keep their two lines and stay
+  under the window width.
+- **Empty and single.** No open session prints a dash, never 0, with
+  `no open sessions`; a session without a context prints
+  `no context reading`. One session and one live sub-session use the
+  singular in the spoken label (`1 open session, 1 live sub-session`).
+- **One sentence per widget.** The menu button of each gauge carries the
+  whole summary as its accessible label, and the percent and the name that
+  the gauge creates are `Presentation`, with the number inside the ring.
+  A screen reader reads the summary once, not once per child.
+- **History strip constraints.** `Strip::set_marked` receives the series
+  data from `detail.rs`, including the top of the scale and the capacity
+  used to place the limits and the loop runs. Limits
+  outside `[0, max]` draw no filete. A run is a 3 px bar at the footer,
+  at least 2 px wide and clamped to the strip, drawn from
+  `runs_at_least` over the tool-call history.
+- **Diff guards.** Identical inputs (a `NaN` equals a `NaN`) return false
+  from `Strip::set_marked` and touch nothing. A new filete or bar alone
+  returns true and reallocates, even when the series did not move. There is
+  no timer: the 1 s tick is the only clock.
+
+Verification: `graph::tests` covers the stored limits and runs, the no-op
+case, out-of-range marks, an empty series, a single-point series and
+clearing the runs back to `&[]`. `session_gauge::tests`,
+`context_gauge::tests` and `session_row::tests` cover the single summary,
+the `vazio` and `uma` fixtures at 1600 and 360 px, and the 360 px row
+measure with the row focusable.

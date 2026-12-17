@@ -596,6 +596,7 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
     let rank = label(&["row-rank"]);
     rank.set_xalign(1.0);
     rank.set_width_chars(3);
+    rank.set_accessible_role(gtk::AccessibleRole::Presentation);
     item.property_expression("item")
         .chain_property::<SessionObject>("rank")
         .chain_closure_with_callback(|args| {
@@ -607,6 +608,7 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
     name.set_ellipsize(pango::EllipsizeMode::End);
     name.set_xalign(0.0);
     name.set_width_chars(1);
+    name.set_accessible_role(gtk::AccessibleRole::Presentation);
     bind(item, "name", &name, "label");
     bind(item, "name", &name, "tooltip-text");
     // Why the cockpit asks for the action, under the name.
@@ -614,6 +616,7 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
     reason.set_ellipsize(pango::EllipsizeMode::End);
     reason.set_xalign(0.0);
     reason.set_width_chars(1);
+    reason.set_accessible_role(gtk::AccessibleRole::Presentation);
     bind(item, "reason", &reason, "label");
     item.property_expression("item")
         .chain_property::<SessionObject>("reason")
@@ -631,8 +634,10 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
 
     let handoff_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
     handoff_icon.set_pixel_size(10);
+    handoff_icon.set_accessible_role(gtk::AccessibleRole::Presentation);
     let handoff_text = label(&["handoff-due-label"]);
     handoff_text.set_label("Handoff due");
+    handoff_text.set_accessible_role(gtk::AccessibleRole::Presentation);
     let handoff_chip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     handoff_chip.add_css_class("ac-pill");
     handoff_chip.add_css_class("rec-error");
@@ -697,8 +702,10 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
     share.set_ellipsize(pango::EllipsizeMode::End);
     share.set_hexpand(true);
     share.set_width_chars(1);
+    share.set_accessible_role(gtk::AccessibleRole::Presentation);
     let permin = label(&["row-permin"]);
     permin.set_xalign(1.0);
+    permin.set_accessible_role(gtk::AccessibleRole::Presentation);
     let sharecell = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     sharecell.add_css_class("row-sharecell");
     sharecell.set_size_request(SHARE_CELL_PX, -1);
@@ -783,6 +790,7 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
     // accessible label of the row.
     let ctx = label(&["row-ctx"]);
     ctx.set_xalign(1.0);
+    ctx.set_accessible_role(gtk::AccessibleRole::Presentation);
     ctx.set_size_request(CTX_CELL_PX, -1);
     bind(item, "ctx-text", &ctx, "label");
     bind(item, "ctx-tooltip", &ctx, "tooltip-text");
@@ -816,8 +824,10 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
 
     let value = label(&["row-value"]);
     value.set_xalign(1.0);
+    value.set_accessible_role(gtk::AccessibleRole::Presentation);
     let other = label(&["row-other"]);
     other.set_xalign(1.0);
+    other.set_accessible_role(gtk::AccessibleRole::Presentation);
     // CPU and memory are the bar and the last column in one order and the
     // other way round in the other; the classes follow the metric.
     let lead = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1009,6 +1019,7 @@ fn action_button(item: &gtk::ListItem, handlers: &RowHandlers) -> gtk::Button {
     icon.set_pixel_size(16);
     let text = label(&["row-action-label"]);
     text.set_ellipsize(pango::EllipsizeMode::End);
+    text.set_accessible_role(gtk::AccessibleRole::Presentation);
     // The natural width stays 1 char, so the 96 px column is not outgrown.
     text.set_width_chars(1);
     text.set_max_width_chars(1);
@@ -1285,6 +1296,7 @@ fn draw_spark(cr: &gtk::cairo::Context, series: &[u64], w: f64, h: f64, c: &gtk:
 mod tests {
     use super::super::{SessionList, SessionModel};
     use super::*;
+    use crate::session_gauge::spoken_texts;
     use crate::state_glyph::Shape;
     use agentcenter_core::Snapshot;
 
@@ -2227,6 +2239,66 @@ mod tests {
                     (pid("orbit-web-perf-pass"), RowOp::Handoff),
                     (pid("harbor-docs"), RowOp::End),
                 ]
+            );
+            win.destroy();
+        });
+    }
+
+    /// CC8/CC9: one sentence per row. The list item carries the whole
+    /// summary and every visible cell is presentation, so nothing is read
+    /// twice.
+    #[test]
+    fn the_row_summary_is_read_once_and_no_cell_repeats_it() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway in CI)");
+            let (list, win) = cockpit_window(1600);
+            for name in [
+                "ledger-migration-v4",
+                "atlas-api-auth-refactor",
+                "harbor-docs",
+            ] {
+                let summary = object_named(&list, name).a11y_label();
+                assert!(summary.contains(name), "{name}: {summary}");
+                assert!(
+                    spoken_texts(&row_of(&list, name)).is_empty(),
+                    "{name}: a visible cell repeats the row"
+                );
+            }
+            let ledger = object_named(&list, "ledger-migration-v4");
+            assert!(
+                ledger.a11y_label().contains("recommendation"),
+                "the sentence has the verdict: {}",
+                ledger.a11y_label()
+            );
+            win.destroy();
+        });
+    }
+
+    /// CC9: at the 360 px window the narrow row still fits the rack and the
+    /// list item keeps keyboard focus, with the focus ring rule in the CSS.
+    #[test]
+    fn at_360_px_the_rows_fit_and_stay_focusable() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway in CI)");
+            let (list, win) = cockpit_window(360);
+            let rs = rows(&list.view);
+            assert_eq!(rs.len(), 8, "the cockpit fixture's rows");
+            let mut measured = 0;
+            for (row, inner) in &rs {
+                if !inner.is_drawable() {
+                    continue;
+                }
+                let min = inner.measure(gtk::Orientation::Horizontal, -1).0;
+                assert!(min <= 360 - 24, "row needs {min}px at 360");
+                assert!(row.width() <= 360, "allocated {}px", row.width());
+                assert!(row.is_focusable(), "Tab must reach the row");
+                measured += 1;
+            }
+            assert!(measured >= 5, "{measured} rows on screen");
+            assert!(
+                include_str!("../resources/sessions.css")
+                    .contains("listview.session-rack > row:focus-visible {"),
+                "the focus ring has a rule"
             );
             win.destroy();
         });
