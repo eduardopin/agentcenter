@@ -1,0 +1,98 @@
+{
+  "command": "harness --once",
+  "schema_version": 1,
+  "keys": {
+    "schema_version": "number",
+    "event": "string",
+    "timestamp_ms": "number",
+    "sessions": {
+      "sessions": "number",
+      "multiplexers": "number",
+      "by_agent": "object",
+      "status": "object",
+      "sessions_with_working_children": "number",
+      "child_processes": "number",
+      "working_child_processes": "number",
+      "io_bound_sessions": "number",
+      "sessions_cpu_pct": "number?",
+      "sessions_pss_bytes": "number?",
+      "sessions_swap_pss_bytes": "number?",
+      "tool_calls_open": "number?",
+      "tool_calls_per_min": "number?",
+      "subagents_live": "number?",
+      "cockpit": {
+        "continuar": "number",
+        "compactar": "number",
+        "handoff": "number",
+        "ociosa": "number",
+        "loop": "number",
+        "sem_dado": "number"
+      },
+      "cockpit_pending": "number",
+      "sessions_burn_weighted": "number?",
+      "cache_hit": "number?",
+      "ctx_pct_max": "number?"
+    },
+    "training": [
+      {
+        "run": {
+          "pid": "number",
+          "framework": {
+            "$one_of": [
+              "string",
+              { "custom": "string" }
+            ]
+          },
+          "method": "string",
+          "cwd": "string",
+          "output_dir": "string?",
+          "lora": {
+            "$optional": true,
+            "r": "number?",
+            "lora_alpha": "number?",
+            "lora_dropout": "number?",
+            "peft_type": "string?",
+            "task_type": "string?",
+            "base_model": "string?",
+            "quantization_bits": "number?",
+            "target_modules": "array"
+          },
+          "global_step": "number",
+          "max_steps": "number?",
+          "epoch": "number?",
+          "latest_loss": "number?",
+          "latest_eval_loss": "number?",
+          "latest_grad_norm": "number?",
+          "learning_rate": "number?",
+          "tokens_per_sec": "number?",
+          "history": [
+            {
+              "step": "number",
+              "epoch": "number?",
+              "loss": "number?",
+              "eval_loss": "number?",
+              "grad_norm": "number?",
+              "learning_rate": "number?",
+              "tokens_per_sec": "number?"
+            }
+          ],
+          "gpu": "object?",
+          "seconds_since_last_step": "number?",
+          "checkpoint_bytes": "number?",
+          "last_non_finite_loss_step": "number?",
+          "last_non_finite_grad_norm_step": "number?"
+        },
+        "findings": [
+          {
+            "code": "string",
+            "severity": "string",
+            "summary": "string",
+            "action": "string",
+            "required_facts": "array"
+          }
+        ]
+      }
+    ],
+    "gpus": "array"
+  }
+}

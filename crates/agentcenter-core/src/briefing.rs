@@ -6,7 +6,7 @@
 use crate::insights::{Finding, facts, fallback};
 pub use crate::slm::{ClientError, Endpoint, EndpointError, Message, Source};
 use crate::slm::{Job, complete};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::Duration;
 
@@ -351,7 +351,7 @@ pub fn ask(
 // ------------------------------------------------------------------- brief
 
 /// O briefing mostrado; `rejected` diz por que o modelo nao foi usado (se foi tentado).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Briefing {
     pub text: String,
     pub source: Source,

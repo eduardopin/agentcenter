@@ -39,6 +39,15 @@ use serde::{Deserialize, Serialize};
 ///   ele le `null`.
 pub const SCHEMA_VERSION: u32 = 5;
 
+/// Published name of the snapshot schema contract, kept in step with
+/// [`SCHEMA_VERSION`] so a reader names the document, not a number it copies.
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = SCHEMA_VERSION;
+
+/// Version read when a stored document predates the `schema_version` field.
+fn default_schema_version() -> u32 {
+    SNAPSHOT_SCHEMA_VERSION
+}
+
 /// De onde vem o stall de E/S.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,6 +81,9 @@ pub struct Machine {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// Schema contract of this document; a JSON file written before the field
+    /// existed reads as [`SNAPSHOT_SCHEMA_VERSION`].
+    #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     /// Instante do tick, ms desde a epoca Unix.
     pub taken_at_ms: u64,

@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub const HARNESS_SCHEMA_VERSION: u32 = 1;
+
 pub const HELP: &str = "\
 usage: agentcenter-cli harness --once [options]
        agentcenter-cli harness --stream [--interval-ms N] [--max-frames N] [options]
@@ -202,7 +204,7 @@ impl FrameSource {
         let (runs, gpus) = self.training()?;
         let sessions = self.sessions();
         Ok(json!({
-            "schema_version": 1,
+            "schema_version": HARNESS_SCHEMA_VERSION,
             "event": "snapshot",
             "timestamp_ms": now_ms(),
             "sessions": sessions,
@@ -214,7 +216,7 @@ impl FrameSource {
 
 fn error_reply(error: &str) -> Value {
     json!({
-        "schema_version": 1,
+        "schema_version": HARNESS_SCHEMA_VERSION,
         "ok": false,
         "error": error,
     })
@@ -226,7 +228,9 @@ fn reply(source: &mut FrameSource, line: &str) -> Value {
         Err(error) => return error_reply(&format!("invalid JSON: {error}")),
     };
     match command.as_deref() {
-        Some("ping") => json!({ "schema_version": 1, "ok": true, "event": "pong" }),
+        Some("ping") => {
+            json!({ "schema_version": HARNESS_SCHEMA_VERSION, "ok": true, "event": "pong" })
+        }
         Some("snapshot") => match source.snapshot_frame() {
             Ok(mut frame) => {
                 frame["ok"] = json!(true);
@@ -236,7 +240,7 @@ fn reply(source: &mut FrameSource, line: &str) -> Value {
         },
         Some("training") => match source.training() {
             Ok((runs, gpus)) => json!({
-                "schema_version": 1,
+                "schema_version": HARNESS_SCHEMA_VERSION,
                 "ok": true,
                 "event": "training",
                 "runs": runs,

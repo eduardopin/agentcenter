@@ -195,10 +195,20 @@ pub enum Error {
     Invalid,
     UnsafePath,
     Identity,
-    Unknown,
+    /// A failure after the request may have reached the listener: the action
+    /// can have run. Never retry; reconcile with `status` using the same
+    /// operation ID. The message names the failure.
+    Unknown(String),
     /// A protocol 2 extension (CC1) refused a protocol 3 request in its
     /// listener, before any dispatch: nothing ran. Not ambiguous.
     UnsupportedProtocol,
+    /// A manifest or a request announced a protocol version this build does
+    /// not speak; it is refused before any socket write or control action.
+    ProtocolMismatch,
+}
+
+fn unknown(message: &str) -> Error {
+    Error::Unknown(message.to_string())
 }
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
@@ -225,8 +235,10 @@ fn valid_expected(e: &Expected, id: &str, file: &str) -> bool {
     !e.manager_id.is_empty() && decimal(&e.revision) && e.session_id == id && e.session_file == file
 }
 fn validate_endpoint(e: &Endpoint) -> Result<(), Error> {
-    if e.protocol_version != 2
-        || e.pid == 0
+    if e.protocol_version != 2 {
+        return Err(Error::ProtocolMismatch);
+    }
+    if e.pid == 0
         || !decimal(&e.process_starttime)
         || e.instance_nonce.0.len() != 64
         || !e
@@ -344,6 +356,9 @@ fn process(e: &Endpoint) -> Result<(), Error> {
 pub fn exchange(endpoint: &Endpoint, request: &Request, timeout: Duration) -> Result<Reply, Error> {
     let started = Instant::now();
     validate_endpoint(endpoint)?;
+    if !matches!(request.protocol_version, 2 | 3) {
+        return Err(Error::ProtocolMismatch);
+    }
     if timeout.is_zero()
         || timeout > Duration::from_secs(5)
         || request.pid != endpoint.pid
@@ -462,46 +477,53 @@ pub fn exchange(endpoint: &Endpoint, request: &Request, timeout: Duration) -> Re
     let mut offset = 0;
     while offset < bytes.len() {
         match stream.write(&bytes[offset..]) {
-            Ok(0) => return Err(Error::Unknown),
+            Ok(0) => return Err(unknown("write returned zero bytes")),
             Ok(n) => offset += n,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                pause().map_err(|_| Error::Unknown)?;
+                pause().map_err(|_| unknown("write timed out after the request began"))?;
             }
-            Err(_) => return Err(Error::Unknown),
+            Err(_) => return Err(unknown("write failed after the request began")),
         }
-        remaining().map_err(|_| Error::Unknown)?;
+        remaining().map_err(|_| unknown("timeout after the request began"))?;
     }
     let mut bytes = Vec::new();
     loop {
-        remaining().map_err(|_| Error::Unknown)?;
+        remaining().map_err(|_| unknown("timeout while reading the reply"))?;
         let mut chunk = [0; 1024];
         let n = match stream.read(&mut chunk) {
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                pause().map_err(|_| Error::Unknown)?;
+                pause().map_err(|_| unknown("read timed out"))?;
                 continue;
             }
-            Err(_) => return Err(Error::Unknown),
+            Err(_) => return Err(unknown("read failed")),
         };
         if n == 0 {
             break;
         }
         bytes.extend_from_slice(&chunk[..n]);
         if bytes.len() > LIMIT {
-            return Err(Error::Unknown);
+            return Err(unknown("reply exceeded the size limit"));
         }
     }
     if bytes.len() > LIMIT
         || bytes.last() != Some(&b'\n')
         || bytes[..bytes.len() - 1].contains(&b'\n')
     {
-        return Err(Error::Unknown);
+        return Err(unknown("reply is not one newline-terminated JSON document"));
     }
-    let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| Error::Unknown)?;
+    let reply: Reply =
+        serde_json::from_slice(&bytes).map_err(|_| unknown("reply is not valid JSON"))?;
+    if !matches!(reply.protocol_version, 2 | 3) {
+        return Err(unknown(&format!(
+            "reply protocol version {} is not spoken after the request was written",
+            reply.protocol_version
+        )));
+    }
     if unsupported_protocol(&reply, request) {
         return Err(Error::UnsupportedProtocol);
     }
-    validate_reply(&reply, request).map_err(|_| Error::Unknown)?;
+    validate_reply(&reply, request).map_err(|_| unknown("reply did not match the request"))?;
     Ok(reply)
 }
 const CODES: &[&str] = &[
@@ -773,19 +795,22 @@ pub struct PickupEvidence {
 /// Converts a validated protocol 3 reply that carries a pickup record. The
 /// handoff file is only stat'ed (size, mtime), never opened.
 pub fn progress(r: &Reply) -> Result<(pickup::Progress, PickupEvidence), Error> {
-    let p = r.pickup.as_ref().ok_or(Error::Unknown)?;
+    let p = r
+        .pickup
+        .as_ref()
+        .ok_or_else(|| unknown("reply has no pickup record"))?;
     let code = CODES
         .iter()
         .chain(PICKUP_CODES)
         .find(|c| **c == r.code)
         .copied()
-        .ok_or(Error::Unknown)?;
+        .ok_or_else(|| unknown("reply carries an unknown code"))?;
     let handoff = match &p.handoff {
         None => None,
         Some(h) => {
             let m = fs::symlink_metadata(&h.path)?;
             if !m.is_file() || m.len() != h.size {
-                return Err(Error::Unknown);
+                return Err(unknown("handoff file no longer matches the reply"));
             }
             let modified_ms = m
                 .modified()
@@ -803,7 +828,7 @@ pub fn progress(r: &Reply) -> Result<(pickup::Progress, PickupEvidence), Error> 
     let progress = pickup::Progress {
         operation_id: r.operation_id.clone(),
         state: r.state,
-        stage: stage(&p.stage).ok_or(Error::Unknown)?,
+        stage: stage(&p.stage).ok_or_else(|| unknown("reply carries an unknown pickup stage"))?,
         code,
         old_session: pickup::OldSession {
             session_id: p.old_session.session_id.clone(),

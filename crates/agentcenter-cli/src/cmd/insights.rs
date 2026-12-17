@@ -6,8 +6,7 @@
 //! Aqui so a amostragem (a do `cockpit`), a escolha do endpoint e a formatacao.
 
 use agentcenter_core::briefing::{Briefing, Endpoint, Source, brief};
-use agentcenter_core::insights::{Finding, findings};
-use serde_json::json;
+use agentcenter_core::insights::{Finding, INSIGHTS_SCHEMA_VERSION, Insights, findings};
 use std::io::Write;
 use std::time::Duration;
 
@@ -142,12 +141,12 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
     let res = if opts.json {
-        let doc = json!({
-            "schema_version": 1,
-            "taken_at_ms": snap.taken_at_ms,
-            "briefing": briefing,
-            "findings": fs,
-        });
+        let doc = Insights {
+            schema_version: INSIGHTS_SCHEMA_VERSION,
+            taken_at_ms: snap.taken_at_ms,
+            briefing,
+            findings: fs,
+        };
         serde_json::to_writer(&mut out, &doc)
             .map_err(|e| e.to_string())
             .and_then(|()| writeln!(out).map_err(|e| e.to_string()))
