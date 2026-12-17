@@ -10,12 +10,12 @@ use std::ffi::CString;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const HELP: &str = "\
 usage: agentcenter-cli harness --once [options]
@@ -53,8 +53,11 @@ assistant text never appear in any frame.";
 
 const LLM_ENV: &str = "AGENTCENTER_LLM";
 const MAX_REQUEST_BYTES: usize = 4096;
+const MAX_LINE_BYTES: u64 = MAX_REQUEST_BYTES as u64 + 2;
 const MIN_INTERVAL_MS: u64 = 100;
-const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
+const CLIENT_READ_TIMEOUT: Duration = Duration::from_millis(200);
+const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const REQUEST_DEADLINE: Duration = Duration::from_secs(2);
 const POLL_STEP: Duration = Duration::from_millis(20);
 const POLL_SLEEP: Duration = Duration::from_millis(20);
 const W_OK: i32 = 2;
@@ -65,11 +68,13 @@ const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 
 mod sys {
+    use std::ffi::c_char;
+
     unsafe extern "C" {
         /// Asks whether this user can access a path, so `--socket` lands in a writable directory.
-        pub fn access(path: *const i8, mode: i32) -> i32;
+        pub fn access(path: *const c_char, mode: i32) -> i32;
         /// Applies a permissive mask only around `bind`, so the socket never exists world readable.
-        pub fn umask(mask: i32) -> i32;
+        pub fn umask(mask: u32) -> u32;
         /// Standard C `signal(2)` used to stop the stream and the socket server cleanly.
         pub fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
     }
@@ -262,17 +267,34 @@ fn read_request_line<R: BufRead>(
     buffer: &mut Vec<u8>,
 ) -> std::io::Result<RequestLine> {
     buffer.clear();
-    let limit = MAX_REQUEST_BYTES as u64 + 1;
-    (&mut *reader).take(limit).read_until(b'\n', buffer)?;
-    if buffer.is_empty() {
-        return Ok(RequestLine::Eof);
+    let deadline = Instant::now() + REQUEST_DEADLINE;
+    loop {
+        let remaining = MAX_LINE_BYTES - buffer.len() as u64;
+        if remaining == 0 {
+            return Ok(RequestLine::TooLong);
+        }
+        match (&mut *reader).take(remaining).read_until(b'\n', buffer) {
+            Ok(_) => {
+                if buffer.is_empty() {
+                    return Ok(RequestLine::Eof);
+                }
+                let payload = buffer.strip_suffix(b"\n").unwrap_or(buffer.as_slice());
+                let payload = payload.strip_suffix(b"\r").unwrap_or(payload);
+                if payload.len() > MAX_REQUEST_BYTES {
+                    return Ok(RequestLine::TooLong);
+                }
+                return Ok(RequestLine::Text(
+                    String::from_utf8_lossy(payload).trim().to_string(),
+                ));
+            }
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if STOP_REQUESTED.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                    return Err(error);
+                }
+            }
+            Err(error) => return Err(error),
+        }
     }
-    if buffer.len() > MAX_REQUEST_BYTES {
-        return Ok(RequestLine::TooLong);
-    }
-    Ok(RequestLine::Text(
-        String::from_utf8_lossy(buffer).trim().to_string(),
-    ))
 }
 
 fn handle_client(
@@ -280,19 +302,16 @@ fn handle_client(
     source: &mut FrameSource,
     served: &mut u64,
     max_requests: Option<u64>,
-) -> Result<(), String> {
-    stream
-        .set_read_timeout(Some(CLIENT_TIMEOUT))
-        .map_err(|e| format!("--socket: cannot set read timeout: {e}"))?;
-    stream
-        .set_write_timeout(Some(CLIENT_TIMEOUT))
-        .map_err(|e| format!("--socket: cannot set write timeout: {e}"))?;
-    let mut writer = stream
-        .try_clone()
-        .map_err(|e| format!("--socket: cannot clone client: {e}"))?;
+) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT))?;
+    stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT))?;
+    let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let mut buffer = Vec::new();
     loop {
+        if STOP_REQUESTED.load(Ordering::SeqCst) {
+            break;
+        }
         if max_requests.is_some_and(|max| *served >= max) {
             break;
         }
@@ -313,10 +332,7 @@ fn handle_client(
                     break;
                 }
             }
-            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                break;
-            }
-            Err(error) => return Err(format!("--socket: cannot read request: {error}")),
+            Err(_) => break,
         }
     }
     Ok(())
@@ -355,9 +371,25 @@ fn prepare_socket_path(path: &Path) -> Result<(), String> {
             "--socket: {} is a symlink and is refused",
             path.display()
         )),
-        Ok(metadata) if metadata.file_type().is_socket() => {
-            fs::remove_file(path).map_err(|e| format!("--socket: cannot remove stale socket: {e}"))
-        }
+        Ok(metadata) if metadata.file_type().is_socket() => match UnixStream::connect(path) {
+            Ok(_) => Err(format!(
+                "--socket: another server is already listening on socket {}",
+                path.display()
+            )),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionRefused | ErrorKind::NotFound
+                ) =>
+            {
+                fs::remove_file(path)
+                    .map_err(|e| format!("--socket: cannot remove stale socket: {e}"))
+            }
+            Err(error) => Err(format!(
+                "--socket: cannot probe {}: {error}",
+                path.display()
+            )),
+        },
         Ok(_) => Err(format!(
             "--socket: {} exists and is not a Unix socket; refusing to replace it",
             path.display()
@@ -365,15 +397,21 @@ fn prepare_socket_path(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Removes the socket on every exit path, and only while it is still a socket.
+/// Removes the socket on every exit path, and only while it is still the same socket.
 struct SocketGuard {
     path: PathBuf,
+    identity: Option<(u64, u64)>,
 }
 
 impl Drop for SocketGuard {
     fn drop(&mut self) {
+        let Some((dev, ino)) = self.identity else {
+            return;
+        };
         if let Ok(metadata) = fs::symlink_metadata(&self.path)
             && metadata.file_type().is_socket()
+            && metadata.dev() == dev
+            && metadata.ino() == ino
         {
             let _ = fs::remove_file(&self.path);
         }
@@ -388,8 +426,19 @@ fn bind_socket(path: &Path) -> Result<(UnixListener, SocketGuard), String> {
         sys::umask(previous);
     }
     let listener = bound.map_err(|e| format!("--socket: cannot bind {}: {e}", path.display()))?;
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            let _ = fs::remove_file(path);
+            return Err(format!(
+                "--socket: cannot verify {}: {error}",
+                path.display()
+            ));
+        }
+    };
     let guard = SocketGuard {
         path: path.to_path_buf(),
+        identity: Some((metadata.dev(), metadata.ino())),
     };
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("--socket: cannot set mode 0600: {e}"))?;
@@ -422,7 +471,9 @@ fn serve_socket(
             break;
         }
         match listener.accept() {
-            Ok((stream, _)) => handle_client(stream, source, &mut served, max_requests)?,
+            Ok((stream, _)) => {
+                let _ = handle_client(stream, source, &mut served, max_requests);
+            }
             Err(error) if error.kind() == ErrorKind::WouldBlock => thread::sleep(POLL_STEP),
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) => return Err(format!("--socket: accept failed: {error}")),
@@ -432,20 +483,20 @@ fn serve_socket(
     Ok(())
 }
 
-fn write_frame(out: &mut impl Write, frame: &Value) -> Result<(), String> {
+fn write_frame(out: &mut impl Write, frame: &Value) -> Result<bool, String> {
     let mut bytes = serde_json::to_vec(frame).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
     match out.write_all(&bytes).and_then(|()| out.flush()) {
-        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(false),
         Err(error) => Err(error.to_string()),
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(true),
     }
 }
 
 fn run_once(source: &mut FrameSource) -> Result<(), String> {
     let frame = source.snapshot_frame()?;
     let stdout = std::io::stdout();
-    write_frame(&mut stdout.lock(), &frame)
+    write_frame(&mut stdout.lock(), &frame).map(|_written| ())
 }
 
 fn sleep_interruptible(total: Duration) {
@@ -474,7 +525,9 @@ fn run_stream(source: &mut FrameSource, options: &Options) -> Result<(), String>
         }
         let frame = source.snapshot_frame()?;
         frames += 1;
-        write_frame(&mut out, &frame)?;
+        if !write_frame(&mut out, &frame)? {
+            return Ok(());
+        }
         if options.max_frames.is_some_and(|max| frames >= max) {
             return Ok(());
         }

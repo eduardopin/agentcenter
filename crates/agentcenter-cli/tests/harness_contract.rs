@@ -27,6 +27,21 @@ fn run_cli(args: &[&str]) -> Output {
         .unwrap()
 }
 
+fn wait_status(child: &mut std::process::Child, limit: Duration) -> std::process::ExitStatus {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("child did not exit within {limit:?}");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn write_unhealthy_run(dir: &Path) {
     let adapter =
         r#"{"r":16,"lora_alpha":32.0,"target_modules":["q_proj","v_proj"],"peft_type":"LORA"}"#;
@@ -284,6 +299,27 @@ fn harness_stream_emits_compact_ndjson_frames() {
     }
 }
 
+#[test]
+fn harness_stream_exits_zero_when_stdout_pipe_closes() {
+    let mut child = Command::new(BIN)
+        .args(["harness", "--stream", "--interval-ms", "100", "--no-gpu"])
+        .env_remove("AGENTCENTER_LLM")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let frame: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(frame["event"], json!("snapshot"));
+    }
+    let status = wait_status(&mut child, Duration::from_secs(5));
+    assert!(status.success(), "stream exited with {status}");
+}
+
 fn wait_for_socket(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
@@ -415,6 +451,60 @@ fn harness_socket_refuses_a_symlink_and_keeps_both_entries() {
             .file_type()
             .is_symlink()
     );
+}
+
+#[test]
+fn harness_socket_survives_a_client_that_resets_without_reading() {
+    let dir = TempDir::new("ac-harness-socket-reset").unwrap();
+    let socket = dir.path().join("harness.sock");
+    let mut child = Command::new(BIN)
+        .args([
+            "harness",
+            "--socket",
+            socket.to_str().unwrap(),
+            "--max-requests",
+            "2",
+            "--no-gpu",
+        ])
+        .env_remove("AGENTCENTER_LLM")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_socket(&socket);
+    {
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        stream.write_all(b"{\"cmd\":\"ping\"}\n").unwrap();
+        stream.flush().unwrap();
+    }
+    let pong = query(&socket, r#"{"cmd":"ping"}"#);
+    assert_eq!(pong["schema_version"], json!(1));
+    assert_eq!(pong["ok"], json!(true));
+    assert_eq!(pong["event"], json!("pong"));
+    let status = wait_status(&mut child, Duration::from_secs(5));
+    assert!(status.success(), "socket server exited with {status}");
+}
+
+#[test]
+fn harness_socket_refuses_a_live_socket_and_keeps_it_reachable() {
+    let dir = TempDir::new("ac-harness-socket-live").unwrap();
+    let socket = dir.path().join("harness.sock");
+    let mut first = Command::new(BIN)
+        .args(["harness", "--socket", socket.to_str().unwrap(), "--no-gpu"])
+        .env_remove("AGENTCENTER_LLM")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_socket(&socket);
+    let second = spawn_socket_attempt(&socket);
+    assert_eq!(second.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&second.stderr);
+    assert!(err.contains("already listening"), "{err}");
+    let pong = query(&socket, r#"{"cmd":"ping"}"#);
+    assert_eq!(pong["event"], json!("pong"));
+    let _ = first.kill();
+    let _ = first.wait();
 }
 
 #[test]

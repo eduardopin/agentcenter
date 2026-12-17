@@ -115,6 +115,9 @@ fn cmdline_words(raw: &[u8]) -> Vec<String> {
 }
 
 fn gpu_for(pid: u32, gpus: &[GpuMetrics]) -> Option<GpuMetrics> {
+    if gpus.is_empty() {
+        return None;
+    }
     let index = NvidiaSmiProbe::new().pid_gpu_index(pid)?;
     gpus.iter().find(|gpu| gpu.index == index).cloned()
 }
