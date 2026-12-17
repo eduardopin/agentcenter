@@ -553,6 +553,47 @@ fn transcript_content_never_reaches_the_snapshot() {
     assert!(!format!("{snap:?}").contains(CANARY));
 }
 
+/// Idle-but-billing lines carry the CANARY in every payload (scheduled fire,
+/// Stop hook, subagent call) and the snapshot never sees it.
+#[test]
+fn transcript_idle_signals_never_reach_the_snapshot() {
+    let t = TempDir::new("ac-transcript-idle-canary").unwrap();
+    let Writable { fp, file, ov, .. } = writable(&t);
+    tick(&fp, &ov);
+    let lines = [
+        format!(
+            "{{\"type\":\"system\",\"subtype\":\"scheduled_task_fire\",\
+             \"timestamp\":\"2026-10-15T10:05:00.000Z\",\"payload\":\"{CANARY}\"}}\n"
+        ),
+        format!(
+            "{{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\
+             \"timestamp\":\"2026-10-15T10:06:00.000Z\",\"hookEvent\":\"Stop\",\
+             \"preventedContinuation\":false,\"hasOutput\":true,\
+             \"output\":\"{CANARY}\"}}\n"
+        ),
+        format!(
+            "{{\"type\":\"assistant\",\"timestamp\":\"2026-10-15T10:07:00.000Z\",\
+             \"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"agent-canary\",\
+             \"name\":\"Task\",\"input\":{{\"prompt\":\"{CANARY}\"}}}}]}}}}\n"
+        ),
+    ];
+    for line in &lines {
+        append(&file, line);
+    }
+    let snap = tick(&fp, &ov);
+    let o = by_pid(&snap, 100);
+    let idle = o
+        .cockpit
+        .as_ref()
+        .and_then(|c| c.idle_billing.as_ref())
+        .expect("idle billing");
+    assert_eq!(idle.scheduled_task_fires, 1);
+    assert_eq!(idle.stop_hook_continuations, 1);
+    assert_eq!(idle.live_subagents, 1);
+    assert!(!serde_json::to_string(&snap).unwrap().contains(CANARY));
+    assert!(!format!("{snap:?}").contains(CANARY));
+}
+
 #[test]
 fn transcript_claude_needs_the_session_id_from_claude_state() {
     let t = TempDir::new("ac-transcript-nosid").unwrap();

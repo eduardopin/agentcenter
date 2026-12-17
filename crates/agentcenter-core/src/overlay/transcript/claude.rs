@@ -25,7 +25,9 @@
 use super::tools::{self, Args, Empty};
 use super::{Usage, lenient, parse_line};
 use crate::cockpit::{self, CompactionTrigger};
-use serde::Deserialize;
+use serde::de::{SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
@@ -48,6 +50,32 @@ struct Line {
     compact: Option<CompactMeta>,
     #[serde(default, deserialize_with = "lenient::object")]
     message: Option<Message>,
+    #[serde(rename = "isMeta", default, deserialize_with = "lenient::boolean")]
+    is_meta: bool,
+    #[serde(
+        rename = "isCompactSummary",
+        default,
+        deserialize_with = "lenient::boolean"
+    )]
+    is_compact_summary: bool,
+    #[serde(
+        rename = "isScheduledTask",
+        default,
+        deserialize_with = "lenient::boolean"
+    )]
+    is_scheduled: bool,
+    #[serde(default, deserialize_with = "lenient::string")]
+    origin: Option<String>,
+    #[serde(rename = "hookEvent", default, deserialize_with = "lenient::string")]
+    hook_event: Option<String>,
+    #[serde(
+        rename = "preventedContinuation",
+        default,
+        deserialize_with = "lenient::boolean"
+    )]
+    prevented_continuation: bool,
+    #[serde(rename = "hasOutput", default, deserialize_with = "lenient::boolean")]
+    has_output: bool,
 }
 
 /// Numeros de `compactMetadata`; nenhum texto passa por aqui.
@@ -75,8 +103,80 @@ struct Message {
     model: Option<String>,
     #[serde(default, deserialize_with = "lenient::object")]
     usage: Option<Tokens>,
-    #[serde(default, deserialize_with = "lenient::list")]
+    #[serde(default, deserialize_with = "content")]
     content: Vec<Block>,
+}
+
+/// A non-object block of `content`: skipped, as in [`lenient::list`].
+struct MaybeBlock(Option<Block>);
+
+impl<'de> Deserialize<'de> for MaybeBlock {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        lenient::object(d).map(MaybeBlock)
+    }
+}
+
+/// Blocks of `message.content`. A string content (a human prompt) becomes a
+/// text marker, so prompt detection sees it without the text being stored;
+/// every other non-list value is an empty list.
+fn content<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Block>, D::Error> {
+    struct Content;
+    impl<'de> Visitor<'de> for Content {
+        type Value = Vec<Block>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("any value")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(MaybeBlock(b)) = s.next_element()? {
+                out.extend(b);
+            }
+            Ok(out)
+        }
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(if v.is_empty() {
+                Vec::new()
+            } else {
+                vec![Block::prompt()]
+            })
+        }
+        fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+            Ok(if v.is_empty() {
+                Vec::new()
+            } else {
+                vec![Block::prompt()]
+            })
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut m: A,
+        ) -> Result<Self::Value, A::Error> {
+            while m
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(Vec::new())
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+    }
+    d.deserialize_any(Content)
 }
 
 /// Bloco de `message.content`: o tipo, os ids e nome e argumentos (em hash).
@@ -92,6 +192,20 @@ struct Block {
     id: Option<u64>,
     #[serde(default, deserialize_with = "lenient::hash")]
     tool_use_id: Option<u64>,
+}
+
+impl Block {
+    /// Marker of a string content: the line carried a human prompt, and this
+    /// block exists only so the prompt detector sees one. No text is kept.
+    fn prompt() -> Self {
+        Self {
+            name: None,
+            input: Args::default(),
+            kind: Some("text".to_owned()),
+            id: None,
+            tool_use_id: None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -168,12 +282,62 @@ fn compaction(meta: Option<CompactMeta>, u: &mut Usage) {
     }
 }
 
+/// A line that marks a scheduled task run: the fire itself, a line flagged
+/// `isScheduledTask`, or one whose origin is `scheduled_task`.
+fn scheduled_fire(d: &Line) -> bool {
+    d.kind.as_deref() == Some("scheduled_task_fire")
+        || (d.kind.as_deref() == Some("system")
+            && d.subtype.as_deref() == Some("scheduled_task_fire"))
+        || d.is_scheduled
+        || d.origin.as_deref() == Some("scheduled_task")
+}
+
+/// A Stop-hook continuation: the hook summary, the explicit continuation
+/// subtype, or a `Stop` event that was not prevented (or produced output).
+fn stop_hook_continuation(d: &Line) -> bool {
+    if d.kind.as_deref() == Some("system")
+        && matches!(
+            d.subtype.as_deref(),
+            Some("stop_hook_summary" | "stop_hook_continuation")
+        )
+    {
+        return true;
+    }
+    d.hook_event.as_deref() == Some("Stop") && (!d.prevented_continuation || d.has_output)
+}
+
+/// A `user` line that is an actual human prompt: not metadata, not a compact
+/// summary, not a scheduled or hook injection, and not a tool result alone.
+fn human_prompt(d: &Line, m: &Message) -> bool {
+    if d.is_meta
+        || d.is_compact_summary
+        || d.is_scheduled
+        || d.origin.as_deref() == Some("scheduled_task")
+    {
+        return false;
+    }
+    m.content
+        .iter()
+        .any(|b| b.kind.as_deref() != Some("tool_result"))
+}
+
+/// A tool call that spawns a subagent (`Agent` or `Task`).
+fn subagent_call(name: Option<u64>) -> bool {
+    name.is_some_and(|n| n == tools::id_hash(b"Agent") || n == tools::id_hash(b"Task"))
+}
+
 /// Aplica uma linha do transcript.
 pub fn feed(line: &[u8], u: &mut Usage) {
     let Some(d) = parse_line::<Line>(line) else {
         return;
     };
     let at = u.set_timestamp(d.timestamp.as_deref());
+    if scheduled_fire(&d) {
+        u.idle.scheduled_fire(at);
+    }
+    if stop_hook_continuation(&d) {
+        u.idle.stop_hook(at);
+    }
     match d.kind.as_deref() {
         Some("system") if d.subtype.as_deref() == Some("compact_boundary") => {
             u.turns = 0;
@@ -189,7 +353,7 @@ pub fn feed(line: &[u8], u: &mut Usage) {
         }
         _ => {}
     }
-    let Some(m) = d.message else {
+    let Some(m) = d.message.as_ref() else {
         return;
     };
     match d.kind.as_deref() {
@@ -199,11 +363,17 @@ pub fn feed(line: &[u8], u: &mut Usage) {
             }
         }
         Some("user") => {
+            if human_prompt(&d, m)
+                && let Some(at) = at
+            {
+                u.idle.prompt(at);
+            }
             for b in &m.content {
                 if b.kind.as_deref() == Some("tool_result")
                     && let Some(id) = b.tool_use_id
                 {
                     u.tools.answered(id);
+                    u.subagent_finished(id);
                 }
             }
             return;
@@ -213,18 +383,22 @@ pub fn feed(line: &[u8], u: &mut Usage) {
     for b in &m.content {
         if b.kind.as_deref() == Some("tool_use") {
             u.tools.called(b.id, at);
+            if subagent_call(b.name) {
+                u.subagent_started(b.id);
+            }
             if let Some(k) = tools::call_key(b.name, b.input, Empty::Object) {
                 u.tools.repeated(k);
             }
         }
     }
-    u.set_model(m.model);
+    u.set_model(m.model.clone());
     // `if u and rid != seen`: sem requestId nas duas pontas nao conta.
-    if let Some(t) = m.usage
+    if let Some(t) = m.usage.as_ref()
         && d.request_id != u.last_request
     {
         u.last_request = d.request_id;
         u.requests = u.requests.saturating_add(1);
+        u.idle.request(at);
         u.input = u.input.saturating_add(t.input_tokens);
         u.cache_write = u.cache_write.saturating_add(t.cache_creation_input_tokens);
         u.cache_read = u.cache_read.saturating_add(t.cache_read_input_tokens);
@@ -235,7 +409,7 @@ pub fn feed(line: &[u8], u: &mut Usage) {
             .as_ref()
             .map_or(0, |c| c.ephemeral_1h_input_tokens)
             .min(wr);
-        let five_min = t.cache_creation.map_or(wr, |c| {
+        let five_min = t.cache_creation.as_ref().map_or(wr, |c| {
             if c.ephemeral_5m_input_tokens > 0 {
                 c.ephemeral_5m_input_tokens
             } else {
