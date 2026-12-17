@@ -19,6 +19,7 @@ pub mod session;
 pub mod slm;
 pub mod snapshot;
 pub mod summary;
+pub mod training;
 pub mod tree;
 
 pub use actions::{Action, Guard, Plan, Target};
