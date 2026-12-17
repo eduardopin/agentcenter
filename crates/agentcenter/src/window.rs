@@ -520,6 +520,12 @@ impl Window {
         window.connect_visible_dialog_notify(move |w| {
             held.set_dialog_open(w.visible_dialog().is_some())
         });
+        let released = detail.clone();
+        window.connect_visible_dialog_notify(move |w| {
+            if w.visible_dialog().is_none() {
+                released.release_async_focus();
+            }
+        });
 
         let actions = Actions::new(&window, &toasts, live);
         actions.install();
@@ -598,8 +604,12 @@ impl Window {
             focus_list.clone(),
             narrow.clone(),
         );
+        let left = detail.clone();
         split.connect_show_content_notify(move |split| {
             c();
+            if !split.shows_content() {
+                left.clear_async_focus();
+            }
             if nw.get() && !split.shows_content() {
                 r.set(true);
                 let focus = focus.clone();
@@ -642,8 +652,9 @@ impl Window {
         let s = sync_back.clone();
         view.connect_visible_child_name_notify(move |_| s());
         let go_back: Rc<dyn Fn()> = {
-            let (content, restore) = (content.clone(), restore_focus.clone());
+            let (content, restore, left) = (content.clone(), restore_focus.clone(), detail.clone());
             Rc::new(move || {
+                left.clear_async_focus();
                 content.set_visible_child_name("overview");
                 restore();
             })

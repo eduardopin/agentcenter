@@ -1215,6 +1215,187 @@ impl HistoryView {
 /// control shows only once that read returns.
 const REQUEST_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Keyboard focus a control hands back when its off-thread result lands. GTK
+/// drops the focus as soon as the control turns insensitive or hides, which is
+/// exactly what an async action does while it runs; the action records the
+/// control that started it and gives the focus back once the control can take
+/// it again. When that control is gone, its container holds the focus instead,
+/// so the window never falls to `None` or to the first widget at the top.
+struct AsyncFocus {
+    origin: RefCell<Option<gtk::Widget>>,
+    fallback: gtk::glib::WeakRef<gtk::Widget>,
+    scope: RefCell<Option<gtk::glib::WeakRef<gtk::Widget>>>,
+    inside_is_ours: Cell<bool>,
+    lost: Cell<bool>,
+}
+
+impl AsyncFocus {
+    fn new(fallback: &impl IsA<gtk::Widget>) -> Rc<Self> {
+        let weak = gtk::glib::WeakRef::new();
+        weak.set(Some(fallback.upcast_ref::<gtk::Widget>()));
+        Rc::new(Self {
+            origin: RefCell::default(),
+            fallback: weak,
+            scope: RefCell::default(),
+            inside_is_ours: Cell::new(false),
+            lost: Cell::new(false),
+        })
+    }
+
+    fn within(fallback: &impl IsA<gtk::Widget>) -> Rc<Self> {
+        let f = Self::new(fallback);
+        f.inside_is_ours.set(true);
+        f
+    }
+
+    fn cover(&self, scope: &impl IsA<gtk::Widget>) {
+        let weak = gtk::glib::WeakRef::new();
+        weak.set(Some(scope.upcast_ref::<gtk::Widget>()));
+        self.scope.replace(Some(weak));
+        self.inside_is_ours.set(true);
+    }
+
+    /// Records `w` when the keyboard started the action from it.
+    fn begin(&self, w: &impl IsA<gtk::Widget>) {
+        let w = w.clone().upcast::<gtk::Widget>();
+        if w.has_focus() {
+            self.origin.replace(Some(w));
+            self.lost.set(false);
+        }
+    }
+
+    /// Follows a control through the action: the loss while it runs, and the
+    /// return when the result can be shown. A control that was never lost
+    /// leaves the focus alone.
+    fn watch(self: &Rc<Self>, b: &gtk::Button) {
+        let weak = Rc::downgrade(self);
+        let handler = move |b: &gtk::Button| {
+            let Some(a) = weak.upgrade() else { return };
+            if a.origin
+                .borrow()
+                .as_ref()
+                .is_none_or(|o| o != b.upcast_ref::<gtk::Widget>())
+            {
+                return;
+            }
+            if b.is_visible() && b.is_sensitive() {
+                if a.lost.replace(false) {
+                    let a = a.clone();
+                    gtk::glib::idle_add_local_once(move || a.restore());
+                }
+            } else {
+                a.lost.set(true);
+            }
+        };
+        b.connect_visible_notify(handler.clone());
+        b.connect_sensitive_notify(handler);
+    }
+
+    fn user_moved_focus(&self, origin: &gtk::Widget) -> bool {
+        let Some(window) = origin.root().and_downcast::<gtk::Window>() else {
+            return false;
+        };
+        let Some(current) = gtk::prelude::GtkWindowExt::focus(&window) else {
+            return false;
+        };
+        if current == *origin {
+            return false;
+        }
+        let Some(fallback) = self.fallback.upgrade() else {
+            return true;
+        };
+        if current == fallback {
+            return false;
+        }
+        if !current.is_ancestor(&fallback) {
+            let covered = self
+                .scope
+                .borrow()
+                .as_ref()
+                .and_then(|s| s.upgrade())
+                .is_some_and(|s| current == s || current.is_ancestor(&s));
+            if self.inside_is_ours.get() && covered {
+                return false;
+            }
+            return true;
+        }
+        if self.inside_is_ours.get() {
+            return false;
+        }
+        current.is_mapped() && current.is_sensitive()
+    }
+
+    /// The result is in: focus goes back to the control that started it, or
+    /// to the container when the control cannot take it.
+    fn restore(&self) {
+        let Some(origin) = self.origin.borrow().clone() else {
+            return;
+        };
+        if self.user_moved_focus(&origin) {
+            self.origin.replace(None);
+            return;
+        }
+        if origin.root().is_none()
+            || !origin.is_visible()
+            || !origin.is_focusable()
+            || !origin.is_mapped()
+        {
+            self.origin.replace(None);
+            self.hold();
+        } else if origin.is_sensitive() {
+            origin.grab_focus();
+            self.origin.replace(None);
+        }
+    }
+
+    /// The action cannot come back to its control (session changed, capability
+    /// lost): the container is what remains, unless the user already moved the
+    /// focus to another control.
+    fn gone(&self) {
+        let Some(origin) = self.origin.borrow_mut().take() else {
+            return;
+        };
+        if !self.user_moved_focus(&origin) {
+            self.hold();
+        }
+    }
+
+    /// A dialog closed without starting the action: no control is waiting for
+    /// the focus back.
+    fn release(&self) {
+        let idle = self
+            .origin
+            .borrow()
+            .as_ref()
+            .is_some_and(|o| o.is_visible() && o.is_sensitive());
+        if idle && !self.lost.get() {
+            self.origin.replace(None);
+        }
+    }
+
+    fn hold(&self) {
+        let Some(fallback) = self.fallback.upgrade() else {
+            return;
+        };
+        if let Some(window) = fallback.root().and_downcast::<gtk::Window>() {
+            let current = gtk::prelude::GtkWindowExt::focus(&window);
+            let outside = current
+                .as_ref()
+                .is_some_and(|f| f != &fallback && !f.is_ancestor(&fallback));
+            if outside {
+                return;
+            }
+        }
+        if !fallback.is_mapped() {
+            return;
+        }
+        fallback.set_focusable(true);
+        if !fallback.grab_focus() {
+            fallback.set_focusable(false);
+        }
+    }
+}
+
 pub struct Detail {
     /// A pagina de conteudo do split view.
     pub page: adw::NavigationPage,
@@ -1232,6 +1413,11 @@ pub struct Detail {
     focus_reason: gtk::Label,
     focus_target: Rc<RefCell<Option<(Endpoint, FocusTarget)>>>,
     focusing: Rc<Cell<bool>>,
+    /// The control that started the terminal-focus read, restored when its
+    /// result lands.
+    focus_return: Rc<AsyncFocus>,
+    controls_return: Rc<AsyncFocus>,
+    header_return: Rc<AsyncFocus>,
     /// The feedback line holds the reason the focus button is off.
     reason_shown: Cell<bool>,
     /// The list Action request in flight; a newer one ends the older poll.
@@ -1347,6 +1533,18 @@ impl Detail {
         focus.set_halign(gtk::Align::Start);
         focus.set_size_request(44, 44);
         focus.set_sensitive(false);
+        let focus_return = AsyncFocus::new(&title);
+        focus_return.watch(&focus);
+        let held_row = gtk::EventControllerFocus::new();
+        {
+            let row = title.clone().upcast::<gtk::Widget>();
+            held_row.connect_is_focus_notify(move |c| {
+                if !c.is_focus() {
+                    row.set_focusable(false);
+                }
+            });
+        }
+        title.add_controller(held_row);
         let focus_reason = label(&["detail-note"]);
         focus_reason.set_wrap(true);
         focus_reason.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -1354,6 +1552,15 @@ impl Detail {
         focus_reason.set_visible(false);
         let session_controls = actions_ui::session_control::SessionControls::new(live);
         session_controls.widget.add_css_class("detail-controls");
+        let controls_return = AsyncFocus::within(&session_controls.widget);
+        for b in descendants(session_controls.widget.upcast_ref()) {
+            let Ok(b) = b.downcast::<gtk::Button>() else {
+                continue;
+            };
+            let ret = controls_return.clone();
+            b.connect_clicked(move |b| ret.begin(b));
+            controls_return.watch(&b);
+        }
         // The page header repeats Handoff and Compact (shown only while the
         // detail is a pushed page): the public controls API has no second
         // instance, so each copy forwards its click to the real button.
@@ -1363,6 +1570,17 @@ impl Detail {
         let header = adw::HeaderBar::builder()
             .title_widget(&gtk::Box::new(gtk::Orientation::Horizontal, 0))
             .build();
+        let header_return = AsyncFocus::new(&header);
+        let held_header = gtk::EventControllerFocus::new();
+        {
+            let bar = header.clone().upcast::<gtk::Widget>();
+            held_header.connect_is_focus_notify(move |c| {
+                if !c.is_focus() {
+                    bar.set_focusable(false);
+                }
+            });
+        }
+        header.add_controller(held_header);
         for (short, long) in [("Compact", "Compact…"), ("Handoff", "Handoff…")] {
             let target = descendants(session_controls.widget.upcast_ref())
                 .into_iter()
@@ -1376,6 +1594,9 @@ impl Detail {
                 .sync_create()
                 .build();
             copy.connect_clicked(move |_| target.emit_clicked());
+            let ret = header_return.clone();
+            copy.connect_clicked(move |c| ret.begin(c));
+            header_return.watch(&copy);
             header.pack_end(&copy);
         }
         // Focus sits on the title row beside the actions menu; its feedback
@@ -1393,6 +1614,7 @@ impl Detail {
         let focusing = Rc::new(Cell::new(false));
         let (current, busy, feedback) =
             (focus_target.clone(), focusing.clone(), focus_reason.clone());
+        let restore = focus_return.clone();
         focus.connect_clicked(move |button| {
             if busy.replace(true) {
                 return;
@@ -1401,6 +1623,7 @@ impl Detail {
                 busy.set(false);
                 return;
             };
+            restore.begin(button);
             button.set_sensitive(false);
             set_feedback(&feedback, "Checking terminal identity…");
             let identity = (target.pid, target.starttime);
@@ -1410,6 +1633,7 @@ impl Detail {
                 let _ = tx.send(result);
             });
             let (current, busy, reason) = (current.clone(), busy.clone(), feedback.clone());
+            let control = button.clone();
             gtk::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
                 let result = match rx.try_recv() {
                     Ok(result) => result,
@@ -1424,6 +1648,7 @@ impl Detail {
                     .as_ref()
                     .is_some_and(|(_, t)| (t.pid, t.starttime) == identity)
                 {
+                    control.set_sensitive(true);
                     set_feedback(
                         &reason,
                         &match result {
@@ -1537,6 +1762,7 @@ impl Detail {
         toolbar.add_css_class("detail-view");
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&stack));
+        header_return.cover(&session_controls.widget);
         let page = adw::NavigationPage::builder()
             .title("Session")
             .tag(PAGE_TAG)
@@ -1557,6 +1783,9 @@ impl Detail {
             focus_reason,
             focus_target,
             focusing,
+            focus_return,
+            controls_return,
+            header_return,
             reason_shown: Cell::new(false),
             request_gen: Cell::new(0),
             shown: RefCell::new(None),
@@ -1653,6 +1882,22 @@ impl Detail {
         self.pid.get()
     }
 
+    /// Ends every pending focus return: the shown session changed or the
+    /// detail panel left the screen.
+    pub fn clear_async_focus(&self) {
+        self.focus_return.gone();
+        self.controls_return.gone();
+        self.header_return.gone();
+    }
+
+    /// A dialog closed with nothing dispatched: the controls keep no pending
+    /// focus return.
+    pub fn release_async_focus(&self) {
+        self.focus_return.release();
+        self.controls_return.release();
+        self.header_return.release();
+    }
+
     fn click_control(&self, op: actions_ui::RowOp) -> bool {
         let long = match op {
             actions_ui::RowOp::Compact => "Compact…",
@@ -1678,6 +1923,7 @@ impl Detail {
             self.reason_shown.set(false);
             self.focus_target.replace(None);
             self.focus.set_sensitive(false);
+            self.clear_async_focus();
             self.starttime.set(
                 snap.and_then(|s| s.sessions.iter().find(|s| Some(s.pid) == pid))
                     .and_then(|s| s.starttime),
@@ -1693,6 +1939,7 @@ impl Detail {
         match snap {
             Some(s) => self.apply(s, history, home),
             None if pid.is_none() => {
+                self.clear_async_focus();
                 self.session_controls.set_session(None);
                 self.set_page(STACK_NONE);
             }
@@ -1723,6 +1970,7 @@ impl Detail {
             self.session_controls.set_session(None);
             self.focus_target.replace(None);
             self.focus.set_sensitive(false);
+            self.clear_async_focus();
             self.target.replace(None);
             self.actions.set_sensitive(false);
             if self.stack.visible_child_name().as_deref() != Some(STACK_ENDED) {
@@ -1760,6 +2008,7 @@ impl Detail {
             Err(reason) => {
                 self.focus_target.replace(None);
                 self.focus.set_sensitive(false);
+                self.focus_return.gone();
                 self.set_focus_state(Some(reason));
             }
         }
@@ -1945,6 +2194,146 @@ mod tests {
         let mut s = Session::aggregate("claude".into(), role, 42, 16, Vec::new());
         s.cwd = Some("/home/dev/src/kiln".into());
         s
+    }
+
+    #[test]
+    fn async_focus_restores_over_the_focus_the_panel_kept() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let window = gtk::Window::builder()
+                .default_width(320)
+                .default_height(200)
+                .build();
+            let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let origin = gtk::Button::with_label("act");
+            let parked = gtk::Button::with_label("other");
+            bar.append(&origin);
+            bar.append(&parked);
+            window.set_child(Some(&bar));
+            window.present();
+            pump(100);
+            let a = AsyncFocus::within(&bar);
+            a.watch(&origin);
+            assert!(origin.grab_focus());
+            pump(50);
+            a.begin(&origin);
+            origin.set_visible(false);
+            let weak = parked.downgrade();
+            gtk::glib::idle_add_local_once(move || {
+                if let Some(p) = weak.upgrade() {
+                    p.grab_focus();
+                }
+            });
+            pump(100);
+            origin.set_visible(true);
+            pump(100);
+            assert_eq!(
+                gtk::prelude::GtkWindowExt::focus(&window),
+                Some(origin.clone().upcast::<gtk::Widget>()),
+                "a focus the panel kept itself is not a user move"
+            );
+            window.close();
+        });
+    }
+
+    #[test]
+    fn async_focus_release_drops_a_dialog_that_dispatched_nothing() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let window = gtk::Window::builder()
+                .default_width(320)
+                .default_height(200)
+                .build();
+            let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let origin = gtk::Button::with_label("act");
+            let parked = gtk::Button::with_label("other");
+            bar.append(&origin);
+            bar.append(&parked);
+            window.set_child(Some(&bar));
+            window.present();
+            pump(100);
+            let a = AsyncFocus::new(&bar);
+            a.watch(&origin);
+            assert!(origin.grab_focus());
+            pump(50);
+            a.begin(&origin);
+            a.release();
+            origin.set_sensitive(false);
+            assert!(parked.grab_focus());
+            pump(50);
+            origin.set_sensitive(true);
+            pump(100);
+            assert_eq!(
+                gtk::prelude::GtkWindowExt::focus(&window),
+                Some(parked.clone().upcast::<gtk::Widget>()),
+                "a cancelled dialog never pulls the focus back"
+            );
+            window.close();
+        });
+    }
+
+    #[test]
+    fn async_focus_cover_keeps_a_panel_focus_and_respects_a_move_outside_it() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let window = gtk::Window::builder()
+                .default_width(320)
+                .default_height(200)
+                .build();
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let panel = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let first = gtk::Button::with_label("act");
+            let parked = gtk::Button::with_label("parked");
+            let second = gtk::Button::with_label("again");
+            let outside = gtk::Button::with_label("outside");
+            panel.append(&parked);
+            bar.append(&first);
+            bar.append(&second);
+            bar.append(&panel);
+            body.append(&bar);
+            body.append(&outside);
+            window.set_child(Some(&body));
+            window.present();
+            pump(100);
+
+            let kept = AsyncFocus::new(&bar);
+            kept.cover(&panel);
+            kept.watch(&first);
+            assert!(first.grab_focus());
+            pump(50);
+            kept.begin(&first);
+            first.set_sensitive(false);
+            assert!(kept.lost.get(), "the running control lost the focus");
+            assert!(parked.grab_focus());
+            pump(50);
+            first.set_sensitive(true);
+            pump(100);
+            assert_eq!(
+                gtk::prelude::GtkWindowExt::focus(&window),
+                Some(first.clone().upcast::<gtk::Widget>()),
+                "a focus parked in the covered panel is not a user move"
+            );
+
+            let moved = AsyncFocus::new(&bar);
+            moved.cover(&panel);
+            moved.watch(&second);
+            assert!(second.grab_focus());
+            pump(50);
+            moved.begin(&second);
+            second.set_sensitive(false);
+            assert!(moved.lost.get(), "the running control lost the focus");
+            assert!(outside.grab_focus());
+            pump(50);
+            second.set_sensitive(true);
+            pump(100);
+            assert_eq!(
+                gtk::prelude::GtkWindowExt::focus(&window),
+                Some(outside.clone().upcast::<gtk::Widget>()),
+                "a focus the user moved outside the panel stays there"
+            );
+            window.close();
+        });
     }
 
     /// Detail must pin kernel identity across refresh, disappearance and explicit refocus.
@@ -3470,5 +3859,136 @@ mod tests {
             )
         };
         (!msg.is_null()).then(|| unsafe { gtk::glib::GString::from_glib_full(msg) }.to_string())
+    }
+
+    /// A pinned herdr pane enables the terminal focus action.
+    fn focus_snapshot() -> Snapshot {
+        let mut s = described();
+        s.pid = 42;
+        s.agent = "pi".into();
+        s.starttime = Some(1);
+        s.overlay = Some(SessionOverlay {
+            agent_session_id: Some("pi-session".into()),
+            herdr: Some(HerdrOverlay {
+                workspace_id: Some("w1".into()),
+                tab_id: Some("w1:t1".into()),
+                pane_id: Some("w1:p1".into()),
+                title: Some("pane".into()),
+                status: Some("idle".into()),
+            }),
+            ..Default::default()
+        });
+        let mut server = described();
+        server.pid = 43;
+        server.agent = "herdr".into();
+        server.cmdline = Some("herdr server".into());
+        server.starttime = Some(2);
+        server.overlay = None;
+        snapshot_of(vec![s, server])
+    }
+
+    /// An async result goes back to the control that started it, never to
+    /// `None` and never to a neighbour by chance.
+    #[test]
+    fn async_result_returns_focus_to_the_button_that_started_it() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let snap = focus_snapshot();
+            let detail = Detail::new(true);
+            let win = gtk::Window::new();
+            detail.toolbar.set_content(gtk::Widget::NONE);
+            win.set_child(Some(&detail.stack));
+            win.set_default_size(700, 600);
+            detail.show(Some(42), Some(&snap), None, None);
+            win.present();
+            pump(250);
+            assert!(detail.focus.is_sensitive(), "the pinned pane enables it");
+            assert!(detail.focus.grab_focus());
+            assert_eq!(
+                gtk::prelude::GtkWindowExt::focus(&win),
+                Some(detail.focus.clone().upcast::<gtk::Widget>())
+            );
+            detail.focus.emit_clicked();
+            assert!(
+                !detail.focus.is_sensitive(),
+                "the read runs off the GTK thread"
+            );
+            pump(500);
+            detail.apply(&snap, None, None);
+            pump(300);
+            assert!(detail.focus.is_sensitive(), "the control takes focus again");
+            assert_eq!(
+                gtk::prelude::GtkWindowExt::focus(&win),
+                Some(detail.focus.clone().upcast::<gtk::Widget>()),
+                "focus returns to the control that started the action"
+            );
+            win.close();
+        });
+    }
+
+    /// When the control is gone as the result lands, its container holds the
+    /// focus instead of leaving the window on `None`.
+    #[test]
+    fn async_result_falls_back_to_the_container_when_the_control_is_gone() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let win = gtk::Window::new();
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let button = gtk::Button::with_label("Run");
+            row.append(&button);
+            win.set_child(Some(&row));
+            win.present();
+            pump(100);
+            let restore = AsyncFocus::new(&row);
+            restore.watch(&button);
+            assert!(button.grab_focus());
+            restore.begin(&button);
+            button.set_sensitive(false);
+            assert!(restore.lost.get(), "the running control lost the focus");
+            button.set_visible(false);
+            restore.gone();
+            pump(50);
+            assert_eq!(
+                gtk::prelude::GtkWindowExt::focus(&win),
+                Some(row.clone().upcast::<gtk::Widget>()),
+                "the container holds the focus when the control cannot"
+            );
+            win.close();
+        });
+    }
+
+    /// The user moved the focus to a sibling before the action ended: the
+    /// container must not take it from that sibling.
+    #[test]
+    fn async_focus_gone_leaves_a_sibling_the_user_moved_to() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let win = gtk::Window::new();
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let origin = gtk::Button::with_label("Run");
+            let sibling = gtk::Button::with_label("Actions");
+            row.append(&origin);
+            row.append(&sibling);
+            win.set_child(Some(&row));
+            win.present();
+            pump(100);
+            let restore = AsyncFocus::new(&row);
+            restore.watch(&origin);
+            assert!(origin.grab_focus());
+            pump(50);
+            restore.begin(&origin);
+            origin.set_sensitive(false);
+            assert!(restore.lost.get(), "the running control lost the focus");
+            assert!(sibling.grab_focus());
+            pump(50);
+            restore.gone();
+            pump(50);
+            assert_eq!(
+                gtk::prelude::GtkWindowExt::focus(&win),
+                Some(sibling.clone().upcast::<gtk::Widget>()),
+                "a sibling the user chose keeps the focus when the control is gone"
+            );
+            win.close();
+        });
     }
 }
