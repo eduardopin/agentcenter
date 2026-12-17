@@ -3,9 +3,9 @@
 
 use agentcenter_core::slm::{Endpoint, Outcome};
 use agentcenter_core::training::{
-    GpuMetrics, GpuProbe, LoraConfig, NvidiaSmiProbe, StepMetric, SysfsAmdProbe, TrainingAdvisory,
+    GpuMetrics, GpuProbe, NvidiaSmiProbe, StepMetric, SysfsAmdProbe, TrainingAdvisory,
     TrainingFramework, TrainingMethod, TrainingRun, advise, detect_training_process, diagnose,
-    discover_run_metadata,
+    discover_run_metadata, lora_badges,
 };
 use serde_json::{Value, json};
 use std::fs::{self, File};
@@ -315,34 +315,6 @@ fn gpu_line(gpu: &GpuMetrics) -> String {
     parts.join(" · ")
 }
 
-fn alpha_text(alpha: f64) -> String {
-    if alpha.fract().abs() < f64::EPSILON {
-        format!("{alpha:.0}")
-    } else {
-        format!("{alpha}")
-    }
-}
-
-/// `r=16 alpha=32 dropout=0.05 4bit targets=q_proj,v_proj`, absent fields left out.
-fn lora_badges(lora: &LoraConfig, method: TrainingMethod) -> Vec<String> {
-    let mut badges = vec![
-        format!("r={}", lora.r),
-        format!("alpha={}", alpha_text(lora.lora_alpha)),
-    ];
-    if let Some(dropout) = lora.lora_dropout {
-        badges.push(format!("dropout={dropout}"));
-    }
-    match lora.quantization_bits {
-        Some(bits) => badges.push(format!("{bits}bit")),
-        None if method == TrainingMethod::Qlora => badges.push("qlora".to_string()),
-        None => {}
-    }
-    if !lora.target_modules.is_empty() {
-        badges.push(format!("targets={}", lora.target_modules.join(",")));
-    }
-    badges
-}
-
 /// History values of one metric, finite only and in order; absent points stay out.
 fn history_values(run: &TrainingRun, field: impl Fn(&StepMetric) -> Option<f64>) -> Vec<f64> {
     run.history
@@ -631,48 +603,6 @@ mod tests {
         assert_eq!(sparkline(&[1.0]), None);
         assert_eq!(sparkline(&[]), None);
         assert!(sparkline(&[1.0, 3.0]).is_some_and(|s| s.chars().count() == 2));
-    }
-
-    #[test]
-    fn the_lora_badges_leave_out_what_the_adapter_does_not_have() {
-        let full = LoraConfig {
-            r: 16,
-            lora_alpha: 32.0,
-            lora_dropout: Some(0.05),
-            target_modules: vec!["q_proj".to_string(), "v_proj".to_string()],
-            peft_type: Some("LORA".to_string()),
-            task_type: None,
-            base_model: None,
-            quantization_bits: Some(4),
-        };
-        assert_eq!(
-            lora_badges(&full, TrainingMethod::Qlora),
-            vec![
-                "r=16",
-                "alpha=32",
-                "dropout=0.05",
-                "4bit",
-                "targets=q_proj,v_proj"
-            ]
-        );
-        let bare = LoraConfig {
-            r: 8,
-            lora_alpha: 8.0,
-            lora_dropout: None,
-            target_modules: Vec::new(),
-            peft_type: None,
-            task_type: None,
-            base_model: None,
-            quantization_bits: None,
-        };
-        assert_eq!(
-            lora_badges(&bare, TrainingMethod::Qlora),
-            vec!["r=8", "alpha=8", "qlora"]
-        );
-        assert_eq!(
-            lora_badges(&bare, TrainingMethod::Lora),
-            vec!["r=8", "alpha=8"]
-        );
     }
 
     #[test]

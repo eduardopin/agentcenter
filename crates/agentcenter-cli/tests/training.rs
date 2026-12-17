@@ -65,6 +65,28 @@ fn the_human_view_shows_lora_badges_sparklines_and_findings() {
 }
 
 #[test]
+fn the_json_document_parses_into_the_shared_training_report() {
+    let dir = TempDir::new("ac-training-roundtrip").unwrap();
+    run_dir(dir.path());
+    let text = cli(&[
+        "training",
+        "--json",
+        "--no-gpu",
+        "--run-dir",
+        dir.path().to_str().unwrap(),
+    ]);
+    let report: agentcenter_core::training::TrainingReport =
+        serde_json::from_str(&text).expect("the CLI document is a TrainingReport");
+    assert!(report.gpus.is_empty(), "--no-gpu leaves the GPU list empty");
+    assert_eq!(report.runs.len(), 1);
+    let entry = &report.runs[0];
+    assert_eq!(entry.run.framework.label(), "run-dir");
+    assert_eq!(entry.run.lora.as_ref().unwrap().r, 16);
+    assert!(!entry.findings.is_empty(), "the rule findings cross over");
+    assert!(entry.advisory.is_none(), "no endpoint, no advisory");
+}
+
+#[test]
 fn a_single_point_history_prints_no_sparkline() {
     let dir = TempDir::new("ac-training-one-point").unwrap();
     let trainer =

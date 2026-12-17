@@ -3,9 +3,10 @@
 //!
 //! The page never collects: [`TrainingPage::apply`] renders an already assembled
 //! [`TrainingReport`], and [`TrainingPage::refresh`] loads the report named by
-//! `AGENTCENTER_TRAINING_JSON` (inline JSON or a path) when the view opens, so the GTK main
-//! thread never scans `/proc` and an idle Overview keeps its cost. Rendering is guarded by the
-//! report itself: an equal report rebuilds nothing and paints nothing.
+//! `AGENTCENTER_TRAINING_JSON` (inline JSON or a path) on a blocking worker when the view
+//! opens, so the GTK main thread never reads a file and an idle Overview keeps its cost.
+//! Rendering is guarded by the report itself: an equal report rebuilds nothing and paints
+//! nothing.
 //!
 //! The sparkline is [`crate::graph::Strip`], the detail history's own widget, at its own diff
 //! guard: no timer, no animation, no repaint while the values hold still.
@@ -13,30 +14,46 @@
 use crate::graph;
 use adw::prelude::*;
 use agentcenter_core::training::{
-    AdvisorySource, GpuMetrics, LoraConfig, Severity, StepMetric, TrainingAdvisory, TrainingMethod,
-    TrainingReport, TrainingRun, TrainingRunReport,
+    GpuMetrics, MAX_HISTORY, Severity, StepMetric, TrainingAdvisory, TrainingReport, TrainingRun,
+    TrainingRunReport,
 };
-use std::cell::RefCell;
-use std::fs::File;
+use gtk::{gio, glib};
+use std::cell::{Cell, RefCell};
+use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::Path;
+use std::rc::Rc;
 
 /// Report file read by [`TrainingPage::refresh`]: inline JSON, or a path to a file holding it.
 pub const REPORT_ENV: &str = "AGENTCENTER_TRAINING_JSON";
 
-/// Teto de leitura do arquivo de relatorio: 4 MiB, o mesmo dos metadados de uma execucao.
+/// Read cap of the report file: 4 MiB, the same as one run's metadata.
 pub const MAX_REPORT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Runs drawn from one report; the rest become a `+N more` note.
+const MAX_RENDER_RUNS: usize = 32;
+
+/// Findings drawn per run; the rest become a `+N more` note.
+const MAX_RENDER_FINDINGS: usize = 16;
 
 const STACK_EMPTY: &str = "empty";
 const STACK_REPORT: &str = "report";
 
-/// A pagina Training inteira. Um `apply` igual nao mexe em widget nenhum.
+/// Non-blocking open, so a FIFO swapped in for the report never stalls the worker.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+))]
+const O_NONBLOCK: i32 = 0o4000;
+
+/// The whole Training page. An equal `apply` touches no widget.
 pub struct TrainingPage {
     pub widget: gtk::Stack,
     #[cfg_attr(not(test), expect(dead_code, reason = "kept alive; read by tests"))]
     empty: adw::StatusPage,
     body: gtk::Box,
-    last: RefCell<Option<TrainingReport>>,
+    last: Rc<RefCell<Option<TrainingReport>>>,
+    generation: Rc<Cell<u64>>,
 }
 
 impl TrainingPage {
@@ -77,49 +94,42 @@ impl TrainingPage {
             widget: stack,
             empty,
             body,
-            last: RefCell::new(None),
+            last: Rc::new(RefCell::new(None)),
+            generation: Rc::new(Cell::new(0)),
         }
     }
 
     /// Renders `report`; false when it is the report already on screen.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by tests"))]
     pub fn apply(&self, report: &TrainingReport) -> bool {
-        if self.last.borrow().as_ref() == Some(report) {
-            return false;
-        }
-        self.last.replace(Some(report.clone()));
-        self.render(report);
-        true
+        render_into(&self.widget, &self.body, &self.last, report)
     }
 
-    /// Loads [`REPORT_ENV`] and applies it. Called when the view becomes visible, never per
-    /// frame: no report means the empty state, and repeating the call is a no-op.
-    pub fn refresh(&self) -> bool {
-        let report = report_from_env().unwrap_or_default();
-        self.apply(&report)
+    /// Loads [`REPORT_ENV`] on a blocking worker and applies it. Called when the view becomes
+    /// visible, never per frame: no report means the empty state, and a newer call discards the
+    /// answer of an older one.
+    pub fn refresh(&self) {
+        self.refresh_from(report_from_env);
     }
 
-    fn render(&self, report: &TrainingReport) {
-        while let Some(child) = self.body.first_child() {
-            self.body.remove(&child);
-        }
-        if report.is_empty() {
-            self.widget.set_visible_child_name(STACK_EMPTY);
-            return;
-        }
-        self.widget.set_visible_child_name(STACK_REPORT);
-        let gpus = report.gpu_telemetry();
-        if !gpus.is_empty() {
-            self.body.append(&gpu_section(&gpus));
-        }
-        if report.runs.is_empty() {
-            let note = wrapping_label(
-                "No SFT/LoRA training run is visible right now; the GPUs above are live.",
-                &["training-empty-note"],
-            );
-            self.body.append(&note);
-            return;
-        }
-        self.body.append(&runs_section(&report.runs));
+    fn refresh_from(&self, load: impl FnOnce() -> Option<TrainingReport> + Send + 'static) {
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        let (widget, body, last, current) = (
+            self.widget.clone(),
+            self.body.clone(),
+            self.last.clone(),
+            self.generation.clone(),
+        );
+        glib::spawn_future_local(async move {
+            let report = gio::spawn_blocking(move || load().unwrap_or_default())
+                .await
+                .unwrap_or_default();
+            if current.get() != generation {
+                return;
+            }
+            render_into(&widget, &body, &last, &report);
+        });
     }
 
     /// Visible state of the empty page, for the window and the tests.
@@ -141,7 +151,41 @@ impl Default for TrainingPage {
     }
 }
 
-/// O relatorio de [`REPORT_ENV`]: JSON embutido na variavel, ou o caminho de um arquivo.
+fn render_into(
+    widget: &gtk::Stack,
+    body: &gtk::Box,
+    last: &RefCell<Option<TrainingReport>>,
+    report: &TrainingReport,
+) -> bool {
+    if last.borrow().as_ref() == Some(report) {
+        return false;
+    }
+    last.replace(Some(report.clone()));
+    while let Some(child) = body.first_child() {
+        body.remove(&child);
+    }
+    if report.is_empty() {
+        widget.set_visible_child_name(STACK_EMPTY);
+        return true;
+    }
+    widget.set_visible_child_name(STACK_REPORT);
+    let gpus = report.gpu_telemetry();
+    if !gpus.is_empty() {
+        body.append(&gpu_section(&gpus));
+    }
+    if report.runs.is_empty() {
+        let note = wrapping_label(
+            "No SFT/LoRA training run is visible right now; the GPUs above are live.",
+            &["training-empty-note"],
+        );
+        body.append(&note);
+        return true;
+    }
+    body.append(&runs_section(&report.runs));
+    true
+}
+
+/// The report of [`REPORT_ENV`]: JSON embedded in the variable, or the path of a file.
 pub fn report_from_env() -> Option<TrainingReport> {
     let raw = std::env::var(REPORT_ENV).ok()?;
     let text = raw.trim();
@@ -157,9 +201,27 @@ pub fn report_from_env() -> Option<TrainingReport> {
 }
 
 fn read_bounded(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
+    let link = std::fs::metadata(path).ok()?;
+    if !link.is_file() {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(O_NONBLOCK);
+    }
+    let mut file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut buffer = Vec::new();
-    file.take(MAX_REPORT_BYTES + 1)
+    file.by_ref()
+        .take(MAX_REPORT_BYTES + 1)
         .read_to_end(&mut buffer)
         .ok()?;
     if buffer.len() as u64 > MAX_REPORT_BYTES {
@@ -183,14 +245,29 @@ fn wrapping_label(text: &str, classes: &[&str]) -> gtk::Label {
     label
 }
 
+/// A one-line label capped at `max_width_chars`, ellipsized at the end, full text in the
+/// tooltip so a narrow window never pushes the page wider.
+fn ellipsized_label(text: &str, classes: &[&str], max_width_chars: i32) -> gtk::Label {
+    let label = label(text, classes);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    label.set_max_width_chars(max_width_chars);
+    label.set_tooltip_text(Some(text));
+    label
+}
+
 fn badge(text: &str, classes: &[&str]) -> gtk::Label {
     let mut all = vec!["training-badge"];
     all.extend_from_slice(classes);
-    label(text, &all)
+    ellipsized_label(text, &all, 24)
 }
 
 fn heading(text: &str) -> gtk::Label {
     label(text, &["training-heading"])
+}
+
+/// A muted `+N more` note after a capped list.
+fn more_label(text: &str) -> gtk::Label {
+    wrapping_label(text, &["training-meta", "numeric"])
 }
 
 fn vram_fraction(gpu: &GpuMetrics) -> f64 {
@@ -218,7 +295,7 @@ fn gpu_title(gpu: &GpuMetrics) -> String {
     }
 }
 
-/// Utilizacao, temperatura e potencia, cada uma so quando a sonda a informou.
+/// Utilization, temperature and power, each only when the probe reported it.
 fn gpu_facts(gpu: &GpuMetrics) -> String {
     let mut facts = Vec::new();
     if let Some(util) = gpu.utilization_pct
@@ -243,7 +320,7 @@ fn gpu_section(gpus: &[&GpuMetrics]) -> gtk::Box {
     for gpu in gpus {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
         card.add_css_class("training-card");
-        card.append(&label(&gpu_title(gpu), &["training-title"]));
+        card.append(&ellipsized_label(&gpu_title(gpu), &["training-title"], 40));
         let bar = gtk::ProgressBar::new();
         bar.add_css_class("training-vram");
         bar.set_show_text(true);
@@ -272,8 +349,14 @@ fn runs_section(runs: &[TrainingRunReport]) -> gtk::Box {
         n => format!("{n} active runs"),
     };
     section.append(&heading(&title));
-    for entry in runs {
+    for entry in runs.iter().take(MAX_RENDER_RUNS) {
         section.append(&run_card(entry));
+    }
+    if runs.len() > MAX_RENDER_RUNS {
+        section.append(&more_label(&format!(
+            "+{} more runs",
+            runs.len() - MAX_RENDER_RUNS
+        )));
     }
     section
 }
@@ -311,8 +394,14 @@ fn run_card(entry: &TrainingRunReport) -> gtk::Box {
     if sparks.first_child().is_some() {
         card.append(&sparks);
     }
-    for finding in &entry.findings {
+    for finding in entry.findings.iter().take(MAX_RENDER_FINDINGS) {
         card.append(&finding_row(finding));
+    }
+    if entry.findings.len() > MAX_RENDER_FINDINGS {
+        card.append(&more_label(&format!(
+            "+{} more findings",
+            entry.findings.len() - MAX_RENDER_FINDINGS
+        )));
     }
     if let Some(advisory) = &entry.advisory {
         card.append(&advisory_box(advisory));
@@ -326,7 +415,14 @@ fn badge_row(badges: &[String]) -> adw::WrapBox {
         .line_spacing(4)
         .build();
     for text in badges {
-        row.append(&badge(text, &["numeric"]));
+        match text.strip_prefix("targets=") {
+            Some(modules) => {
+                for module in modules.split(',').filter(|module| !module.is_empty()) {
+                    row.append(&badge(&format!("targets={module}"), &["numeric"]));
+                }
+            }
+            None => row.append(&badge(text, &["numeric"])),
+        }
     }
     row
 }
@@ -338,7 +434,7 @@ fn format_number(value: f64) -> String {
     format!("{value:.4}")
 }
 
-/// O que a execucao esta fazendo agora: passo, epoca e ha quanto tempo nao anda.
+/// What the run is doing now: step, epoch and how long it has been idle.
 fn run_status(run: &TrainingRun) -> String {
     let mut parts = Vec::new();
     parts.push(match run.max_steps {
@@ -377,49 +473,23 @@ fn metrics_line(run: &TrainingRun) -> String {
     parts.join(" · ")
 }
 
-/// `r=`, `alpha=`, `dropout=`, a quantizacao e os modulos alvo, quando presentes.
+/// The adapter badges of one run, from the shared helper the CLI also renders.
 pub fn lora_badges(run: &TrainingRun) -> Vec<String> {
-    let Some(lora) = &run.lora else {
-        return Vec::new();
-    };
-    lora_badge_text(lora, run.method)
-}
-
-fn lora_badge_text(lora: &LoraConfig, method: TrainingMethod) -> Vec<String> {
-    let mut badges = vec![
-        format!("r={}", lora.r),
-        format!("alpha={}", alpha_text(lora.lora_alpha)),
-    ];
-    if let Some(dropout) = lora.lora_dropout {
-        badges.push(format!("dropout={dropout}"));
-    }
-    match lora.quantization_bits {
-        Some(bits) => badges.push(format!("{bits}bit")),
-        None if method == TrainingMethod::Qlora => badges.push("qlora".to_string()),
-        None => {}
-    }
-    if !lora.target_modules.is_empty() {
-        badges.push(format!("targets={}", lora.target_modules.join(",")));
-    }
-    badges
-}
-
-fn alpha_text(alpha: f64) -> String {
-    if alpha.fract().abs() < f64::EPSILON {
-        format!("{alpha:.0}")
-    } else {
-        format!("{alpha}")
-    }
+    run.lora
+        .as_ref()
+        .map(|lora| agentcenter_core::training::lora_badges(lora, run.method))
+        .unwrap_or_default()
 }
 
 fn series(history: &[StepMetric], field: impl Fn(&StepMetric) -> Option<f64>) -> Vec<f32> {
-    history
+    let start = history.len().saturating_sub(MAX_HISTORY);
+    history[start..]
         .iter()
         .map(|point| field(point).map_or(f32::NAN, |value| value as f32))
         .collect()
 }
 
-/// Uma celula de faixa: legenda e a serie. Menos de dois pontos nao e curva.
+/// One strip cell: a caption and the series. Fewer than two points is not a curve.
 fn spark_cell(title: &str, values: &[f32]) -> Option<gtk::Box> {
     let finite: Vec<f32> = values
         .iter()
@@ -462,13 +532,6 @@ fn severity_class(severity: Severity) -> &'static str {
     }
 }
 
-fn advisory_source_label(source: AdvisorySource) -> &'static str {
-    match source {
-        AdvisorySource::Rules => "rules",
-        AdvisorySource::Model => "model",
-    }
-}
-
 fn finding_row(finding: &agentcenter_core::training::TrainingFinding) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let head = adw::WrapBox::builder()
@@ -493,7 +556,7 @@ fn advisory_box(advisory: &TrainingAdvisory) -> gtk::Box {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
     card.add_css_class("training-advisory-box");
     card.append(&label(
-        &format!("Advisory · {}", advisory_source_label(advisory.source)),
+        &format!("Advisory · {}", advisory.source.label()),
         &["training-caption"],
     ));
     card.append(&wrapping_label(&advisory.text, &["training-advisory"]));
@@ -509,7 +572,9 @@ fn advisory_box(advisory: &TrainingAdvisory) -> gtk::Box {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agentcenter_core::training::{FindingCode, LoraConfig, TrainingFinding, TrainingFramework};
+    use agentcenter_core::training::{
+        AdvisorySource, FindingCode, LoraConfig, TrainingFinding, TrainingFramework, TrainingMethod,
+    };
     use gtk::glib;
     use std::rc::Rc;
 
@@ -632,6 +697,16 @@ mod tests {
         }
     }
 
+    fn settle_until(done: impl Fn() -> bool) -> bool {
+        for _ in 0..10 {
+            if done() {
+                return true;
+            }
+            settle();
+        }
+        done()
+    }
+
     fn present(page: &Rc<TrainingPage>, width: i32) -> gtk::Window {
         adw::init().expect("isolated Broadway display required");
         let window = gtk::Window::builder()
@@ -712,7 +787,8 @@ mod tests {
                 "alpha=32",
                 "dropout=0.05",
                 "4bit",
-                "targets=q_proj,v_proj",
+                "targets=q_proj",
+                "targets=v_proj",
                 "loss 1.9000 · grad_norm 25.0000 · lr 2.00e-4 · 1234 tok/s",
                 "Loss",
                 "Grad norm",
@@ -760,6 +836,66 @@ mod tests {
             );
             let problems = crate::measure::overflow(window.upcast_ref(), Some(360));
             assert!(problems.is_empty(), "overflow at 360 px: {problems:?}");
+            window.close();
+            settle();
+        });
+    }
+
+    #[test]
+    fn a_seven_module_lora_and_long_names_fit_360_px() {
+        gtk::test_synced(|| {
+            let page = Rc::new(TrainingPage::new());
+            let mut report = report();
+            report.gpus[0].name = "NVIDIA RTX PRO 6000 Blackwell Workstation Edition".to_string();
+            let run = &mut report.runs[0].run;
+            run.framework =
+                TrainingFramework::Custom("a-very-long-custom-training-framework-name".to_string());
+            run.lora = Some(LoraConfig {
+                r: 16,
+                lora_alpha: 32.0,
+                lora_dropout: Some(0.05),
+                target_modules: [
+                    "q_proj",
+                    "k_proj",
+                    "v_proj",
+                    "o_proj",
+                    "gate_proj",
+                    "up_proj",
+                    "down_proj",
+                ]
+                .iter()
+                .map(|module| (*module).to_string())
+                .collect(),
+                peft_type: Some("LORA".to_string()),
+                task_type: Some("CAUSAL_LM".to_string()),
+                base_model: Some("Qwen/Qwen2.5-1.5B".to_string()),
+                quantization_bits: Some(4),
+            });
+            assert!(page.apply(&report));
+            let window = present(&page, 360);
+            settle();
+            assert!(
+                page.widget.width() <= 360,
+                "page is {} px in a 360 px window",
+                page.widget.width()
+            );
+            let problems = crate::measure::overflow(window.upcast_ref(), Some(360));
+            assert!(problems.is_empty(), "overflow at 360 px: {problems:?}");
+            let labels = texts(&page);
+            for module in [
+                "q_proj",
+                "k_proj",
+                "v_proj",
+                "o_proj",
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+            ] {
+                assert!(
+                    labels.iter().any(|l| l == &format!("targets={module}")),
+                    "{module:?} badge missing from {labels:?}"
+                );
+            }
             window.close();
             settle();
         });
@@ -846,5 +982,103 @@ mod tests {
     fn a_single_point_history_draws_no_sparkline() {
         assert!(spark_cell("Loss", &[1.0]).is_none());
         assert!(spark_cell("Loss", &[f32::NAN, f32::NAN]).is_none());
+    }
+
+    #[test]
+    fn a_long_history_keeps_only_the_last_points() {
+        let mut run = report().runs[0].run.clone();
+        run.history = (0..MAX_HISTORY + 10)
+            .map(|step| StepMetric {
+                step: step as u64,
+                epoch: None,
+                loss: Some(step as f64),
+                eval_loss: None,
+                grad_norm: None,
+                learning_rate: None,
+                tokens_per_sec: None,
+            })
+            .collect();
+        let values = series(&run.history, |point| point.loss);
+        assert_eq!(values.len(), MAX_HISTORY);
+        assert_eq!(values[0], 10.0);
+    }
+
+    #[test]
+    fn long_lists_are_capped_with_a_more_note() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let page = TrainingPage::new();
+            let mut report = report();
+            let base = report.runs[0].clone();
+            report.runs = (0..MAX_RENDER_RUNS + 3).map(|_| base.clone()).collect();
+            report.runs[0].findings = (0..MAX_RENDER_FINDINGS + 2)
+                .map(|_| base.findings[0].clone())
+                .collect();
+            assert!(page.apply(&report));
+            let labels = texts(&page);
+            assert!(labels.iter().any(|l| l == "+3 more runs"), "{labels:?}");
+            assert!(labels.iter().any(|l| l == "+2 more findings"), "{labels:?}");
+        });
+    }
+
+    #[test]
+    fn a_fifo_report_path_returns_none_without_blocking() {
+        let dir = agentcenter_core::fixture::TempDir::new("ac-training-fifo").unwrap();
+        let fifo = dir.path().join("report.json");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success(), "mkfifo failed: {status:?}");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(read_bounded(&fifo));
+        });
+        let result = receiver
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("a FIFO must not block the read");
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn refresh_loads_the_report_off_the_main_thread() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let page = Rc::new(TrainingPage::new());
+            page.refresh_from(|| Some(report()));
+            assert!(
+                settle_until(|| !page.shows_empty_state()),
+                "the blocking load lands on the page"
+            );
+            assert!(texts(&page).iter().any(|l| l == "r=16"));
+        });
+    }
+
+    #[test]
+    fn a_stale_refresh_is_discarded() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let page = Rc::new(TrainingPage::new());
+            page.refresh_from(|| {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let mut slow = report();
+                slow.runs[0].run.latest_loss = Some(9.0);
+                Some(slow)
+            });
+            page.refresh_from(|| {
+                let mut fresh = report();
+                fresh.runs[0].run.latest_loss = Some(0.5);
+                Some(fresh)
+            });
+            assert!(
+                settle_until(|| texts(&page).iter().any(|l| l.contains("loss 0.5000"))),
+                "the newer refresh lands"
+            );
+            settle();
+            assert!(
+                !texts(&page).iter().any(|l| l.contains("loss 9.0000")),
+                "the older answer never replaces it"
+            );
+        });
     }
 }

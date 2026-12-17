@@ -22,7 +22,9 @@ pub use metadata::{
     MAX_HISTORY, MAX_META_BYTES, RunMetadata, TrainerStateSummary, discover_run_metadata,
     parse_adapter_config, parse_trainer_state,
 };
-pub use report::{AdvisorySource, TrainingAdvisory, TrainingReport, TrainingRunReport};
+pub use report::{
+    AdvisorySource, TrainingAdvisory, TrainingReport, TrainingRunReport, alpha_text, lora_badges,
+};
 pub use rules::{
     EVAL_DIVERGENCE_FACTOR, FindingCode, GRAD_NORM_EXPLOSION, LORA_RATIO_MAX, LORA_RATIO_MIN,
     LOSS_SPIKE_FACTOR, STEP_STALL_SECONDS, Severity, TrainingFinding, VRAM_CRITICAL_PCT,
@@ -31,10 +33,10 @@ pub use rules::{
 
 use serde::{Deserialize, Serialize};
 
-/// Teto de caracteres de um campo de texto livre vindo de metadados.
+/// Character cap of a free-text field read from metadata.
 pub(crate) const MAX_TEXT_CHARS: usize = 512;
 
-/// Texto sanitizado: sem caracteres de controle, sem espacos nas pontas e limitado em tamanho.
+/// Sanitized text: no control characters, no surrounding spaces and capped in length.
 pub(crate) fn sanitized(text: &str, max_chars: usize) -> String {
     text.chars()
         .filter(|c| !c.is_control())
@@ -44,7 +46,7 @@ pub(crate) fn sanitized(text: &str, max_chars: usize) -> String {
         .to_string()
 }
 
-/// Ferramenta que conduz o treino.
+/// Tool that drives the training run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrainingFramework {
@@ -60,7 +62,7 @@ pub enum TrainingFramework {
 }
 
 impl TrainingFramework {
-    /// Nome curto e estavel, o mesmo na GUI e no CLI.
+    /// Short stable name, the same in the GUI and the CLI.
     pub fn label(&self) -> String {
         match self {
             TrainingFramework::Trl => "trl".to_string(),
@@ -76,7 +78,7 @@ impl TrainingFramework {
     }
 }
 
-/// Metodo de treino ou de manipulacao detectado.
+/// Training or adapter-manipulation method detected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrainingMethod {
@@ -91,7 +93,7 @@ pub enum TrainingMethod {
 }
 
 impl TrainingMethod {
-    /// Nome curto e estavel, o mesmo na GUI e no CLI.
+    /// Short stable name, the same in the GUI and the CLI.
     pub fn label(self) -> &'static str {
         match self {
             TrainingMethod::Sft => "sft",
@@ -106,7 +108,7 @@ impl TrainingMethod {
     }
 }
 
-/// Configuracao PEFT lida de `adapter_config.json`.
+/// PEFT configuration read from `adapter_config.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoraConfig {
     pub r: u32,
@@ -119,7 +121,7 @@ pub struct LoraConfig {
     pub quantization_bits: Option<u8>,
 }
 
-/// Uma linha numerica de `log_history`.
+/// One numeric row of `log_history`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StepMetric {
     pub step: u64,
@@ -131,7 +133,7 @@ pub struct StepMetric {
     pub tokens_per_sec: Option<f64>,
 }
 
-/// Amostra de uma GPU.
+/// Sample of one GPU.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GpuMetrics {
     pub index: u32,
@@ -143,7 +145,7 @@ pub struct GpuMetrics {
     pub power_watts: Option<f32>,
 }
 
-/// Estado observado de uma execucao de treino.
+/// Observed state of a training run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrainingRun {
     pub pid: u32,
@@ -171,11 +173,11 @@ pub struct TrainingRun {
 }
 
 impl TrainingRun {
-    /// Preenche a execucao com os metadados estruturados lidos do diretorio de saida.
+    /// Fills the run with the structured metadata read from the output directory.
     ///
-    /// Os passos com valor nao finito atravessam aqui porque o JSON descarta NaN e infinito: sem
-    /// eles um `trainer_state.json` com perda NaN chegaria ao diagnostico como uma execucao
-    /// saudavel. Um ponto posterior e finito zera o passo, porque o treino se recuperou.
+    /// Steps with a non-finite value cross over here because JSON drops NaN and infinity:
+    /// without them a `trainer_state.json` with a NaN loss would reach the diagnostics as a
+    /// healthy run. A later finite point clears the step, because training recovered.
     pub fn apply_metadata(&mut self, meta: &RunMetadata) {
         if let Some(adapter) = &meta.adapter {
             self.lora = Some(adapter.clone());

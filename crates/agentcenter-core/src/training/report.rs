@@ -2,11 +2,11 @@
 //! the optional guarded advisory. The JSON keys match `agentcenter-cli training --json`
 //! (`schema_version` stays on the CLI document), so a captured report renders verbatim.
 
-use super::{GpuMetrics, TrainingFinding, TrainingRun};
+use super::{GpuMetrics, LoraConfig, TrainingFinding, TrainingMethod, TrainingRun};
 use crate::slm::Outcome;
 use serde::{Deserialize, Serialize};
 
-/// Onde o texto de uma recomendacao nasceu.
+/// Where the text of a recommendation came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AdvisorySource {
@@ -15,7 +15,7 @@ pub enum AdvisorySource {
 }
 
 impl AdvisorySource {
-    /// Rotulo estavel mostrado na GUI e no CLI.
+    /// Stable label shown in the GUI and the CLI.
     pub fn label(self) -> &'static str {
         match self {
             AdvisorySource::Rules => "rules",
@@ -24,8 +24,8 @@ impl AdvisorySource {
     }
 }
 
-/// Uma recomendacao exibivel: o texto, a origem e, quando o modelo foi tentado e recusado,
-/// o motivo.
+/// A displayable recommendation: the text, its source and, when the model was tried and
+/// refused, the reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrainingAdvisory {
     pub text: String,
@@ -48,7 +48,7 @@ impl From<Outcome> for TrainingAdvisory {
     }
 }
 
-/// Uma execucao com os achados deterministas e a recomendacao opcional.
+/// One run with its deterministic findings and the optional recommendation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrainingRunReport {
     pub run: TrainingRun,
@@ -57,7 +57,7 @@ pub struct TrainingRunReport {
     pub advisory: Option<TrainingAdvisory>,
 }
 
-/// Tudo o que a pagina Training e o `training --json` mostram de uma vez.
+/// Everything the Training page and `training --json` show at once.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TrainingReport {
     #[serde(default)]
@@ -69,12 +69,12 @@ pub struct TrainingReport {
 }
 
 impl TrainingReport {
-    /// Sem GPU e sem execucao: a pagina mostra o estado vazio.
+    /// No GPU and no run: the page shows the empty state.
     pub fn is_empty(&self) -> bool {
         self.gpus.is_empty() && self.runs.is_empty()
     }
 
-    /// GPUs do relatorio; sem amostra global, as que cada execucao carrega, uma por indice.
+    /// GPUs of the report; without a global sample, the ones each run carries, one per index.
     pub fn gpu_telemetry(&self) -> Vec<&GpuMetrics> {
         if !self.gpus.is_empty() {
             return self.gpus.iter().collect();
@@ -90,15 +90,36 @@ impl TrainingReport {
         }
         out
     }
+}
 
-    /// Achados de todas as execucoes, do mais grave para o menos grave e por severidade.
-    pub fn finding_count(&self, severity: super::Severity) -> usize {
-        self.runs
-            .iter()
-            .flat_map(|entry| entry.findings.iter())
-            .filter(|finding| finding.severity == severity)
-            .count()
+/// `alpha` without a trailing `.0` when it is a whole number.
+pub fn alpha_text(alpha: f64) -> String {
+    if alpha.fract().abs() < f64::EPSILON {
+        format!("{alpha:.0}")
+    } else {
+        format!("{alpha}")
     }
+}
+
+/// `r=16`, `alpha=32`, `dropout=0.05`, the quantization and the target modules, absent
+/// fields left out. The GUI and the CLI render the same list.
+pub fn lora_badges(lora: &LoraConfig, method: TrainingMethod) -> Vec<String> {
+    let mut badges = vec![
+        format!("r={}", lora.r),
+        format!("alpha={}", alpha_text(lora.lora_alpha)),
+    ];
+    if let Some(dropout) = lora.lora_dropout {
+        badges.push(format!("dropout={dropout}"));
+    }
+    match lora.quantization_bits {
+        Some(bits) => badges.push(format!("{bits}bit")),
+        None if method == TrainingMethod::Qlora => badges.push("qlora".to_string()),
+        None => {}
+    }
+    if !lora.target_modules.is_empty() {
+        badges.push(format!("targets={}", lora.target_modules.join(",")));
+    }
+    badges
 }
 
 #[cfg(test)]
@@ -170,6 +191,50 @@ mod tests {
             power_watts: None,
         }];
         assert_eq!(with_gpu.gpu_telemetry()[0].index, 7);
+    }
+
+    #[test]
+    fn the_shared_lora_badges_leave_out_what_the_adapter_does_not_have() {
+        let full = LoraConfig {
+            r: 16,
+            lora_alpha: 32.0,
+            lora_dropout: Some(0.05),
+            target_modules: vec!["q_proj".to_string(), "v_proj".to_string()],
+            peft_type: Some("LORA".to_string()),
+            task_type: None,
+            base_model: None,
+            quantization_bits: Some(4),
+        };
+        assert_eq!(
+            lora_badges(&full, TrainingMethod::Qlora),
+            vec![
+                "r=16",
+                "alpha=32",
+                "dropout=0.05",
+                "4bit",
+                "targets=q_proj,v_proj"
+            ]
+        );
+        let bare = LoraConfig {
+            r: 8,
+            lora_alpha: 8.0,
+            lora_dropout: None,
+            target_modules: Vec::new(),
+            peft_type: None,
+            task_type: None,
+            base_model: None,
+            quantization_bits: None,
+        };
+        assert_eq!(
+            lora_badges(&bare, TrainingMethod::Qlora),
+            vec!["r=8", "alpha=8", "qlora"]
+        );
+        assert_eq!(
+            lora_badges(&bare, TrainingMethod::Lora),
+            vec!["r=8", "alpha=8"]
+        );
+        assert_eq!(alpha_text(32.0), "32");
+        assert_eq!(alpha_text(0.5), "0.5");
     }
 
     #[test]

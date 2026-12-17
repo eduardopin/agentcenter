@@ -663,9 +663,12 @@ impl Window {
                 back_action.clone(),
             );
             Rc::new(move || {
-                let on = !narrow.get()
-                    && view.visible_child_name().as_deref() == Some(VIEW_SESSIONS)
-                    && content.visible_child_name().as_deref() == Some("detail");
+                let on = view.visible_child_name().as_deref() == Some(VIEW_SESSIONS)
+                    && match content.visible_child_name().as_deref() {
+                        Some(VIEW_TRAINING) => true,
+                        Some("detail") => !narrow.get(),
+                        _ => false,
+                    };
                 button.set_visible(on);
                 action.set_enabled(on);
             })
@@ -710,10 +713,15 @@ impl Window {
         // Mouse button 8 (back) leaves the detail like Esc: collapsed it pops
         // the page, wide it brings the maps back (the action is off otherwise).
         let mouse_back = gtk::GestureClick::builder().button(8).build();
-        let (split_for_mouse, narrow_for_mouse, win_for_mouse) =
-            (split.clone(), narrow.clone(), window.downgrade());
+        let (split_for_mouse, narrow_for_mouse, win_for_mouse, content_for_mouse) = (
+            split.clone(),
+            narrow.clone(),
+            window.downgrade(),
+            content.clone(),
+        );
         mouse_back.connect_pressed(move |_, _, _, _| {
-            if narrow_for_mouse.get() {
+            let training = content_for_mouse.visible_child_name().as_deref() == Some(VIEW_TRAINING);
+            if narrow_for_mouse.get() && !training {
                 split_for_mouse.set_show_content(false);
             } else if let Some(w) = win_for_mouse.upgrade() {
                 gtk::prelude::ActionGroupExt::activate_action(&w, "detail-back", None);
