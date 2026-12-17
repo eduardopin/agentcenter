@@ -3354,9 +3354,13 @@ fn async_focus_keeps_the_focus_the_user_moved_mid_flight() {
         assert!(button.grab_focus());
         button.emit_clicked();
         assert!(!button.is_sensitive(), "the read runs off the GTK thread");
-        window.list.focus_selected();
+        assert!(session_rack(&window).grab_focus());
         settle();
-        assert!(focus_is_on_a_list_row(&window), "the user moved the focus");
+        assert!(session_rack(&window).grab_focus());
+        assert!(
+            settle_until(|| focus_is_on_a_list_row(&window)),
+            "the user moved the focus"
+        );
         assert!(
             settle_until(|| button.is_sensitive()),
             "the read completes while the focus is elsewhere"
@@ -3397,7 +3401,7 @@ fn async_focus_does_not_follow_a_session_switch_mid_flight() {
         assert!(button.grab_focus());
         button.emit_clicked();
         assert!(!button.is_sensitive(), "the read runs off the GTK thread");
-        window.list.focus_selected();
+        assert!(session_rack(&window).grab_focus());
         assert!(settle_until(|| window.list.select_pid(other)));
         settle();
         assert_eq!(window.detail.shown_pid(), Some(other));

@@ -1224,6 +1224,7 @@ const REQUEST_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 struct AsyncFocus {
     origin: RefCell<Option<gtk::Widget>>,
     fallback: gtk::glib::WeakRef<gtk::Widget>,
+    parked: RefCell<Option<gtk::Widget>>,
     lost: Cell<bool>,
 }
 
@@ -1234,6 +1235,7 @@ impl AsyncFocus {
         Rc::new(Self {
             origin: RefCell::default(),
             fallback: weak,
+            parked: RefCell::default(),
             lost: Cell::new(false),
         })
     }
@@ -1243,6 +1245,7 @@ impl AsyncFocus {
         let w = w.clone().upcast::<gtk::Widget>();
         if w.has_focus() {
             self.origin.replace(Some(w));
+            self.parked.replace(None);
             self.lost.set(false);
         }
     }
@@ -1268,10 +1271,28 @@ impl AsyncFocus {
                 }
             } else {
                 a.lost.set(true);
+                a.capture_parked();
             }
         };
         b.connect_visible_notify(handler.clone());
         b.connect_sensitive_notify(handler);
+    }
+
+    fn capture_parked(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        gtk::glib::idle_add_local_once(move || {
+            let Some(a) = weak.upgrade() else { return };
+            if !a.lost.get() {
+                return;
+            }
+            let current = a
+                .fallback
+                .upgrade()
+                .and_then(|f| f.root())
+                .and_downcast::<gtk::Window>()
+                .and_then(|w| gtk::prelude::GtkWindowExt::focus(&w));
+            a.parked.replace(current);
+        });
     }
 
     fn user_moved_focus(&self, origin: &gtk::Widget) -> bool {
@@ -1290,6 +1311,9 @@ impl AsyncFocus {
         if current == fallback {
             return false;
         }
+        if self.parked.borrow().as_ref().is_some_and(|p| p == &current) {
+            return false;
+        }
         if !current.is_ancestor(&fallback) {
             return true;
         }
@@ -1304,6 +1328,7 @@ impl AsyncFocus {
         };
         if self.user_moved_focus(&origin) {
             self.origin.replace(None);
+            self.parked.replace(None);
             return;
         }
         if origin.root().is_none()
@@ -1312,10 +1337,12 @@ impl AsyncFocus {
             || !origin.is_mapped()
         {
             self.origin.replace(None);
+            self.parked.replace(None);
             self.hold();
         } else if origin.is_sensitive() {
             origin.grab_focus();
             self.origin.replace(None);
+            self.parked.replace(None);
         }
     }
 
@@ -1323,6 +1350,7 @@ impl AsyncFocus {
     /// lost): the container is what remains.
     fn gone(&self) {
         if self.origin.borrow_mut().take().is_some() {
+            self.parked.replace(None);
             self.hold();
         }
     }
@@ -1337,6 +1365,7 @@ impl AsyncFocus {
             .is_some_and(|o| o.is_visible() && o.is_sensitive());
         if idle && !self.lost.get() {
             self.origin.replace(None);
+            self.parked.replace(None);
         }
     }
 
@@ -2160,6 +2189,77 @@ mod tests {
         let mut s = Session::aggregate("claude".into(), role, 42, 16, Vec::new());
         s.cwd = Some("/home/dev/src/kiln".into());
         s
+    }
+
+    #[test]
+    fn async_focus_restores_over_the_focus_the_panel_kept() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let window = gtk::Window::builder()
+                .default_width(320)
+                .default_height(200)
+                .build();
+            let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let origin = gtk::Button::with_label("act");
+            let parked = gtk::Button::with_label("other");
+            bar.append(&origin);
+            bar.append(&parked);
+            window.set_child(Some(&bar));
+            window.present();
+            pump(100);
+            let a = AsyncFocus::new(&bar);
+            a.watch(&origin);
+            assert!(origin.grab_focus());
+            pump(50);
+            a.begin(&origin);
+            origin.set_sensitive(false);
+            assert!(parked.grab_focus());
+            pump(50);
+            origin.set_sensitive(true);
+            pump(100);
+            assert_eq!(
+                gtk::prelude::GtkWindowExt::focus(&window),
+                Some(origin.clone().upcast::<gtk::Widget>()),
+                "a focus the panel kept itself is not a user move"
+            );
+            window.close();
+        });
+    }
+
+    #[test]
+    fn async_focus_release_drops_a_dialog_that_dispatched_nothing() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let window = gtk::Window::builder()
+                .default_width(320)
+                .default_height(200)
+                .build();
+            let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let origin = gtk::Button::with_label("act");
+            let parked = gtk::Button::with_label("other");
+            bar.append(&origin);
+            bar.append(&parked);
+            window.set_child(Some(&bar));
+            window.present();
+            pump(100);
+            let a = AsyncFocus::new(&bar);
+            a.watch(&origin);
+            assert!(origin.grab_focus());
+            pump(50);
+            a.begin(&origin);
+            a.release();
+            origin.set_sensitive(false);
+            assert!(parked.grab_focus());
+            pump(50);
+            origin.set_sensitive(true);
+            pump(100);
+            assert_eq!(
+                gtk::prelude::GtkWindowExt::focus(&window),
+                Some(parked.clone().upcast::<gtk::Widget>()),
+                "a cancelled dialog never pulls the focus back"
+            );
+            window.close();
+        });
     }
 
     /// Detail must pin kernel identity across refresh, disappearance and explicit refocus.
