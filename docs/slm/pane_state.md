@@ -13,8 +13,8 @@ closed labels and reports whether the answer came from the model or from the rul
    `read_pane` is still never called.
 3. Enabled with an endpoint that `Endpoint::parse` does not accept returns
    `Err(PaneStateError::NonLoopbackEndpoint)` before any pane text is read.
-4. Only then `read_pane` runs. The tail is bounded to `max_lines` (default 30, clamped to 1 to 60)
-   and `max_bytes` (default 4096, clamped to 256 to 8192), cut on a UTF-8 boundary.
+4. Only then `read_pane` runs. The tail is bounded to `max_lines` (by default 30, never more than
+   60) and `max_bytes` (by default 4096, never more than 8192), cut on a UTF-8 boundary.
 
 The request uses the system prompt and grammar of `tools/slm/eval/state.system.txt` and
 `tools/slm/eval/state.gbnf`, embedded byte for byte in the crate. The answer is a JSON object with

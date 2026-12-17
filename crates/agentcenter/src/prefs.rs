@@ -372,6 +372,20 @@ mod tests {
         );
     }
 
+    /// A schema released before the pane-state key keeps the switch off and skips the write.
+    #[test]
+    fn a_schema_without_the_pane_text_key_keeps_the_switch_off() {
+        let dir = compiled_pre_menu("pre-pane-text");
+        let p = memory_prefs(&dir);
+        assert!(
+            p.is_persistent(),
+            "the old schema still serves the other keys"
+        );
+        assert!(!p.slm_read_pane_text(), "off without the key");
+        p.set_slm_read_pane_text(true);
+        assert!(!p.slm_read_pane_text(), "nothing is saved without the key");
+    }
+
     /// An old dconf value the menu no longer offers reads as the default.
     #[test]
     fn saved_orders_the_list_no_longer_offers_read_as_the_default() {

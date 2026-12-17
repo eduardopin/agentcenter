@@ -411,8 +411,9 @@ and not even in debug output.
 One setting is an exception, and it is off on a fresh install: **Let the local
 model read pane text**. When the user turns it on and points it at a loopback
 endpoint (`127.0.0.1`, `[::1]` or `localhost`), the tail of the active pane,
-bounded to the last 30 lines and 4096 bytes, may be sent to that loopback model
-for a local classification into one of six states. The address is checked
+by default the last 30 lines and 4096 bytes, never more than 60 lines or 8192
+bytes, may be sent to that loopback model for a local classification into one
+of six states. The address is checked
 before the pane is read: any non-loopback host is refused with a usage error
 and no pane text leaves the process. Pane text is still never stored, logged,
 cached, included in a snapshot or in `Debug` output, quoted in a refusal reason,

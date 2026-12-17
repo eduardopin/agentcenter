@@ -117,7 +117,15 @@ fn non_loopback_endpoint_is_refused_before_reading_pane() {
     let _gate = gate();
     let reads = AtomicUsize::new(0);
     let before = connection_attempts();
-    for configured in ["http://192.168.1.50:8080", "https://api.example.com"] {
+    for configured in [
+        "http://192.168.1.50:8080",
+        "https://api.example.com",
+        "not a url",
+        "",
+        "http://127.0.0.1",
+        "http://127.0.0.1.evil.com:80",
+        "http://localhost:8080/v2",
+    ] {
         let decision = classify_pane_state(&enabled(configured.into()), PaneState::Working, || {
             reads.fetch_add(1, Ordering::SeqCst);
             CANARY.to_string()
@@ -225,14 +233,55 @@ fn guard_refusal_falls_back_to_rules_with_reason() {
 }
 
 #[test]
+fn an_answer_without_content_falls_back_with_parse_error() {
+    let _gate = gate();
+    let pane = format!("{CANARY}\nworking?\n");
+    let (endpoint, server) = serve("HTTP/1.1 200 OK", "{}".to_string());
+    let decision = classify_pane_state(&enabled(endpoint), PaneState::Working, || pane.clone())
+        .expect("loopback endpoint accepted");
+    assert_eq!(decision.source, Source::Rules);
+    assert_eq!(decision.state, PaneState::Working);
+    assert_eq!(decision.refused.as_deref(), Some("parse_error"));
+    assert_no_canary(&decision);
+    let _ = server.join().unwrap();
+}
+
+#[test]
 fn bounded_tail_keeps_the_last_lines_and_cuts_on_utf8() {
     let text = format!("{}\n{}", "old\n".repeat(100), "fim ✓");
     let tail = agentcenter_core::slm::bounded_tail(&text, 2, 256);
     assert_eq!(tail.lines().count(), 2);
     assert!(tail.ends_with('✓'));
     let tight = agentcenter_core::slm::bounded_tail(&"á".repeat(400), 60, 300);
-    assert!(tight.len() >= 300);
+    assert!(tight.len() <= 300, "{}", tight.len());
+    assert!(tight.len() > 297, "{}", tight.len());
+    assert!(tight.is_char_boundary(0));
+    assert!(std::str::from_utf8(tight.as_bytes()).is_ok());
     assert!(tight.chars().all(|c| c == 'á'));
+}
+
+#[test]
+fn bounded_tail_cuts_mid_character_on_the_next_boundary() {
+    for unit in ["│", "⎿", "🚀"] {
+        let text = format!("x{}", unit.repeat(200));
+        let tail = agentcenter_core::slm::bounded_tail(&text, 60, 298);
+        assert!(tail.len() <= 298, "{unit}: {}", tail.len());
+        assert!(tail.len() > 294, "{unit}: {}", tail.len());
+        assert_eq!(tail.len() % unit.len(), 0, "{unit}: {}", tail.len());
+        assert!(std::str::from_utf8(tail.as_bytes()).is_ok());
+        assert!(
+            tail.chars().all(|c| c.to_string() == unit),
+            "{unit}: {tail:?}"
+        );
+    }
+}
+
+#[test]
+fn bounded_tail_clamps_both_byte_ends() {
+    let smallest = agentcenter_core::slm::bounded_tail(&"a".repeat(1000), 60, 0);
+    assert_eq!(smallest.len(), 256);
+    let largest = agentcenter_core::slm::bounded_tail(&"a".repeat(20_000), 60, 100_000);
+    assert_eq!(largest.len(), 8192);
 }
 
 #[test]
@@ -263,4 +312,12 @@ fn contributing_md_documents_opt_in_loopback_privacy_exception() {
     assert!(privacy.contains("metadata only"), "{privacy}");
     assert!(privacy.contains("never stored"), "{privacy}");
     assert!(privacy.contains("never"), "{privacy}");
+    assert!(
+        privacy.contains("never stored, logged or sent"),
+        "the non-opt-in rule keeps its exact wording: {privacy}"
+    );
+    assert!(
+        privacy.contains("never more than 60 lines or 8192 bytes"),
+        "{privacy}"
+    );
 }
