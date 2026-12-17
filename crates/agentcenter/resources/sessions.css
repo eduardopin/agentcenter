@@ -281,6 +281,17 @@ listview.session-rack > header {
   margin-bottom: var(--ac-space-1);
 }
 
+/* Billing with nobody at the keyboard: outlined carmim, a step quieter
+ * than the filled Handoff due chip it sits beside. */
+.idle-billing-chip {
+  padding: 0 5px;
+  font-size: 10px;
+}
+
+.idle-billing-chip.idle-billing-narrow {
+  margin-bottom: var(--ac-space-1);
+}
+
 /* COMPACTAR: contorno carmim, um degrau abaixo do handoff. */
 .ac-pill.rec-warning {
   border-color: var(--ac-mark-rec-compact);

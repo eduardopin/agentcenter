@@ -662,8 +662,6 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
                 sub.set_visible(false);
                 return;
             };
-            let chip_in_sub = chip.parent().is_some_and(|p| p == sub);
-            sub.set_visible(!o.reason().is_empty() || (chip_in_sub && o.handoff_due()));
             let label = handoff_due_a11y_label(o.pid());
             chip.set_tooltip_text(Some(&label));
             chip.update_property(&[gtk::accessible::Property::Label(&label)]);
@@ -677,6 +675,86 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
         let sync_watch_item = sync_watch.clone();
         item.connect_item_notify(move |_| sync_watch_item());
         sync_watch();
+    }
+
+    let billing_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    billing_icon.set_pixel_size(10);
+    billing_icon.set_accessible_role(gtk::AccessibleRole::Presentation);
+    let billing_text = label(&["idle-billing-label"]);
+    billing_text.set_ellipsize(pango::EllipsizeMode::End);
+    billing_text.set_width_chars(1);
+    billing_text.set_accessible_role(gtk::AccessibleRole::Presentation);
+    let billing_chip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    billing_chip.add_css_class("ac-pill");
+    billing_chip.add_css_class("rec-warning");
+    billing_chip.add_css_class("idle-billing-chip");
+    billing_chip.set_halign(gtk::Align::Start);
+    billing_chip.set_valign(gtk::Align::Center);
+    billing_chip.set_accessible_role(gtk::AccessibleRole::Status);
+    billing_chip.set_visible(false);
+    billing_chip.append(&billing_icon);
+    billing_chip.append(&billing_text);
+    subline.prepend(&billing_chip);
+    {
+        let chip_weak = billing_chip.downgrade();
+        let text_weak = billing_text.downgrade();
+        let sub_weak = subline.downgrade();
+        let item_weak = item.downgrade();
+        let spoken: Rc<RefCell<String>> = Rc::default();
+        let sync_billing = Rc::new(move || {
+            let (Some(chip), Some(text), Some(sub), Some(item)) = (
+                chip_weak.upgrade(),
+                text_weak.upgrade(),
+                sub_weak.upgrade(),
+                item_weak.upgrade(),
+            ) else {
+                return;
+            };
+            let obj = item.item().and_downcast::<SessionObject>();
+            let badge = obj.as_ref().map_or_else(String::new, |o| o.idle_billing());
+            let tip = obj
+                .as_ref()
+                .map_or_else(String::new, |o| o.idle_billing_tooltip());
+            let visible = !badge.is_empty();
+            if chip.is_visible() != visible {
+                chip.set_visible(visible);
+            }
+            if text.label() != badge {
+                text.set_label(&badge);
+            }
+            let wanted_tip = (!tip.is_empty()).then_some(tip.as_str());
+            if chip.tooltip_text().as_deref() != wanted_tip {
+                chip.set_tooltip_text(wanted_tip);
+            }
+            if *spoken.borrow() != tip {
+                spoken.replace(tip.clone());
+                if !tip.is_empty() {
+                    chip.update_property(&[gtk::accessible::Property::Label(&tip)]);
+                }
+            }
+            let has_reason = obj.as_ref().is_some_and(|o| !o.reason().is_empty());
+            let due = obj.as_ref().is_some_and(|o| o.handoff_due());
+            let inline = chip.parent().is_some_and(|p| p == sub);
+            let want = has_reason || (inline && (visible || due));
+            if sub.is_visible() != want {
+                sub.set_visible(want);
+            }
+        });
+        for prop in [
+            "pid",
+            "reason",
+            "handoff-due",
+            "idle-billing",
+            "idle-billing-tooltip",
+        ] {
+            let sync_billing = sync_billing.clone();
+            item.property_expression("item")
+                .chain_property::<SessionObject>(prop)
+                .watch(gtk::Widget::NONE, move || sync_billing());
+        }
+        let sync_billing_item = sync_billing.clone();
+        item.connect_item_notify(move |_| sync_billing_item());
+        sync_billing();
     }
 
     // The 30-minute share: a token sparkline (tokens per minute over the
@@ -962,6 +1040,7 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
     root.append(&main_row);
     {
         let chip_weak = handoff_chip.downgrade();
+        let billing_weak = billing_chip.downgrade();
         let sub_weak = subline.downgrade();
         let root_weak = root.downgrade();
         let item_weak = item.downgrade();
@@ -995,15 +1074,31 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
                 chip.add_css_class("handoff-due-narrow");
                 root.set_spacing(2);
             }
-            let due = item
-                .item()
-                .and_downcast::<SessionObject>()
-                .is_some_and(|o| o.handoff_due());
-            let has_reason = item
-                .item()
-                .and_downcast::<SessionObject>()
-                .is_some_and(|o| !o.reason().is_empty());
-            sub.set_visible(has_reason || (want_inline && due));
+            if let Some(badge) = billing_weak.upgrade() {
+                let parent = badge.parent();
+                if want_inline {
+                    if parent.as_ref().is_none_or(|p| *p != sub) {
+                        if let Some(p) = parent.and_then(|p| p.downcast::<gtk::Box>().ok()) {
+                            p.remove(&badge);
+                        }
+                        sub.prepend(&badge);
+                    }
+                    badge.remove_css_class("idle-billing-narrow");
+                } else {
+                    if parent.as_ref().is_none_or(|p| *p != root) {
+                        if let Some(p) = parent.and_then(|p| p.downcast::<gtk::Box>().ok()) {
+                            p.remove(&badge);
+                        }
+                        root.append(&badge);
+                    }
+                    badge.add_css_class("idle-billing-narrow");
+                }
+            }
+            let obj = item.item().and_downcast::<SessionObject>();
+            let due = obj.as_ref().is_some_and(|o| o.handoff_due());
+            let has_reason = obj.as_ref().is_some_and(|o| !o.reason().is_empty());
+            let has_billing = obj.as_ref().is_some_and(|o| !o.idle_billing().is_empty());
+            sub.set_visible(has_reason || (want_inline && (has_billing || due)));
         });
     }
     item.set_child(Some(&root));
@@ -1820,6 +1915,42 @@ mod tests {
         assert!(!at(300.0).context);
     }
 
+    /// The `cockpit` fixture with the idle-but-billing signal set on
+    /// `ledger-migration-v4`; `active` false leaves it flagged but quiet.
+    fn billing_snapshot(active: bool) -> Snapshot {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/snapshots/cockpit.json");
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("fixture"))
+                .expect("snapshot");
+        let s = v["sessions"]
+            .as_array_mut()
+            .expect("sessions")
+            .iter_mut()
+            .find(|s| s["overlay"]["name"] == "ledger-migration-v4")
+            .expect("ledger");
+        s["overlay"]["cockpit"]["idle_billing"] = serde_json::json!({
+            "active": active,
+            "since_last_user_prompt_ms": 720_000,
+            "requests_since_user_prompt": 6,
+            "requests_per_min": 1.25,
+            "scheduled_task_fires": 1,
+            "live_subagents": 1,
+            "stop_hook_continuations": 2,
+            "reasons": ["background_requests", "live_subagents"],
+        });
+        serde_json::from_value(v).expect("snapshot")
+    }
+
+    fn billing_window(width: i32) -> (SessionList, SessionModel, gtk::Window) {
+        load_css();
+        let mut model = model_of(&[]);
+        let list = SessionList::new(&model);
+        list.update(&model.apply(&billing_snapshot(true), None));
+        let win = show(&list, width);
+        (list, model, win)
+    }
+
     /// A list with the `cockpit` sessions in a window of `width`, the spend of
     /// four of them set the way `set_spend` does.
     fn cockpit_window(width: i32) -> (SessionList, gtk::Window) {
@@ -2299,6 +2430,79 @@ mod tests {
                 include_str!("../resources/sessions.css")
                     .contains("listview.session-rack > row:focus-visible {"),
                 "the focus ring has a rule"
+            );
+            win.destroy();
+        });
+    }
+
+    /// An idle-but-billing session shows the badge with its reason tooltip and
+    /// the same signal in the row's one spoken sentence; an attended one hides
+    /// it. The badge is a status, never a second reading of the row.
+    #[test]
+    fn the_idle_billing_badge_speaks_once_and_hides_while_attended() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway in CI)");
+            let (list, mut model, win) = billing_window(1600);
+            let row = row_of(&list, "ledger-migration-v4");
+            let chip = find::<gtk::Box>(&row, Some("idle-billing-chip")).expect("badge");
+            assert!(chip.is_drawable(), "billing session shows the badge");
+            assert_eq!(chip.accessible_role(), gtk::AccessibleRole::Status);
+            assert_eq!(text_in(&row, "idle-billing-label"), "idle 12m \u{b7} 6 req");
+            let tip = chip.tooltip_text().expect("reason tooltip");
+            assert!(tip.starts_with("Idle but billing"), "{tip}");
+            assert!(tip.contains("background requests"), "{tip}");
+            let o = object_named(&list, "ledger-migration-v4");
+            assert!(
+                o.a11y_label().contains(", idle but billing"),
+                "{}",
+                o.a11y_label()
+            );
+            assert!(
+                spoken_texts(&row).is_empty(),
+                "no visible cell repeats the row"
+            );
+
+            list.update(&model.apply(&fixture("cockpit"), None));
+            settle();
+            let row = row_of(&list, "ledger-migration-v4");
+            let chip = find::<gtk::Box>(&row, Some("idle-billing-chip")).expect("badge");
+            assert!(!chip.is_drawable(), "attended session hides the badge");
+            win.destroy();
+        });
+    }
+
+    /// The badge fits the 360 px list and an identical tick repaints nothing.
+    #[test]
+    fn the_idle_billing_badge_fits_360_px_and_a_same_tick_touches_nothing() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway in CI)");
+            let (list, mut model, win) = billing_window(360);
+            let row = row_of(&list, "ledger-migration-v4");
+            let inner = find::<gtk::Box>(&row, Some("session-row")).expect("row box");
+            let min = inner.measure(gtk::Orientation::Horizontal, -1).0;
+            assert!(min <= 360 - 24, "row needs {min}px at 360");
+            assert!(row.width() <= 360, "allocated {}px", row.width());
+
+            let chip = find::<gtk::Box>(&row, Some("idle-billing-chip")).expect("badge");
+            let label = find::<gtk::Label>(&row, Some("idle-billing-label")).expect("label");
+            let labels = Rc::new(Cell::new(0));
+            let seen = labels.clone();
+            label.connect_notify_local(Some("label"), move |_, _| seen.set(seen.get() + 1));
+            let shown = Rc::new(Cell::new(0));
+            let seen = shown.clone();
+            chip.connect_notify_local(Some("visible"), move |_, _| seen.set(seen.get() + 1));
+            let tips = Rc::new(Cell::new(0));
+            let seen = tips.clone();
+            chip.connect_notify_local(Some("tooltip-text"), move |_, _| seen.set(seen.get() + 1));
+            let first = (labels.get(), shown.get(), tips.get());
+            let again = model.apply(&billing_snapshot(true), None);
+            assert!(again.is_empty(), "the same snapshot changes nothing");
+            list.update(&again);
+            settle();
+            assert_eq!(
+                (labels.get(), shown.get(), tips.get()),
+                first,
+                "an identical tick repaints nothing"
             );
             win.destroy();
         });

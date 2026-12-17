@@ -418,6 +418,91 @@ fn compaction_quality_appears_in_cockpit_and_snapshot_only_after_a_boundary() {
     assert_eq!(q["refetches_after_last_compact"], 1, "{q}");
 }
 
+/// `ms` since the epoch as the ISO timestamp a transcript uses.
+fn iso(ms: u64) -> String {
+    use agentcenter_core::overlay::transcript::civil_from_days;
+    let secs = ms / 1_000;
+    let millis = ms % 1_000;
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    let (h, mi, s) = (rem / 3_600, (rem % 3_600) / 60, rem % 60);
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{millis:03}Z")
+}
+
+/// A human prompt four minutes back, the reply that closes the turn, and a
+/// request a minute back: the session keeps billing with nobody at the
+/// keyboard.
+fn append_idle_billing(path: &Path, session_id: &str) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let reply = |at: u64, id: &str, stop: &str| {
+        format!(
+            "{{\"type\":\"assistant\",\"sessionId\":\"{session_id}\",\
+             \"timestamp\":\"{}\",\"requestId\":\"{id}\",\"message\":{{\
+             \"model\":\"claude-opus-5-5\",\"role\":\"assistant\",\
+             \"content\":[{{\"type\":\"text\",\"text\":\"x\"}}] {stop}\
+             \"usage\":{{\"input_tokens\":10,\"output_tokens\":1}}}}}}\n",
+            iso(at)
+        )
+    };
+    let mut transcript = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(
+        transcript,
+        "{{\"type\":\"user\",\"timestamp\":\"{}\",\"message\":{{\"role\":\"user\",\
+         \"content\":\"AGENTCENTER-IDLE-KEEPALIVE\"}}}}",
+        iso(now - 4 * 60_000)
+    )
+    .unwrap();
+    transcript
+        .write_all(
+            reply(
+                now - 3 * 60_000,
+                "req_idle_closing",
+                ",\"stop_reason\":\"end_turn\",",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    transcript
+        .write_all(reply(now - 60_000, "req_idle_after_quiet", ",").as_bytes())
+        .unwrap();
+    transcript.flush().unwrap();
+}
+
+#[test]
+fn idle_but_billing_shows_one_warning_line_and_stays_quiet_without_it() {
+    let w = world(&["claude"]);
+
+    let out = w.command("cockpit", &["--all"], &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stdout(&out).contains("billing:"), "{}", stdout(&out));
+
+    let path = w
+        .dir
+        .path()
+        .join("claude/projects/-elsewhere")
+        .join(format!("{SID}.jsonl"));
+    append_idle_billing(&path, SID);
+
+    let out = w.command("cockpit", &["--all"], &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    let line = text
+        .lines()
+        .find(|l| l.trim_start().starts_with("billing:"))
+        .unwrap_or_else(|| panic!("no billing line: {text}"));
+    assert_eq!(line.trim(), "billing: 4m idle, 2 requests (0.5/min)");
+    let cwd = w.agents[0].2.to_str().unwrap();
+    assert!(
+        text.lines().any(|l| l.ends_with(cwd)),
+        "the session row stays: {text}"
+    );
+}
+
 #[test]
 fn cockpit_times_out_with_what_it_has_and_says_how_many_are_reading() {
     let w = world(&["claude"]);
