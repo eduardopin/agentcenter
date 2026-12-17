@@ -1,0 +1,10 @@
+out/
+base/
+bin/
+llama.cpp-src/
+pack-*.zip
+*.gguf
+*.safetensors
+*.pt
+__pycache__/
+.venv/
