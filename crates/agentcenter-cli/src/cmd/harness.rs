@@ -8,7 +8,7 @@ use agentcenter_core::{ProcRoot, Registry, Sampler};
 use serde_json::{Value, json};
 use std::ffi::CString;
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -262,37 +262,78 @@ enum RequestLine {
     Text(String),
 }
 
+fn finish_request_line(buffer: &[u8]) -> RequestLine {
+    let payload = buffer.strip_suffix(b"\n").unwrap_or(buffer);
+    let payload = payload.strip_suffix(b"\r").unwrap_or(payload);
+    if payload.len() > MAX_REQUEST_BYTES {
+        return RequestLine::TooLong;
+    }
+    RequestLine::Text(String::from_utf8_lossy(payload).trim().to_string())
+}
+
+fn request_deadline_error() -> std::io::Error {
+    std::io::Error::new(ErrorKind::TimedOut, "request deadline exceeded")
+}
+
 fn read_request_line<R: BufRead>(
     reader: &mut R,
     buffer: &mut Vec<u8>,
 ) -> std::io::Result<RequestLine> {
     buffer.clear();
     let deadline = Instant::now() + REQUEST_DEADLINE;
+    let capacity = MAX_LINE_BYTES as usize + 1;
     loop {
-        let remaining = MAX_LINE_BYTES - buffer.len() as u64;
-        if remaining == 0 {
+        if STOP_REQUESTED.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            return Err(request_deadline_error());
+        }
+        let (used, newline, eof) = {
+            let chunk = match reader.fill_buf() {
+                Ok(chunk) => chunk,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) =>
+                {
+                    if STOP_REQUESTED.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if chunk.is_empty() {
+                (0usize, false, true)
+            } else {
+                let room = capacity - buffer.len();
+                let take = chunk.len().min(room);
+                match chunk[..take].iter().position(|byte| *byte == b'\n') {
+                    Some(index) => {
+                        buffer.extend_from_slice(&chunk[..=index]);
+                        (index + 1, true, false)
+                    }
+                    None => {
+                        buffer.extend_from_slice(&chunk[..take]);
+                        (take, false, false)
+                    }
+                }
+            }
+        };
+        reader.consume(used);
+        if eof {
+            if buffer.is_empty() {
+                return Ok(RequestLine::Eof);
+            }
+            return Ok(finish_request_line(buffer));
+        }
+        if newline {
+            return Ok(finish_request_line(buffer));
+        }
+        if buffer.len() > MAX_LINE_BYTES as usize {
             return Ok(RequestLine::TooLong);
         }
-        match (&mut *reader).take(remaining).read_until(b'\n', buffer) {
-            Ok(_) => {
-                if buffer.is_empty() {
-                    return Ok(RequestLine::Eof);
-                }
-                let payload = buffer.strip_suffix(b"\n").unwrap_or(buffer.as_slice());
-                let payload = payload.strip_suffix(b"\r").unwrap_or(payload);
-                if payload.len() > MAX_REQUEST_BYTES {
-                    return Ok(RequestLine::TooLong);
-                }
-                return Ok(RequestLine::Text(
-                    String::from_utf8_lossy(payload).trim().to_string(),
-                ));
-            }
-            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                if STOP_REQUESTED.load(Ordering::SeqCst) || Instant::now() >= deadline {
-                    return Err(error);
-                }
-            }
-            Err(error) => return Err(error),
+        if STOP_REQUESTED.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            return Err(request_deadline_error());
         }
     }
 }

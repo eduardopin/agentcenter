@@ -508,6 +508,92 @@ fn harness_socket_refuses_a_live_socket_and_keeps_it_reachable() {
 }
 
 #[test]
+fn harness_socket_drops_a_dripping_peer_so_the_next_client_is_served() {
+    let dir = TempDir::new("ac-harness-socket-drip").unwrap();
+    let socket = dir.path().join("harness.sock");
+    let mut child = Command::new(BIN)
+        .args([
+            "harness",
+            "--socket",
+            socket.to_str().unwrap(),
+            "--max-requests",
+            "1",
+            "--no-gpu",
+        ])
+        .env_remove("AGENTCENTER_LLM")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_socket(&socket);
+    let drip = UnixStream::connect(&socket).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let handle = thread::spawn(move || {
+        let mut stream = drip;
+        while !flag.load(Ordering::SeqCst) {
+            if stream.write_all(b"{").is_err() {
+                break;
+            }
+            let _ = stream.flush();
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+    thread::sleep(Duration::from_millis(300));
+    let started = Instant::now();
+    let pong = query(&socket, r#"{"cmd":"ping"}"#);
+    let elapsed = started.elapsed();
+    assert_eq!(pong["ok"], json!(true));
+    assert_eq!(pong["event"], json!("pong"));
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "second client waited {elapsed:?} behind the dripping peer"
+    );
+    stop.store(true, Ordering::SeqCst);
+    let _ = handle.join();
+    let status = wait_status(&mut child, Duration::from_secs(5));
+    assert!(status.success(), "socket server exited with {status}");
+}
+
+fn padded_ping(total: usize) -> String {
+    let prefix = r#"{"cmd":"ping""#;
+    let spaces = total - prefix.len() - 1;
+    format!("{prefix}{}{}", " ".repeat(spaces), "}")
+}
+
+#[test]
+fn harness_socket_accepts_a_4096_byte_line_and_rejects_4097() {
+    let dir = TempDir::new("ac-harness-socket-boundary").unwrap();
+    let socket = dir.path().join("harness.sock");
+    let mut child = Command::new(BIN)
+        .args([
+            "harness",
+            "--socket",
+            socket.to_str().unwrap(),
+            "--max-requests",
+            "2",
+            "--no-gpu",
+        ])
+        .env_remove("AGENTCENTER_LLM")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_socket(&socket);
+    let accepted = query(&socket, &padded_ping(4096));
+    assert_eq!(accepted["schema_version"], json!(1));
+    assert_eq!(accepted["ok"], json!(true));
+    assert_eq!(accepted["event"], json!("pong"));
+    let rejected = query(&socket, &padded_ping(4097));
+    assert_eq!(rejected["schema_version"], json!(1));
+    assert_eq!(rejected["ok"], json!(false));
+    let error = rejected["error"].as_str().unwrap();
+    assert!(error.contains("exceeds 4096 bytes"), "{error}");
+    let status = wait_status(&mut child, Duration::from_secs(5));
+    assert!(status.success(), "socket server exited with {status}");
+}
+
+#[test]
 fn harness_requires_exactly_one_mode() {
     let out = run_cli(&["harness", "--no-gpu"]);
     assert_eq!(out.status.code(), Some(2));
