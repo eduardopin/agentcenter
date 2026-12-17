@@ -7,6 +7,7 @@ Run from the repository root:
 import json
 import re
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -127,11 +128,24 @@ class ScrubTests(unittest.TestCase):
                 self.assertEqual(scrub_module.scrub(public), public)
 
     def test_redacts_database_cli_password(self):
-        for text in ("mysql -u root -phunter2", "--password hunter2"):
+        for text in ("mysql -u root -phunter2", "mysqldump -u root -p" + "hunter2",
+                     "--password hunter2"):
             with self.subTest(text=text):
                 out = scrub_module.scrub(text)
                 self.assertNotIn("hunter2", out)
                 self.assertIn("REDACTED", out)
+
+    def test_keeps_mysql_port_flag(self):
+        text = "mysql -P3306 -u root"
+        self.assertEqual(scrub_module.scrub(text), text)
+
+    def test_long_certificate_body_is_not_key_material(self):
+        body = "\n".join(["QUJD" * 16] * 40) + "\n-----END CERTIFICATE-----\n"
+        started = time.perf_counter()
+        out = scrub_module.scrub(body)
+        elapsed = time.perf_counter() - started
+        self.assertEqual(out, body)
+        self.assertLess(elapsed, 0.5)
 
 
 class JsonlDataTests(unittest.TestCase):

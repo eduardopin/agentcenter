@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import zipfile
@@ -56,6 +57,7 @@ def planted_secret_cases():
         ("--token " + value, value),
         ("--api-key " + value, value),
         ("mysql -u root -p" + "hunter2hunter2", "hunter2hunter2"),
+        ("mysqldump -u root -p" + "hunter2hunter2", "hunter2hunter2"),
         ("-p " + "hunter2hunter2", "hunter2hunter2"),
         ("AI" + "za" + "SyB1234567890abcdefghijklmnop", "AI" + "za" + "SyB1234567890abcdefghijklmnop"),
         ("gl" + "pat-" + "1234567890abcdefghij", "gl" + "pat-" + "1234567890abcdefghij"),
@@ -215,6 +217,14 @@ class TeacherGateTest(unittest.TestCase):
                 out = scrub_module.scrub(text)
                 self.assertNotIn(leak, out)
                 self.assertIn("REDACTED", out)
+
+    def test_scrub_keeps_long_certificate_body_quickly(self):
+        body = "\n".join(["QUJD" * 16] * 40) + "\n-----END CERTIFICATE-----\n"
+        started = time.perf_counter()
+        out = scrub_module.scrub(body)
+        elapsed = time.perf_counter() - started
+        self.assertEqual(out, body)
+        self.assertLess(elapsed, 0.5)
 
     def test_sanitize_drops_rows_with_planted_secrets(self):
         rows = [state_row(secret + " visible in the pane", i) for i, secret in enumerate(planted_secrets())]
