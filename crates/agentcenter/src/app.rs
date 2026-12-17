@@ -108,6 +108,13 @@ pub(crate) fn after_first_paint(window: &adw::ApplicationWindow, f: impl FnOnce(
     }
 }
 
+/// Accelerators every window answers to. Shared with the shortcuts parity test,
+/// which reads them back from the application's own registry.
+pub(crate) fn install_accels(app: &gtk::Application) {
+    app.set_accels_for_action("app.quit", &["<Control>q"]);
+    app.set_accels_for_action("window.close", &["<Control>w"]);
+}
+
 pub fn run(main_start: Instant) -> glib::ExitCode {
     let prefs = Prefs::load();
     let fixture = match feed::Fixture::from_env() {
@@ -135,8 +142,7 @@ pub fn run(main_start: Instant) -> glib::ExitCode {
         .activate(|app: &adw::Application, _, _| app.quit())
         .build();
     app.add_action_entries([quit]);
-    app.set_accels_for_action("app.quit", &["<Control>q"]);
-    app.set_accels_for_action("window.close", &["<Control>w"]);
+    install_accels(app.upcast_ref());
 
     // A capture forces its scheme by ADW_DEBUG_COLOR_SCHEME: keep it, save nothing.
     let capturing = std::env::var_os("ADW_DEBUG_COLOR_SCHEME").is_some()
