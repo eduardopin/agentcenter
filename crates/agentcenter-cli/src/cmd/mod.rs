@@ -1,11 +1,13 @@
 //! Um modulo por subcomando.
 
 pub mod cockpit;
+pub mod harness;
 pub mod insights;
 pub mod reclaim;
 pub mod signal;
 pub mod slm;
 pub mod snapshot;
+pub mod training;
 pub mod watch;
 
 /// One subcommand: the single place the dispatch, the usage text and the
@@ -63,6 +65,18 @@ pub const COMMANDS: &[Command] = &[
         summary: "probe or run a loopback local model server within its memory budget",
         help: slm::HELP,
         run: slm::run,
+    },
+    Command {
+        name: "training",
+        summary: "SFT/LoRA runs, GPU telemetry and deterministic health findings",
+        help: training::HELP,
+        run: training::run,
+    },
+    Command {
+        name: "harness",
+        summary: "versioned NDJSON frames or a 0600 Unix socket for an orchestrator",
+        help: harness::HELP,
+        run: harness::run,
     },
 ];
 
