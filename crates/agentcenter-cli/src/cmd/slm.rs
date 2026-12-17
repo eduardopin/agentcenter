@@ -648,15 +648,14 @@ fn run_eval(options: EvalOptions) -> Result<(), String> {
         config.threads = options.threads;
         config.max_model_bytes = options.max_model_bytes;
         config.ready_timeout = Duration::from_millis(options.ready_timeout_ms);
-        let server = Server::spawn(&config).map_err(|e| format!("slm eval: {e}"))?;
+        install_termination_handlers();
+        let server = Server::spawn_cancellable(&config, &STOP_REQUESTED)
+            .map_err(|e| format!("slm eval: {e}"))?;
         endpoint = Some(server.endpoint().clone());
         managed = Some(server);
     }
 
     let timeout = Duration::from_millis(options.timeout_ms);
-    if managed.is_some() {
-        install_termination_handlers();
-    }
     let scored =
         score_task(&state, options.stub, endpoint.as_ref(), timeout).and_then(|state_score| {
             score_task(&router, options.stub, endpoint.as_ref(), timeout)
