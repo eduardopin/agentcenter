@@ -584,6 +584,7 @@ pub fn pickup_connect_default(
         Backend::Pi(endpoint) => Ok(Box::new(PiPickup {
             endpoint: endpoint.as_ref().clone(),
             target: herdr_target(native),
+            herdr: None,
             runtime: std::env::var_os("XDG_RUNTIME_DIR").map(Into::into),
             operation_id: request.operation_id.clone(),
             sent: false,
@@ -599,6 +600,9 @@ pub fn pickup_connect_default(
 struct PiPickup {
     endpoint: agentcenter_core::control::pi::Endpoint,
     target: Option<agentcenter_core::control::herdr::Target>,
+    /// The herdr server this port types into; production leaves it `None` and
+    /// `start` resolves it on the worker thread, off the GTK thread.
+    herdr: Option<agentcenter_core::control::herdr::Endpoint>,
     runtime: Option<std::path::PathBuf>,
     operation_id: String,
     sent: bool,
@@ -661,6 +665,9 @@ impl PiPickup {
 }
 
 impl PickupPort for PiPickup {
+    /// A refused arm carries no pickup record: its own code (`editor_draft`,
+    /// `busy`, `stale_revision`...) is kept so the panel shows the matching
+    /// guidance, and `PI_REFUSED` covers only a code outside the tables.
     fn start(&mut self, operation_id: &str) -> Result<Progress, &'static str> {
         use agentcenter_core::control::{State, pi};
         if operation_id != self.operation_id {
@@ -676,9 +683,12 @@ impl PickupPort for PiPickup {
         let Some(target) = self.target.clone() else {
             return Ok(self.rejected(State::Failed, Stage::HandoffRunning, pi::NO_HERDR_PANE));
         };
-        let herdr = match herdr_server() {
-            Ok(endpoint) => endpoint,
-            Err(code) => return Ok(self.rejected(State::Failed, Stage::HandoffRunning, code)),
+        let herdr = match &self.herdr {
+            Some(endpoint) => endpoint.clone(),
+            None => match herdr_server() {
+                Ok(endpoint) => endpoint,
+                Err(code) => return Ok(self.rejected(State::Failed, Stage::HandoffRunning, code)),
+            },
         };
         match pi::handoff_pickup(
             &self.endpoint,
@@ -691,11 +701,13 @@ impl PickupPort for PiPickup {
             Err(pi::PickupError::Unavailable(code)) => {
                 Ok(self.rejected(State::Failed, Stage::HandoffRunning, code))
             }
-            Err(pi::PickupError::Refused(reply)) => {
-                Ok(self.progress_from_reply(&reply).unwrap_or_else(|| {
-                    self.rejected(State::Failed, Stage::HandoffRunning, PI_REFUSED)
-                }))
-            }
+            Err(pi::PickupError::Refused(reply)) => Ok(match self.progress_from_reply(&reply) {
+                Some(progress) => progress,
+                None => {
+                    let code = pi::known_code(&reply.code).unwrap_or(PI_REFUSED);
+                    self.rejected(State::Rejected, Stage::HandoffRunning, code)
+                }
+            }),
             Err(pi::PickupError::Herdr {
                 cancelled: Some(reply),
                 ..
@@ -1924,7 +1936,8 @@ impl TransportOperation {
             Backend::Pi(endpoint) => {
                 let action = match ui_request.action {
                     Action::Handoff => pi::Action::Handoff,
-                    _ => pi::Action::Compact,
+                    Action::Compact => pi::Action::Compact,
+                    Action::Pickup => return Err("Pickup uses its port"),
                 };
                 if endpoint.handoff_directory.as_ref().and_then(|p| p.to_str())
                     != Some(ui_request.session.handoff_destination.as_str())

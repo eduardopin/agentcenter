@@ -349,9 +349,11 @@ pickup on the worker thread and polls the same operation ID:
 Both adapters return `control::pickup::Progress`, so the panel shows the same six
 stages up to `pickup_loaded`. A failed or unknown stage keeps the old session
 selected and shows its resume route, and the panel never sends one operation
-twice. `scripts/e2e-gui-pickup.sh` runs the GUI port tests and, when `claude`,
-`herdr` and the private Pi runtime are present, the isolated Herdr runs that end
-in `pickup_loaded` for one Claude Code session and one Pi session.
+twice. `scripts/e2e-gui-pickup.sh` always runs the GUI port tests. It runs the
+isolated Herdr runs, one Claude Code session and one Pi session up to
+`pickup_loaded`, only when all of these are present: `herdr`, `jq`, `node`,
+`claude`, a handoff skill (`clear-pickup` or `handoff`) and the private Pi
+runtime. A missing one skips that run with its reason.
 
 ## Opt-in session control (CC1)
 

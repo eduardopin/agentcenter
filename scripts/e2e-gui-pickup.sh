@@ -96,14 +96,14 @@ if ((real_claude)); then
         E2E_FILTER=real_claude_in_isolated_herdr_reaches_pickup_loaded \
         bash scripts/e2e-claude-herdr.sh
 else
-    say "claude, herdr or a handoff skill missing: Claude ran in the isolated stub harness"
+    say "skipped real Claude run (missing claude, herdr, jq or a handoff skill)"
 fi
 
 if ((real_pi)); then
     say "real Pi in isolated Herdr: pickup_loaded"
     E2E_FILTER=real_pi_in_isolated_herdr_reaches_pickup_loaded bash scripts/e2e-pi-herdr.sh
 else
-    say "herdr, node or the private Pi runtime missing: Pi ran in the isolated stub harness"
+    say "skipped real Pi run (missing herdr, jq, node or the private Pi runtime)"
 fi
 
 say "ok"

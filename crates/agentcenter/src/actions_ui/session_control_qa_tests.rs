@@ -1823,3 +1823,413 @@ fn gtk_rejected_confirmation_is_shown_beside_a_completed_operation() {
         assert!(text.contains("Action is unavailable"), "{text}");
     });
 }
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::{
+        fs::{MetadataExt, PermissionsExt},
+        net::UnixListener,
+    },
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+const STUB_REFUSED_OP: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+const STUB_LOADED_OP: &str = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+
+struct StubPi {
+    session_id: String,
+    session_file: String,
+    nonce: String,
+    state: &'static str,
+    code: &'static str,
+    pickup: Option<serde_json::Value>,
+    refuse: bool,
+    arms: usize,
+}
+
+struct StubPane {
+    session_file: String,
+    status: &'static str,
+    prompts: Vec<String>,
+}
+
+/// The production [`PiPickup`] port against a local stub Pi socket and a stub
+/// herdr socket: discovery of the private manifest, the protocol 3 arm, the
+/// `/agentcenter-pickup` prompt and the status read that ends in
+/// `pickup_loaded` (or the refusal the listener sends).
+struct StubWorld {
+    root: PathBuf,
+    runtime: PathBuf,
+    pi: Arc<Mutex<StubPi>>,
+    pane: Arc<Mutex<StubPane>>,
+    stop: Arc<AtomicBool>,
+    servers: Vec<std::thread::JoinHandle<()>>,
+    herdr: agentcenter_core::control::herdr::Endpoint,
+    target: agentcenter_core::control::herdr::Target,
+}
+
+impl Drop for StubWorld {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for server in self.servers.drain(..) {
+            let _ = server.join();
+        }
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn stub_starttime(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    agentcenter_core::procfs::stat::parse_stat(&stat)
+        .unwrap()
+        .starttime
+}
+
+fn stub_base() -> PathBuf {
+    let uid = std::fs::metadata("/proc/self").unwrap().uid();
+    ["HOME", "XDG_RUNTIME_DIR"]
+        .iter()
+        .filter_map(|key| std::env::var_os(key).map(PathBuf::from))
+        .find(|base| {
+            base.is_absolute()
+                && base.ancestors().all(|p| {
+                    std::fs::symlink_metadata(p).is_ok_and(|m| {
+                        m.is_dir() && (m.uid() == uid || m.uid() == 0) && m.mode() & 0o022 == 0
+                    })
+                })
+        })
+        .expect("HOME or XDG_RUNTIME_DIR must have no group/world-writable ancestor")
+}
+
+fn stub_capabilities() -> serde_json::Value {
+    serde_json::json!({
+        "handoff": {"enabled": true, "disabled_reason": null},
+        "compact": {"enabled": true, "disabled_reason": null}
+    })
+}
+
+fn stub_expected(pi: &StubPi) -> serde_json::Value {
+    serde_json::json!({
+        "managerId": "manager", "revision": "1", "sessionId": pi.session_id,
+        "sessionFile": pi.session_file, "leafId": "leaf"
+    })
+}
+
+fn stub_metadata(pi: &StubPi) -> serde_json::Value {
+    serde_json::json!({
+        "expected": stub_expected(pi), "capabilities": stub_capabilities(),
+        "handoff_directory": "/private/handoffs", "model_auth": "configured"
+    })
+}
+
+fn stub_manifest(dir: &Path, pi: &StubPi) {
+    let manifest = serde_json::json!({
+        "protocol_version": 2, "session_id": pi.session_id,
+        "session_file": pi.session_file, "pid": std::process::id(),
+        "process_starttime": stub_starttime(std::process::id()).to_string(),
+        "instance_nonce": pi.nonce, "socket": dir.join("s"),
+        "expected": stub_expected(pi), "capabilities": stub_capabilities()
+    });
+    let path = dir.join("manifest.json");
+    std::fs::write(&path, manifest.to_string()).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+fn stub_reply(operation: &str, pi: &StubPi) -> serde_json::Value {
+    serde_json::json!({
+        "protocol_version": 3, "operation_id": operation, "state": pi.state,
+        "code": pi.code, "metadata": stub_metadata(pi), "pickup": pi.pickup
+    })
+}
+
+fn stub_serve(
+    listener: UnixListener,
+    stop: Arc<AtomicBool>,
+    mut answer: impl FnMut(serde_json::Value) -> Option<serde_json::Value> + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+                .unwrap();
+            let mut line = String::new();
+            if BufReader::new(&mut stream).read_line(&mut line).is_err() || line.is_empty() {
+                continue;
+            }
+            let Ok(request) = serde_json::from_str(&line) else {
+                continue;
+            };
+            if let Some(reply) = answer(request) {
+                let _ = writeln!(stream, "{reply}");
+            }
+        }
+    })
+}
+
+fn stub_load(dir: &Path, pi: &mut StubPi, operation: &str) {
+    let handoff = dir.join(format!("s1-0001-{operation}.md"));
+    std::fs::write(&handoff, b"synthetic handoff").unwrap();
+    let old = serde_json::json!({
+        "session_id": pi.session_id, "session_file": pi.session_file
+    });
+    let parent = pi.session_file.clone();
+    pi.session_id = "pi-session-2".into();
+    pi.session_file = dir.join("2.jsonl").to_str().unwrap().into();
+    pi.nonce = "b".repeat(64);
+    stub_manifest(dir, pi);
+    pi.pickup = Some(serde_json::json!({
+        "stage": "pickup_loaded", "old_session": old,
+        "handoff": {"path": handoff, "sha256": "ab".repeat(32), "size": 17},
+        "new_session": {
+            "session_id": pi.session_id, "session_file": pi.session_file,
+            "parent_session": parent
+        },
+        "loaded_entry_id": "entry-1"
+    }));
+    (pi.state, pi.code) = ("completed", "pickup_loaded");
+}
+
+fn stub_world(tag: &str, refuse: bool) -> StubWorld {
+    let root = stub_base().join(format!(".ac-qa-pi-pickup-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir(&root).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = root.join("run");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let dir = runtime.join("ac-1");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let pid = std::process::id();
+    let start = stub_starttime(pid);
+    let pi = Arc::new(Mutex::new(StubPi {
+        session_id: "pi-session-1".into(),
+        session_file: dir.join("1.jsonl").to_str().unwrap().into(),
+        nonce: "a".repeat(64),
+        state: "accepted",
+        code: "",
+        pickup: None,
+        refuse,
+        arms: 0,
+    }));
+    stub_manifest(&dir, &pi.lock().unwrap());
+    let pane = Arc::new(Mutex::new(StubPane {
+        session_file: pi.lock().unwrap().session_file.clone(),
+        status: "idle",
+        prompts: Vec::new(),
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let pi_listener = UnixListener::bind(dir.join("s")).unwrap();
+    std::fs::set_permissions(dir.join("s"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (state, flag) = (pi.clone(), stop.clone());
+    let pi_server = stub_serve(pi_listener, flag, move |request| {
+        let mut pi = state.lock().unwrap();
+        let operation = request["operation_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if request["instance_nonce"] != pi.nonce.as_str()
+            || request["session_id"] != pi.session_id.as_str()
+        {
+            return Some(serde_json::json!({
+                "protocol_version": 3, "operation_id": operation,
+                "state": "rejected", "code": "unauthorized"
+            }));
+        }
+        match request["action"].as_str().unwrap_or_default() {
+            "handoff_pickup" if pi.refuse => {
+                return Some(serde_json::json!({
+                    "protocol_version": 3, "operation_id": operation,
+                    "state": "rejected", "code": "editor_draft",
+                    "metadata": stub_metadata(&pi)
+                }));
+            }
+            "handoff_pickup" => {
+                pi.arms += 1;
+                pi.pickup = Some(serde_json::json!({
+                    "stage": "handoff_running",
+                    "old_session": {
+                        "session_id": pi.session_id, "session_file": pi.session_file
+                    }
+                }));
+                (pi.state, pi.code) = ("accepted", "armed");
+            }
+            _ => {}
+        }
+        Some(stub_reply(&operation, &pi))
+    });
+
+    let herdr_socket = root.join("herdr.sock");
+    let herdr_listener = UnixListener::bind(&herdr_socket).unwrap();
+    std::fs::set_permissions(&herdr_socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (state, panes, directory) = (pi.clone(), pane.clone(), dir.clone());
+    let herdr_server = stub_serve(herdr_listener, stop.clone(), move |request| {
+        let mut pane = panes.lock().unwrap();
+        let info = |pane: &StubPane| {
+            serde_json::json!({
+                "agent": "pi", "pane_id": "w1:p1", "workspace_id": "w1",
+                "tab_id": "w1:t1", "agent_status": pane.status,
+                "agent_session": {
+                    "source": "hook", "agent": "pi", "kind": "path",
+                    "value": pane.session_file
+                }
+            })
+        };
+        let result = match request["method"].as_str().unwrap_or_default() {
+            "agent.list" => serde_json::json!({"type": "agent_list", "agents": [info(&pane)]}),
+            "pane.process_info" => serde_json::json!({
+                "type": "pane_process_info",
+                "process_info": {
+                    "pane_id": "w1:p1",
+                    "foreground_processes": [{"pid": pid, "name": "pi"}]
+                }
+            }),
+            "agent.get" => serde_json::json!({"type": "agent_info", "agent": info(&pane)}),
+            "agent.prompt" => {
+                let text = request["params"]["text"].as_str().unwrap().to_string();
+                pane.prompts.push(text.clone());
+                let mut pi = state.lock().unwrap();
+                if let Some(operation) = text.strip_prefix("/agentcenter-pickup ") {
+                    stub_load(&directory, &mut pi, operation);
+                    pane.session_file = pi.session_file.clone();
+                }
+                serde_json::json!({"type": "agent_prompted", "agent": info(&pane)})
+            }
+            other => panic!("unexpected herdr method {other}"),
+        };
+        Some(serde_json::json!({"id": request["id"], "result": result}))
+    });
+
+    StubWorld {
+        root,
+        runtime,
+        pi,
+        pane,
+        stop,
+        servers: vec![pi_server, herdr_server],
+        herdr: agentcenter_core::control::herdr::Endpoint {
+            socket: herdr_socket,
+            server_pid: pid,
+            server_starttime: start,
+        },
+        target: agentcenter_core::control::herdr::Target {
+            pid,
+            starttime: start,
+            adapter: "pi".into(),
+            workspace_id: "w1".into(),
+            tab_id: "w1:t1".into(),
+            pane_id: "w1:p1".into(),
+        },
+    }
+}
+
+impl StubWorld {
+    fn endpoint(&self) -> agentcenter_core::control::pi::Endpoint {
+        let [endpoint] =
+            <[_; 1]>::try_from(agentcenter_core::control::pi::discover(&self.runtime).unwrap())
+                .unwrap();
+        endpoint
+    }
+
+    fn port(&self, operation: &str) -> PiPickup {
+        PiPickup {
+            endpoint: self.endpoint(),
+            target: Some(self.target.clone()),
+            herdr: Some(self.herdr.clone()),
+            runtime: Some(self.runtime.clone()),
+            operation_id: operation.into(),
+            sent: false,
+            stage: Stage::HandoffRunning,
+            timeout: std::time::Duration::from_secs(2),
+        }
+    }
+
+    fn prompts(&self) -> Vec<String> {
+        self.pane.lock().unwrap().prompts.clone()
+    }
+
+    fn arms(&self) -> usize {
+        self.pi.lock().unwrap().arms
+    }
+}
+
+fn stub_request(operation: &str) -> Request {
+    let mut session = selected("pi-session-1");
+    session.expected = serde_json::json!({"sessionId": "pi-session-1"});
+    Request {
+        operation_id: operation.into(),
+        session,
+        action: Action::Pickup,
+    }
+}
+
+/// A refused arm carries no pickup record. The port must keep `editor_draft`
+/// instead of collapsing it into a generic `refused`, so the panel shows the
+/// clear-the-editor guidance and nothing is typed into the pane.
+#[test]
+fn pi_pickup_refusal_keeps_the_code_and_the_clear_editor_guidance() {
+    let world = stub_world("refused", true);
+    let mut port = world.port(STUB_REFUSED_OP);
+    let report = port.start(STUB_REFUSED_OP).unwrap();
+    assert_eq!(
+        (report.state, report.stage, report.code),
+        (State::Rejected, Stage::HandoffRunning, "editor_draft")
+    );
+    assert_eq!(
+        status_from_progress(&stub_request(STUB_REFUSED_OP), &report),
+        Status::Refused("editor_draft".into())
+    );
+    let text = Status::Refused(report.code.into()).text();
+    assert!(text.contains("Pi editor holds a draft"), "{text}");
+    assert!(text.contains("clear it and click again"), "{text}");
+    assert_eq!(world.arms(), 0, "a refused arm was counted as armed");
+    assert!(world.prompts().is_empty(), "a refused arm typed a prompt");
+}
+
+/// The production port through the private manifest, the arm, the prompt and
+/// the status read: the reply that carries the handoff record ends in
+/// `pickup_loaded`, and a later status read never arms again.
+#[test]
+fn pi_pickup_port_reaches_pickup_loaded_through_manifest_arm_and_status() {
+    let world = stub_world("loaded", false);
+    let mut port = world.port(STUB_LOADED_OP);
+    let report = port.start(STUB_LOADED_OP).unwrap();
+    assert_eq!(
+        (report.state, report.stage, report.code),
+        (State::Completed, Stage::PickupLoaded, "pickup_loaded")
+    );
+    assert_eq!(report.old_session.session_id, "pi-session-1");
+    assert_eq!(report.new_session_id.as_deref(), Some("pi-session-2"));
+    let handoff = report.handoff.as_ref().expect("handoff evidence");
+    assert_eq!(handoff.size, 17);
+    assert_eq!(
+        handoff.path.file_name().and_then(|name| name.to_str()),
+        Some(format!("s1-0001-{STUB_LOADED_OP}.md").as_str())
+    );
+    assert_eq!(
+        world.prompts(),
+        [format!("/agentcenter-pickup {STUB_LOADED_OP}")]
+    );
+    assert_eq!(world.arms(), 1, "the port armed more than once");
+    assert!(matches!(
+        status_from_progress(&stub_request(STUB_LOADED_OP), &report),
+        Status::Completed(_)
+    ));
+    let again = port.status(STUB_LOADED_OP).unwrap();
+    assert_eq!(
+        (again.state, again.stage),
+        (State::Completed, Stage::PickupLoaded)
+    );
+    assert_eq!(world.arms(), 1, "a status read re-armed the pickup");
+}
