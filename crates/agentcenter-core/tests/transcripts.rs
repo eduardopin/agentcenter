@@ -538,7 +538,13 @@ fn transcript_content_never_reaches_the_snapshot() {
          \"input\":{{\"command\":\"echo {CANARY}\"}}}}],\
          \"usage\":{{\"input_tokens\":2,\"output_tokens\":1}}}}}}\n"
     );
+    let summary = format!(
+        "{{\"type\":\"user\",\"timestamp\":\"2026-10-15T10:03:00.500Z\",\
+         \"isCompactSummary\":true,\"message\":{{\"role\":\"user\",\
+         \"content\":\"{CANARY} summary text\"}}}}\n"
+    );
     append(&w.file, &compact);
+    append(&w.file, &summary);
     append(&w.file, &cost);
     append(&w.file, &cache);
     append(&w.file, &tool);

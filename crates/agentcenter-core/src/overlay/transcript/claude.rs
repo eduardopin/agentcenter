@@ -135,6 +135,7 @@ fn compaction(meta: Option<CompactMeta>, u: &mut Usage) {
     let m = meta.unwrap_or_default();
     let pre = m.pre_tokens.unwrap_or(0);
     u.compact_pending = None;
+    u.compaction.boundaries_seen = u.compaction.boundaries_seen.saturating_add(1);
     u.compaction.manual_count = u
         .compaction
         .manual_count
@@ -146,7 +147,8 @@ fn compaction(meta: Option<CompactMeta>, u: &mut Usage) {
     u.compaction.last_trigger = match m.trigger.as_deref() {
         Some("manual") => Some(CompactionTrigger::Manual),
         Some("auto") => Some(CompactionTrigger::Auto),
-        _ => None,
+        Some(_) => Some(CompactionTrigger::Unknown),
+        None => None,
     };
     u.compaction.last_pre_tokens = pre;
     u.compaction.last_post_tokens = m.post_tokens.unwrap_or(0);

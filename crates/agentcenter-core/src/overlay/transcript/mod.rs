@@ -378,8 +378,7 @@ impl Usage {
         let mut compaction = self.compaction;
         compaction.total_refetches = self.tools.total_refetches();
         compaction.refetches_after_last_compact = self.tools.refetches_after_last_compact();
-        let compaction =
-            (compaction.manual_count + compaction.auto_count > 0).then_some(compaction);
+        let compaction = (compaction.boundaries_seen > 0).then_some(compaction);
         (self.requests > 0).then_some(Tokens {
             input: self.input,
             cache_write: self.cache_write,

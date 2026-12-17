@@ -10,7 +10,7 @@
 use super::{
     CacheWeights, Forecast, LOOP_REPEATS, Reason, Recommendation, Thresholds, cache_hit, ctx_pct,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Tamanho maximo de [`Cockpit::handoff_name`], em caracteres.
 pub const HANDOFF_NAME_MAX: usize = 120;
@@ -115,11 +115,28 @@ impl Loops {
 }
 
 /// Which side asked for a compaction: the user (`/compact`) or the agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompactionTrigger {
     Manual,
     Auto,
+    /// A trigger this build does not know, kept so a future snapshot still
+    /// deserializes instead of rejecting the whole file.
+    Unknown,
+}
+
+impl<'de> Deserialize<'de> for CompactionTrigger {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "manual" => Self::Manual,
+            "auto" => Self::Auto,
+            _ => Self::Unknown,
+        })
+    }
 }
 
 /// Metadata-only quality of the compactions in a Claude transcript.
@@ -131,6 +148,8 @@ pub enum CompactionTrigger {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompactionQuality {
+    /// Boundaries seen, whether or not the metadata or trigger was present.
+    pub boundaries_seen: u32,
     /// Boundaries whose trigger was `manual`.
     pub manual_count: u32,
     /// Boundaries whose trigger was `auto`.
@@ -142,7 +161,8 @@ pub struct CompactionQuality {
     pub last_post_tokens: u64,
     /// `durationMs` of the last boundary; 0 when absent.
     pub last_duration_ms: u64,
-    /// Trigger of the last boundary; `None` when absent or unknown.
+    /// Trigger of the last boundary; `None` when absent, `Unknown` when the
+    /// transcript named a trigger this build does not know.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_trigger: Option<CompactionTrigger>,
     /// Tokens the compactions dropped: the last `cumulativeDroppedTokens` the

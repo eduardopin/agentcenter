@@ -9,6 +9,7 @@ use agentcenter_core::overlay::Overlay;
 use agentcenter_core::overlay::SessionOverlay;
 use agentcenter_core::overlay::transcript::{Format, Transcripts};
 use agentcenter_core::{ProcRoot, Registry, Sampler, Snapshot};
+use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
@@ -26,6 +27,13 @@ fn boundary(trigger: &str, metadata: &str) -> String {
     format!(
         "{{\"type\":\"system\",\"subtype\":\"compact_boundary\",\
          \"compactMetadata\":{{\"trigger\":\"{trigger}\"{metadata}}}}}\n"
+    )
+}
+
+fn request(id: &str, ctx: u64) -> String {
+    format!(
+        "{{\"type\":\"assistant\",\"requestId\":\"r-{id}\",\"message\":{{\"model\":\"m\",\
+         \"usage\":{{\"input_tokens\":{ctx},\"output_tokens\":1}}}}}}\n"
     )
 }
 
@@ -62,6 +70,52 @@ fn boundaries_carry_pre_post_duration_and_trigger() {
         (700, 300, 120, Some(CompactionTrigger::Auto))
     );
     assert_eq!(q.cumulative_dropped_tokens, 900);
+}
+
+#[test]
+fn metadata_less_boundary_still_publishes_the_quality() {
+    let (_t, path) = write(&[
+        call("t1", "Bash", r#"{"command":"ls"}"#),
+        "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n".to_string(),
+        call("t2", "Bash", r#"{"command":"ls"}"#),
+        call("t3", "Read", r#"{"file":"a"}"#),
+    ]);
+    let u = Transcripts::read_file(&path, Format::Claude).unwrap();
+    let q = u
+        .tokens(Format::Claude)
+        .unwrap()
+        .compaction
+        .expect("a boundary publishes the quality even without metadata");
+    assert_eq!(q.boundaries_seen, 1);
+    assert_eq!((q.manual_count, q.auto_count), (0, 0));
+    assert_eq!(q.last_trigger, None);
+    assert_eq!(
+        (q.total_refetches, q.refetches_after_last_compact),
+        (1, 1),
+        "refetches after the boundary are still counted"
+    );
+}
+
+#[test]
+fn empty_and_unknown_boundary_metadata_publish_without_panicking() {
+    let (_t, path) = write(&[
+        call("t1", "Bash", r#"{"command":"ls"}"#),
+        "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\
+         \"compactMetadata\":{}}\n"
+            .to_string(),
+        boundary("scheduled", ",\"preTokens\":900,\"postTokens\":300"),
+        call("t2", "Read", r#"{"file":"a"}"#),
+    ]);
+    let u = Transcripts::read_file(&path, Format::Claude).unwrap();
+    let q = u
+        .tokens(Format::Claude)
+        .unwrap()
+        .compaction
+        .expect("quality");
+    assert_eq!(q.boundaries_seen, 2);
+    assert_eq!((q.manual_count, q.auto_count), (0, 0));
+    assert_eq!(q.last_trigger, Some(CompactionTrigger::Unknown));
+    assert_eq!((q.last_pre_tokens, q.last_post_tokens), (900, 300));
 }
 
 #[test]
@@ -103,6 +157,10 @@ fn summary_and_tool_arguments_never_reach_debug_or_json() {
              \"trigger\":\"auto\",\"preTokens\":1000,\"postTokens\":400,\
              \"summary\":\"{CANARY}\"}}}}\n"
         ),
+        format!(
+            "{{\"type\":\"user\",\"isCompactSummary\":true,\"message\":{{\
+             \"role\":\"user\",\"content\":\"{CANARY} summary text\"}}}}\n"
+        ),
         call("t1", "Bash", &format!(r#"{{"command":"echo {CANARY}"}}"#)),
     ]);
     let u = Transcripts::read_file(&path, Format::Claude).unwrap();
@@ -112,6 +170,16 @@ fn summary_and_tool_arguments_never_reach_debug_or_json() {
     assert!(!format!("{cockpit:?}").contains(CANARY));
     assert!(!serde_json::to_string(&cockpit).unwrap().contains(CANARY));
     assert_eq!(cockpit.compaction.unwrap().total_refetches, 0);
+
+    let root =
+        ProcRoot::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/proc/nested"));
+    let mut snap = Sampler::new(Registry::default()).tick(&root).unwrap();
+    snap.sessions[0].overlay = Some(SessionOverlay {
+        cockpit: Some(cockpit),
+        ..Default::default()
+    });
+    assert!(!format!("{snap:?}").contains(CANARY));
+    assert!(!serde_json::to_string(&snap).unwrap().contains(CANARY));
 }
 
 #[test]
@@ -120,6 +188,7 @@ fn snapshot_json_without_the_compaction_field_still_reads() {
         ProcRoot::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/proc/nested"));
     let mut snap = Sampler::new(Registry::default()).tick(&root).unwrap();
     let quality = CompactionQuality {
+        boundaries_seen: 3,
         manual_count: 2,
         auto_count: 1,
         last_pre_tokens: 900,
@@ -213,4 +282,74 @@ fn transcript_refresh_publishes_the_compaction_quality() {
     assert_eq!((q.auto_count, q.manual_count), (1, 0));
     assert_eq!((q.last_pre_tokens, q.last_post_tokens), (800, 200));
     assert_eq!((q.total_refetches, q.refetches_after_last_compact), (1, 1));
+}
+
+fn tick(tr: &Transcripts, session: &mut agentcenter_core::session::Session) {
+    tr.begin_tick();
+    let mut overlay = session.overlay.take().unwrap_or_default();
+    tr.enrich(session, &mut overlay);
+    session.overlay = Some(overlay);
+}
+
+fn quality(session: &agentcenter_core::session::Session) -> CompactionQuality {
+    session
+        .overlay
+        .as_ref()
+        .and_then(|o| o.cockpit.as_ref())
+        .and_then(|c| c.compaction)
+        .expect("compaction quality")
+}
+
+#[test]
+fn boundary_without_post_tokens_is_inferred_on_the_next_tick() {
+    let t = TempDir::new("ac-compaction-incremental").unwrap();
+    let root = t.path().join("claude");
+    let dir = root.join("-home-dev-app");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sid-1.jsonl");
+    std::fs::write(
+        &file,
+        [
+            call("t1", "Bash", r#"{"command":"ls"}"#),
+            boundary("auto", ",\"preTokens\":800"),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let roots = agentcenter_core::overlay::transcript::Roots {
+        claude: Some(root),
+        ..Default::default()
+    };
+    let fp = agentcenter_core::fixture::FakeProc::create(t.path().join("proc")).unwrap();
+    let mut session = agentcenter_core::session::Session::aggregate(
+        "claude".into(),
+        agentcenter_core::adapters::AgentRole::Agent,
+        7,
+        1,
+        Vec::new(),
+    );
+    session.cwd = Some("/home/dev/app".into());
+    session.overlay = Some(SessionOverlay {
+        agent_session_id: Some("sid-1".into()),
+        ..Default::default()
+    });
+    let tr = Transcripts::new(roots, fp.proc_root()).with_refresh(Duration::ZERO);
+
+    tick(&tr, &mut session);
+    let q = quality(&session);
+    assert_eq!(q.boundaries_seen, 1);
+    assert_eq!((q.last_pre_tokens, q.last_post_tokens), (800, 0));
+    assert_eq!(q.cumulative_dropped_tokens, 0);
+
+    let first = request("after", 300);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all(first.as_bytes())
+        .unwrap();
+    tick(&tr, &mut session);
+    let q = quality(&session);
+    assert_eq!(q.last_post_tokens, 300, "context of the first request");
+    assert_eq!(q.cumulative_dropped_tokens, 500, "800 - 300");
 }
