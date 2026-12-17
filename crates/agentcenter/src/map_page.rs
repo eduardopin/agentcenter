@@ -752,7 +752,7 @@ struct RenderKey {
     strips: bool,
     tier: Tier,
     shown: Shown,
-    height: HeightTier,
+    height_sp_bits: u64,
     empty: bool,
     idle_tokens: bool,
     texts: [String; 6],
@@ -1103,7 +1103,13 @@ impl Ui {
         }
     }
 
+    /// Queues the token map's input for the next [`Self::update`] flush.
+    pub fn queue_token_input(&self, input: TokenInput) {
+        self.pending.borrow_mut().token = Some(input);
+    }
+
     /// The token map's input for this tick, built from the spend tracker.
+    #[cfg(test)]
     pub fn set_token_input(&self, input: TokenInput) {
         self.pending.borrow_mut().token = Some(input);
         if !self.deferred() {
@@ -1425,7 +1431,7 @@ impl Ui {
             strips,
             tier,
             shown: self.shown.get(),
-            height: height_tier(self.height_sp.get()),
+            height_sp_bits: self.height_sp.get().to_bits(),
             empty,
             idle_tokens,
             texts: [
@@ -2146,6 +2152,27 @@ mod tests {
             page.widget().set_visible(true);
             settle();
             assert_eq!(fired.get(), 1, "one flush when the page is mapped again");
+        });
+    }
+
+    #[test]
+    fn a_height_sp_change_within_the_same_tier_still_fires_layout_callback() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let (page, _win) = presented(360);
+            page.set_height_sp(640.0);
+            settle();
+            let fired = layout_count(&page);
+            page.set_height_sp(582.0);
+            settle();
+            assert_eq!(
+                fired.get(),
+                1,
+                "same Short tier at new text scale still re-clamps"
+            );
+            page.set_height_sp(582.0);
+            settle();
+            assert_eq!(fired.get(), 1, "repeating the same height_sp fires nothing");
         });
     }
 }

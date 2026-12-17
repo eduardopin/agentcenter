@@ -1308,7 +1308,7 @@ fn feed_map(
 ) {
     #[cfg(test)]
     MAP_FEEDS.with(|f| f.set(f.get() + 1));
-    map.set_token_input(TokenInput::from_snapshot(snap, spend));
+    map.queue_token_input(TokenInput::from_snapshot(snap, spend));
     map.set_window_reclaim(ring.reclaim(Some(std::process::id())));
     map.update(snap, &Readout::of(snap));
 }

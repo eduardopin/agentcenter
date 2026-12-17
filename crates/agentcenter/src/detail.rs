@@ -2581,9 +2581,6 @@ mod tests {
         });
     }
 
-    /// The detail of the typical fixture's busiest session draws four
-    /// 10-minute timelines (axis, stall threshold) and one hatched bar per
-    /// process, largest memory first; the action menus only exist live.
     #[test]
     fn a_second_identical_history_draw_speaks_and_repaints_nothing() {
         gtk::test_synced(|| {
@@ -2634,6 +2631,9 @@ mod tests {
         });
     }
 
+    /// The detail of the typical fixture's busiest session draws four
+    /// 10-minute timelines (axis, stall threshold) and one hatched bar per
+    /// process, largest memory first; the action menus only exist live.
     #[test]
     fn detail_draws_four_timelines_and_process_bars_from_the_typical_fixture() {
         gtk::test_synced(|| {
