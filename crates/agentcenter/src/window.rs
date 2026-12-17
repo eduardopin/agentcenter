@@ -808,7 +808,13 @@ impl Window {
 
         let bar_endpoint = prefs
             .slm_endpoint()
-            .and_then(|value| Endpoint::parse(&value).ok());
+            .and_then(|value| match Endpoint::parse(&value) {
+                Ok(endpoint) => Some(endpoint),
+                Err(e) => {
+                    eprintln!("agentcenter: slm-endpoint ignored: {e}");
+                    None
+                }
+            });
         let bar_sessions = {
             let last = last.clone();
             Rc::new(move || {

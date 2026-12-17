@@ -210,6 +210,13 @@ impl CommandBar {
             let Some(bar) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            if bar
+                .window
+                .upgrade()
+                .is_some_and(|window| window.visible_dialog().is_some())
+            {
+                return glib::Propagation::Proceed;
+            }
             if key == gtk::gdk::Key::Escape && bar.widget.is_visible() {
                 bar.close(true);
                 return glib::Propagation::Stop;
@@ -238,6 +245,9 @@ impl CommandBar {
         let Some(window) = self.window.upgrade() else {
             return;
         };
+        if window.visible_dialog().is_some() {
+            return;
+        }
         if self.widget.is_visible() {
             self.entry.grab_focus();
             return;
@@ -360,11 +370,12 @@ impl CommandBar {
         if !runnable(&decision) {
             return;
         }
+        if decision.action == RouteAction::Reclaim {
+            self.close(false);
+            (self.hooks.reclaim)();
+            return;
+        }
         let Some(pid) = decision.target_pid else {
-            if decision.action == RouteAction::Reclaim {
-                self.close(false);
-                (self.hooks.reclaim)();
-            }
             return;
         };
         let mutation = match decision.action {

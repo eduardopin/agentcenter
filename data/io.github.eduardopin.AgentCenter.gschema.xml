@@ -52,7 +52,7 @@
     <key name="slm-endpoint" type="s">
       <default>''</default>
       <summary>Loopback endpoint of the command bar's local model</summary>
-      <description>An http://127.0.0.1:PORT address of the local router model behind Ctrl+K. Empty keeps the command bar on deterministic rules and never opens a connection. The AGENTCENTER_SLM_ENDPOINT environment variable overrides it for one run.</description>
+      <description>An http://127.0.0.1:PORT address of the local router model behind Ctrl+K. Empty keeps the command bar on deterministic rules and never opens a connection. The AGENTCENTER_SLM_ENDPOINT environment variable overrides it for one run. A change to this setting applies on the next start.</description>
     </key>
     <key name="slm-read-pane-text" type="b">
       <default>false</default>

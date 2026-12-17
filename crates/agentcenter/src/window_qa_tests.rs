@@ -3594,11 +3594,13 @@ fn loopback_endpoint(port: u16) -> Endpoint {
 }
 
 /// Presses Escape on the window's own key controller, the one the bar handles
-/// while it is open.
+/// while it is open. The window's shortcut controller also answers `key-pressed`
+/// and would mask the bar's answer, so only the plain key controllers are asked.
 fn press_bar_escape(window: &Window) -> bool {
     let controllers = window.window.observe_controllers();
     (0..controllers.n_items())
         .filter_map(|i| controllers.item(i))
+        .filter(|c| c.downcast_ref::<gtk::ShortcutController>().is_none())
         .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
         .any(|keys| {
             keys.emit_by_name::<bool>(
@@ -3677,6 +3679,98 @@ fn a_handoff_of_the_fullest_session_routes_by_rules_without_a_model() {
             "the highest-context session of the fixture"
         );
         assert!(window.command_bar.run_sensitive(), "a valid target runs");
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn a_reclaim_command_closes_the_bar_and_opens_the_reclaim_page() {
+    gtk::test_synced(|| {
+        let snap = tipico();
+        let window = open("io.agentcenter.CmdBarReclaimQA", 1280, 800, &snap);
+        window.command_bar.set_endpoint(None);
+        gtk::prelude::WidgetExt::activate_action(&window.window, "win.command-bar", None)
+            .expect("open the bar");
+        settle();
+        window.command_bar.set_command("reclaim the idle session");
+        settle();
+        assert_eq!(window.command_bar.source_text(), "rules");
+        assert_eq!(
+            window.command_bar.action_text(),
+            "Reclaim idle sessions",
+            "the rule resolves the idlest session, so the route carries a pid"
+        );
+        assert!(window.command_bar.run_sensitive(), "Reclaim runs");
+        window.command_bar.click_run();
+        settle();
+        assert!(!window.command_bar.is_open(), "the bar closed on dispatch");
+        assert_eq!(
+            window.view.visible_child_name().as_deref(),
+            Some(VIEW_RECLAIM),
+            "Run on a Reclaim route opens the Reclaim page"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn an_open_dialog_keeps_ctrl_k_and_escape_to_itself() {
+    gtk::test_synced(|| {
+        let window = open("io.agentcenter.CmdBarDialogQA", 1280, 800, &tipico());
+        let first = adw::AlertDialog::builder().heading("Busy").build();
+        first.present(Some(&window.window));
+        settle();
+        assert!(window.window.visible_dialog().is_some(), "a dialog is open");
+        gtk::prelude::WidgetExt::activate_action(&window.window, "win.command-bar", None)
+            .expect("activate Ctrl+K");
+        settle();
+        assert!(
+            !window.command_bar.is_open(),
+            "Ctrl+K does not open the bar over a dialog"
+        );
+        first.close();
+        settle();
+        assert!(
+            window.window.visible_dialog().is_none(),
+            "the dialog closed"
+        );
+
+        gtk::prelude::WidgetExt::activate_action(&window.window, "win.command-bar", None)
+            .expect("open the bar");
+        settle();
+        assert!(
+            window.command_bar.is_open(),
+            "the bar opens on a clear window"
+        );
+        let second = adw::AlertDialog::builder().heading("Confirm").build();
+        second.present(Some(&window.window));
+        settle();
+        assert!(
+            window.window.visible_dialog().is_some(),
+            "a dialog opened over the bar"
+        );
+        assert!(
+            !press_bar_escape(&window),
+            "Escape is left to the dialog instead of being eaten by the bar"
+        );
+        assert!(
+            window.command_bar.is_open(),
+            "the bar stays behind the dialog"
+        );
+        assert!(
+            window.window.visible_dialog().is_some(),
+            "the dialog is still the one on top"
+        );
+        second.close();
+        settle();
+        assert!(
+            press_bar_escape(&window),
+            "Escape reaches the bar again once the dialog is gone"
+        );
+        settle();
+        assert!(!window.command_bar.is_open(), "the bar closes on Escape");
         window.window.close();
         settle();
     });
