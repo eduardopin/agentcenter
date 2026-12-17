@@ -203,15 +203,20 @@ struct OpenSubagent {
 ///
 /// Only timestamps and counters enter here: prompt text, answers, hook output
 /// and subagent prompts never do. The request ring keeps the last
-/// [`IDLE_REQUEST_RING`] timestamps of requests made after the last human
-/// prompt; a prompt resets it, so a rate can never straddle two turns.
+/// [`IDLE_REQUEST_RING`] timestamps of requests made while no human turn was
+/// open; a prompt resets it, and a reply of the open turn stays out of it, so
+/// a rate can never straddle two turns or bill a human tool loop as idle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdleSignals {
     /// Timestamp of the last human prompt, ms since the epoch.
     pub last_user_prompt_ms: Option<u64>,
     /// Requests counted after the last human prompt (saturating).
     pub requests_since_user_prompt: u32,
-    /// Ring of the last request timestamps after that prompt.
+    /// A human turn is open: a prompt arrived and no reply, turn-duration line
+    /// or background signal has closed it yet. Requests of an open turn are
+    /// the human's own replies, not background spend.
+    turn_open: bool,
+    /// Ring of the last request timestamps recorded while no turn was open.
     request_times: [u64; IDLE_REQUEST_RING],
     /// Valid entries in `request_times`.
     request_len: u32,
@@ -241,6 +246,7 @@ impl Default for IdleSignals {
         Self {
             last_user_prompt_ms: None,
             requests_since_user_prompt: 0,
+            turn_open: false,
             request_times: [0; IDLE_REQUEST_RING],
             request_len: 0,
             request_next: 0,
@@ -262,16 +268,27 @@ impl IdleSignals {
     pub fn prompt(&mut self, at_ms: u64) {
         self.last_user_prompt_ms = Some(at_ms);
         self.requests_since_user_prompt = 0;
+        self.turn_open = true;
         self.request_len = 0;
         self.request_next = 0;
         self.pending_stop_hook = false;
         self.pending_stop_hook_ms = None;
     }
 
+    /// A reply, a turn-duration line, a task notification, a scheduled fire or
+    /// a confirmed Stop-hook continuation closed the human turn.
+    pub(crate) fn turn_end(&mut self) {
+        self.turn_open = false;
+    }
+
     /// A counted request at `at_ms`; a request without a timestamp still
-    /// counts, it only stays out of the rate.
+    /// counts, it only stays out of the rate. A request of an open human turn
+    /// is that turn's own reply and never enters the background ring.
     pub fn request(&mut self, at_ms: Option<u64>) {
         self.requests_since_user_prompt = self.requests_since_user_prompt.saturating_add(1);
+        if self.turn_open {
+            return;
+        }
         let Some(at) = at_ms else {
             return;
         };
@@ -289,6 +306,7 @@ impl IdleSignals {
         if let Some(at) = at_ms {
             self.last_scheduled_fire_ms = Some(at);
         }
+        self.turn_end();
     }
 
     /// A Stop-hook continuation at `at_ms`.
@@ -299,6 +317,7 @@ impl IdleSignals {
         }
         self.pending_stop_hook = false;
         self.pending_stop_hook_ms = None;
+        self.turn_end();
     }
 
     /// A Stop-hook summary that produced output at `at_ms`: it counts only if
@@ -306,6 +325,7 @@ impl IdleSignals {
     pub fn stop_hook_pending(&mut self, at_ms: Option<u64>) {
         self.pending_stop_hook = true;
         self.pending_stop_hook_ms = at_ms;
+        self.turn_end();
     }
 
     /// The assistant request a pending Stop-hook summary may have caused.
@@ -434,10 +454,11 @@ impl IdleSignals {
                 reasons.push(IdleBillingReason::StopHookContinuation);
             }
         }
-        let requests_per_min = if human_recent || recent == 0 || window_ms == 0 {
+        let effective_window_ms = window_ms.max(60_000);
+        let requests_per_min = if human_recent || recent == 0 {
             0.0
         } else {
-            recent as f64 * 60_000.0 / window_ms as f64
+            recent as f64 * 60_000.0 / effective_window_ms as f64
         };
         Some(IdleBilling {
             active: !reasons.is_empty(),
@@ -763,6 +784,32 @@ pub fn clean_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_just_past_the_quiet_threshold_never_spikes_the_rate() {
+        let mut idle = IdleSignals::default();
+        idle.prompt(0);
+        idle.turn_end();
+        idle.request(Some(120_200));
+        let billing = idle.billing(120_500).expect("signals observed");
+        assert!(billing.requests_per_min <= 1.0);
+    }
+
+    #[test]
+    fn an_open_turn_keeps_its_replies_out_of_the_background_ring() {
+        let mut idle = IdleSignals::default();
+        idle.prompt(0);
+        idle.request(Some(30_000));
+        idle.request(Some(90_000));
+        let billing = idle.billing(190_000).expect("signals observed");
+        assert!(!billing.active);
+        assert_eq!(billing.requests_since_user_prompt, 2);
+        idle.turn_end();
+        idle.request(Some(200_000));
+        let billing = idle.billing(240_000).expect("signals observed");
+        assert!(billing.active);
+        assert_eq!(billing.reasons, vec![IdleBillingReason::BackgroundRequests]);
+    }
 
     #[test]
     fn clean_name_drops_ansi_and_control_and_caps_length() {

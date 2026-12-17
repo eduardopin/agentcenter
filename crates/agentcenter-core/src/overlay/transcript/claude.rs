@@ -111,6 +111,8 @@ struct Message {
     usage: Option<Tokens>,
     #[serde(default, deserialize_with = "content")]
     content: Vec<Block>,
+    #[serde(rename = "stop_reason", default, deserialize_with = "lenient::string")]
+    stop_reason: Option<String>,
 }
 
 /// A non-object block of `content`: skipped, as in [`lenient::list`].
@@ -376,7 +378,8 @@ enum StopHookSignal {
 /// A normal turn end carries a `stop_hook_summary` with no output and no
 /// block, so it is not a continuation: only an explicit continuation, a Stop
 /// hook that blocked the stop, or a summary with output that a later assistant
-/// request follows counts.
+/// request follows counts. A prevented continuation is the hook halting Claude
+/// with `continue: false`, so it is not a continuation at all.
 fn stop_hook_signal(d: &Line) -> StopHookSignal {
     if d.kind.as_deref() == Some("system") && d.subtype.as_deref() == Some("stop_hook_continuation")
     {
@@ -388,7 +391,10 @@ fn stop_hook_signal(d: &Line) -> StopHookSignal {
     if !stop_event {
         return StopHookSignal::None;
     }
-    if d.prevented_continuation || d.decision.as_deref() == Some("block") {
+    if d.prevented_continuation {
+        return StopHookSignal::None;
+    }
+    if d.decision.as_deref() == Some("block") {
         return StopHookSignal::Immediate;
     }
     if d.has_output {
@@ -396,6 +402,16 @@ fn stop_hook_signal(d: &Line) -> StopHookSignal {
     } else {
         StopHookSignal::None
     }
+}
+
+/// Whether an assistant reply closes the human turn: a terminal stop reason,
+/// or no `stop_reason` at all (an older or partial line). A `tool_use` stop
+/// keeps the turn open, since the tool loop is still the human's turn.
+fn turn_closing(stop: Option<&str>) -> bool {
+    matches!(
+        stop,
+        None | Some("end_turn") | Some("stop_sequence") | Some("max_tokens")
+    )
 }
 
 /// A `user` line that is an actual human prompt: not metadata, not a compact
@@ -428,6 +444,14 @@ pub fn feed(line: &[u8], u: &mut Usage) {
     let at = u.set_timestamp(d.timestamp.as_deref());
     if scheduled_fire(&d) {
         u.idle.scheduled_fire(at);
+    }
+    if d.kind.as_deref() == Some("system")
+        && matches!(
+            d.subtype.as_deref(),
+            Some("turn_duration") | Some("stop_hook_summary")
+        )
+    {
+        u.idle.turn_end();
     }
     match stop_hook_signal(&d) {
         StopHookSignal::Immediate => u.idle.stop_hook(at),
@@ -465,6 +489,9 @@ pub fn feed(line: &[u8], u: &mut Usage) {
                 u.idle.prompt(at);
             }
             for b in &m.content {
+                if b.kind.as_deref() == Some("task_notification") || b.task_notification {
+                    u.idle.turn_end();
+                }
                 if b.kind.as_deref() == Some("tool_result")
                     && let Some(id) = b.tool_use_id
                 {
@@ -537,6 +564,9 @@ pub fn feed(line: &[u8], u: &mut Usage) {
                     .saturating_add(pre.saturating_sub(ctx));
             }
         }
+    }
+    if turn_closing(m.stop_reason.as_deref()) {
+        u.idle.turn_end();
     }
 }
 

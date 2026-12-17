@@ -29,7 +29,9 @@
 use agentcenter_core::cockpit::{Cockpit, Loops, Reason, Recommendation, Thresholds};
 use agentcenter_core::fixture::{FakeProc, FakeProcess, TempDir};
 use agentcenter_core::overlay::claude_state::ClaudeState;
-use agentcenter_core::overlay::transcript::{Format, READ_BUDGET, Roots, Transcripts};
+use agentcenter_core::overlay::transcript::{
+    Format, READ_BUDGET, Roots, Transcripts, civil_from_days,
+};
 use agentcenter_core::overlay::{self, HerdrOverlay, Overlay, OverlayStatus, SessionOverlay};
 use agentcenter_core::session::Session;
 use agentcenter_core::summary::session_state;
@@ -576,9 +578,20 @@ fn transcript_idle_signals_never_reach_the_snapshot() {
          \"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n"
             .to_string(),
         format!(
-            "{{\"type\":\"assistant\",\
+            "{{\"type\":\"assistant\",\"timestamp\":\"2026-10-15T10:07:00.000Z\",\
              \"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"agent-canary\",\
              \"name\":\"Agent\",\"input\":{{\"prompt\":\"{CANARY}\"}}}}]}}}}\n"
+        ),
+        format!(
+            "{{\"type\":\"user\",\"timestamp\":\"2026-10-15T10:07:20.000Z\",\
+             \"message\":{{\"content\":[{{\"type\":\"tool_result\",\
+             \"tool_use_id\":\"agent-canary\",\"content\":\"{CANARY}\"}}]}}}}\n"
+        ),
+        format!(
+            "{{\"type\":\"assistant\",\"timestamp\":\"{}\",\
+             \"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"agent-live\",\
+             \"name\":\"Agent\",\"input\":{{\"prompt\":\"{CANARY}\"}}}}]}}}}\n",
+            iso(now_ms().saturating_sub(60_000))
         ),
         format!(
             "{{\"type\":\"user\",\"timestamp\":\"2026-10-15T10:07:30.000Z\",\
@@ -670,6 +683,24 @@ fn append(path: &Path, s: &str) {
         .unwrap()
         .write_all(s.as_bytes())
         .unwrap();
+}
+
+/// `ms` since the epoch as the ISO timestamp a transcript uses.
+fn iso(ms: u64) -> String {
+    let secs = ms / 1_000;
+    let millis = ms % 1_000;
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    let (h, mi, s) = (rem / 3_600, (rem % 3_600) / 60, rem % 60);
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{millis:03}Z")
+}
+
+/// Now in ms since the epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 #[test]

@@ -43,6 +43,16 @@ fn assistant(id: &str, at: u64) -> String {
     )
 }
 
+fn assistant_stop(id: &str, at: u64, stop: &str) -> String {
+    format!(
+        "{{\"type\":\"assistant\",\"timestamp\":\"{}\",\"requestId\":\"{id}\",\
+         \"message\":{{\"model\":\"m\",\"content\":[{{\"type\":\"text\",\"text\":\"x\"}}],\
+         \"stop_reason\":\"{stop}\",\
+         \"usage\":{{\"input_tokens\":10,\"output_tokens\":1}}}}}}\n",
+        iso(at)
+    )
+}
+
 fn synthetic(id: &str, at: u64) -> String {
     format!(
         "{{\"type\":\"assistant\",\"timestamp\":\"{}\",\"requestId\":\"{id}\",\
@@ -73,6 +83,15 @@ fn stop_hook_pending(at: u64, output: &str) -> String {
     format!(
         "{{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\
          \"timestamp\":\"{}\",\"hookEvent\":\"Stop\",\"preventedContinuation\":false,\
+         \"hasOutput\":true,\"output\":\"{output}\"}}\n",
+        iso(at)
+    )
+}
+
+fn stop_hook_prevented(at: u64, output: &str) -> String {
+    format!(
+        "{{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\
+         \"timestamp\":\"{}\",\"hookEvent\":\"Stop\",\"preventedContinuation\":true,\
          \"hasOutput\":true,\"output\":\"{output}\"}}\n",
         iso(at)
     )
@@ -138,6 +157,7 @@ fn read(lines: &[String]) -> agentcenter_core::overlay::transcript::Usage {
 fn background_requests_are_billing_without_a_recent_prompt() {
     let u = read(&[
         user_prompt(T0, "canary prompt"),
+        assistant_stop("r0", T0 + 10_000, "end_turn"),
         assistant("r1", T0 + 5 * MIN),
         assistant("r2", T0 + 6 * MIN),
         assistant("r3", T0 + 7 * MIN),
@@ -146,10 +166,26 @@ fn background_requests_are_billing_without_a_recent_prompt() {
     let billing = u.idle.billing(now).expect("signals observed");
     assert!(billing.active);
     assert_eq!(billing.since_last_user_prompt_ms, Some(8 * MIN));
-    assert_eq!(billing.requests_since_user_prompt, 3);
+    assert_eq!(billing.requests_since_user_prompt, 4);
     assert!((billing.requests_per_min - 0.6).abs() < 1e-9);
     assert!(billing.requests_per_min.is_finite());
     assert_eq!(billing.reasons, vec![IdleBillingReason::BackgroundRequests]);
+}
+
+#[test]
+fn an_open_tool_loop_turn_is_not_background_spend() {
+    let u = read(&[
+        user_prompt(T0, "canary prompt"),
+        assistant_stop("r1", T0 + 30_000, "tool_use"),
+        assistant_stop("r2", T0 + 90_000, "tool_use"),
+        assistant_stop("r3", T0 + 150_000, "tool_use"),
+        assistant_stop("r4", T0 + 180_000, "tool_use"),
+    ]);
+    let billing = u.idle.billing(T0 + 190_000).expect("signals observed");
+    assert!(!billing.active);
+    assert!(billing.reasons.is_empty());
+    assert_eq!(billing.requests_per_min, 0.0);
+    assert_eq!(billing.requests_since_user_prompt, 4);
 }
 
 #[test]
@@ -304,15 +340,66 @@ fn stop_hook_continuations_are_counted_and_report_their_signal() {
             IdleBillingReason::StopHookContinuation
         ]
     );
+}
 
+#[test]
+fn a_prevented_continuation_is_a_halt_not_a_continuation() {
     let prevented = read(&[
         user_prompt(T0, "canary prompt"),
-        "{\"type\":\"system\",\"hookEvent\":\"Stop\",\
-         \"preventedContinuation\":true,\"hasOutput\":false}\n"
-            .to_string(),
+        stop_hook_prevented(T0 + 10 * MIN, "canary hook output"),
+        assistant("r1", T0 + 10 * MIN + 500),
     ]);
-    let billing = prevented.idle.billing(T0 + 10 * MIN).unwrap();
+    let billing = prevented.idle.billing(T0 + 10 * MIN + 1_000).unwrap();
+    assert_eq!(billing.stop_hook_continuations, 0);
+    assert_eq!(billing.reasons, vec![IdleBillingReason::BackgroundRequests]);
+
+    let explicit = read(&[
+        user_prompt(T0, "canary prompt"),
+        format!(
+            "{{\"type\":\"system\",\"subtype\":\"stop_hook_continuation\",\
+             \"timestamp\":\"{}\",\"hookEvent\":\"Stop\",\"preventedContinuation\":false}}\n",
+            iso(T0 + 10 * MIN)
+        ),
+    ]);
+    let billing = explicit.idle.billing(T0 + 10 * MIN + 1_000).unwrap();
     assert_eq!(billing.stop_hook_continuations, 1);
+    assert!(
+        billing
+            .reasons
+            .contains(&IdleBillingReason::StopHookContinuation)
+    );
+
+    let blocked = read(&[
+        user_prompt(T0, "canary prompt"),
+        format!(
+            "{{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\
+             \"timestamp\":\"{}\",\"hookEvent\":\"Stop\",\"preventedContinuation\":false,\
+             \"decision\":\"block\",\"hasOutput\":false}}\n",
+            iso(T0 + 10 * MIN)
+        ),
+    ]);
+    let billing = blocked.idle.billing(T0 + 10 * MIN + 1_000).unwrap();
+    assert_eq!(billing.stop_hook_continuations, 1);
+    assert!(
+        billing
+            .reasons
+            .contains(&IdleBillingReason::StopHookContinuation)
+    );
+
+    let confirmed = read(&[
+        user_prompt(T0, "canary prompt"),
+        stop_hook_pending(T0 + 10 * MIN, "canary hook output"),
+        assistant("r1", T0 + 10 * MIN + 500),
+    ]);
+    let billing = confirmed.idle.billing(T0 + 10 * MIN + 1_000).unwrap();
+    assert_eq!(billing.stop_hook_continuations, 1);
+
+    let unconfirmed = read(&[
+        user_prompt(T0, "canary prompt"),
+        stop_hook_pending(T0 + 10 * MIN, "canary hook output"),
+    ]);
+    let billing = unconfirmed.idle.billing(T0 + 11 * MIN).unwrap();
+    assert_eq!(billing.stop_hook_continuations, 0);
 }
 
 #[test]
