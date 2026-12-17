@@ -3035,3 +3035,343 @@ fn at_360_and_text_scale_1_5_handoff_due_chip_is_not_clipped_and_row_grows_at_mo
         settle();
     });
 }
+
+fn session_rack(window: &Window) -> gtk::Widget {
+    descendants(window.window.upcast_ref())
+        .into_iter()
+        .find(|w| w.has_css_class("session-rack"))
+        .expect("the session rack")
+}
+
+fn within(w: &gtk::Widget, region: &gtk::Widget) -> bool {
+    w == region || w.is_ancestor(region)
+}
+
+/// The Tab ring from the window: every stop, until the first one repeats.
+fn tab_cycle(window: &Window, direction: gtk::DirectionType) -> Vec<gtk::Widget> {
+    gtk::prelude::GtkWindowExt::set_focus(&window.window, gtk::Widget::NONE);
+    window.window.set_focus_visible(true);
+    let mut stops: Vec<gtk::Widget> = Vec::new();
+    for _ in 0..600 {
+        assert!(
+            window.window.child_focus(direction),
+            "Tab always lands on a widget"
+        );
+        let focus = gtk::prelude::GtkWindowExt::focus(&window.window).expect("a focused widget");
+        if stops.first() == Some(&focus) {
+            return stops;
+        }
+        assert!(
+            !stops.contains(&focus),
+            "focus reaches the same widget twice before the ring closes"
+        );
+        stops.push(focus);
+    }
+    panic!("the Tab ring does not close in 600 stops");
+}
+
+/// The Tab ring reaches `region` and leaves it again: no container or custom
+/// widget keeps the focus for itself.
+fn tab_reaches_and_leaves(stops: &[gtk::Widget], region: &gtk::Widget, name: &str) {
+    let at = stops
+        .iter()
+        .position(|w| within(w, region))
+        .unwrap_or_else(|| panic!("{name} is in the Tab ring"));
+    let leaves = stops
+        .iter()
+        .cycle()
+        .skip(at + 1)
+        .take(stops.len())
+        .any(|w| !within(w, region));
+    assert!(leaves, "Tab leaves {name}");
+}
+
+/// The Escape shortcuts the window itself and the pages under it bind.
+fn escape_shortcuts(
+    window: &Window,
+) -> Vec<(gtk::ShortcutAction, gtk::Widget, Option<gtk::glib::Variant>)> {
+    let mut out = Vec::new();
+    for w in descendants(window.window.upcast_ref()) {
+        let controllers = w.observe_controllers();
+        for i in 0..controllers.n_items() {
+            let Some(c) = controllers
+                .item(i)
+                .and_downcast::<gtk::ShortcutController>()
+            else {
+                continue;
+            };
+            for j in 0..c.n_items() {
+                let Some(s) = c.item(j).and_downcast::<gtk::Shortcut>() else {
+                    continue;
+                };
+                let escape = s
+                    .trigger()
+                    .is_some_and(|t| t.to_string().to_lowercase().contains("scape"));
+                let (Some(action), true) = (s.action(), escape) else {
+                    continue;
+                };
+                out.push((action, w.clone(), s.arguments()));
+            }
+        }
+    }
+    out
+}
+
+/// Activates the Escape binding, as the key would. `true` when one of them
+/// took the key.
+fn press_escape(window: &Window) -> bool {
+    use gtk::prelude::ShortcutActionExt;
+    for (action, target, args) in escape_shortcuts(window) {
+        if action.activate(gtk::ShortcutActionFlags::EXCLUSIVE, &target, args.as_ref()) {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn tab_order_walks_header_strips_maps_and_list_without_a_trap() {
+    gtk::test_synced(|| {
+        let window = open("io.agentcenter.TabRingQA", 1280, 800, &tipico());
+        let stops = tab_cycle(&window, gtk::DirectionType::TabForward);
+        assert!(stops.len() >= 8, "the ring has {} stops", stops.len());
+        assert!(
+            stops.iter().all(|w| w.is_mapped()),
+            "a hidden page or an unmapped widget is never a Tab stop"
+        );
+        let header = window_header(&window).upcast::<gtk::Widget>();
+        let strip = window.strip.widget.clone().upcast::<gtk::Widget>();
+        let maps = window.map.widget().clone().upcast::<gtk::Widget>();
+        let list = session_rack(&window);
+        for (name, region) in [
+            ("header", &header),
+            ("strip", &strip),
+            ("maps", &maps),
+            ("list", &list),
+        ] {
+            tab_reaches_and_leaves(&stops, region, name);
+        }
+        let backward = tab_cycle(&window, gtk::DirectionType::TabBackward);
+        assert_eq!(
+            backward.len(),
+            stops.len(),
+            "Shift+Tab visits the same ring"
+        );
+        assert_eq!(
+            Some(&backward[0]),
+            stops.last(),
+            "Shift+Tab starts at the last stop"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn tab_order_reaches_the_open_detail_and_returns_to_the_list() {
+    gtk::test_synced(|| {
+        let snap = tipico();
+        let window = open("io.agentcenter.TabDetailQA", 840, 700, &snap);
+        assert!(window.narrow.get());
+        assert!(window.list.select_pid(busiest_pid(&snap)));
+        window.list.focus_selected();
+        session_rack(&window).emit_by_name::<()>("activate", &[&0_u32]);
+        settle();
+        assert!(window.split.shows_content());
+        let detail = window.detail.toolbar.clone().upcast::<gtk::Widget>();
+        let list = session_rack(&window);
+        let stops = tab_cycle(&window, gtk::DirectionType::TabForward);
+        assert!(
+            stops.iter().all(|w| within(w, &detail)),
+            "the pushed detail is the only page in the ring"
+        );
+        assert!(
+            stops.iter().all(|w| !within(w, &list)),
+            "the list behind the pushed page is out of the Tab ring"
+        );
+        assert!(
+            stops.len() >= 4,
+            "the ring walks the detail's controls, not one widget: {}",
+            stops.len()
+        );
+        assert!(press_escape(&window), "Esc is bound");
+        settle();
+        assert!(!window.split.shows_content(), "Esc closes the detail");
+        let after = tab_cycle(&window, gtk::DirectionType::TabForward);
+        tab_reaches_and_leaves(&after, &list, "the list after Esc");
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn tab_order_walks_the_wide_detail_and_the_list_without_a_trap() {
+    gtk::test_synced(|| {
+        let snap = tipico();
+        let window = open("io.agentcenter.TabWideDetailQA", 1280, 800, &snap);
+        assert!(!window.narrow.get());
+        assert!(window.list.select_pid(busiest_pid(&snap)));
+        window.list.focus_selected();
+        session_rack(&window).emit_by_name::<()>("activate", &[&0_u32]);
+        settle();
+        assert_eq!(
+            content_stack(&window).visible_child_name().as_deref(),
+            Some("detail")
+        );
+        let detail = window.detail.toolbar.clone().upcast::<gtk::Widget>();
+        let list = session_rack(&window);
+        let maps = window.map.widget().clone().upcast::<gtk::Widget>();
+        let stops = tab_cycle(&window, gtk::DirectionType::TabForward);
+        tab_reaches_and_leaves(&stops, &detail, "the detail");
+        tab_reaches_and_leaves(&stops, &list, "the list below it");
+        assert!(
+            stops.iter().all(|w| !within(w, &maps)),
+            "the maps the detail replaced are out of the Tab ring"
+        );
+        let backward = tab_cycle(&window, gtk::DirectionType::TabBackward);
+        tab_reaches_and_leaves(&backward, &detail, "the detail, backwards");
+        tab_reaches_and_leaves(&backward, &list, "the list, backwards");
+        window.window.close();
+        settle();
+    });
+}
+
+/// A recorded snapshot with one explicitly identified herdr pane and the one
+/// herdr server, which is what the terminal focus action needs.
+fn herdr_fixture() -> Snapshot {
+    let mut snap = tipico();
+    let target = snap.sessions[0].clone();
+    snap.sessions[0].agent = "pi".into();
+    snap.sessions[0].starttime = Some(1);
+    snap.sessions[0].overlay = Some(agentcenter_core::overlay::SessionOverlay {
+        agent_session_id: Some("pi-session".into()),
+        herdr: Some(agentcenter_core::overlay::HerdrOverlay {
+            workspace_id: Some("w1".into()),
+            tab_id: Some("w1:t1".into()),
+            pane_id: Some("w1:p1".into()),
+            title: target.overlay.as_ref().and_then(|o| o.name.clone()),
+            status: Some("idle".into()),
+        }),
+        ..Default::default()
+    });
+    let mut server = target;
+    server.pid = snap.sessions[0].pid.wrapping_add(1);
+    server.agent = "herdr".into();
+    server.cmdline = Some("herdr server".into());
+    server.starttime = Some(2);
+    server.overlay = None;
+    snap.sessions.push(server);
+    snap
+}
+
+#[test]
+fn async_action_returns_window_focus_to_the_control_that_started_it() {
+    gtk::test_synced(|| {
+        adw::init().expect("isolated Broadway display required");
+        let app = adw::Application::builder()
+            .application_id("io.agentcenter.AsyncFocusQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let snap = herdr_fixture();
+        let pid = snap.sessions[0].pid;
+        let window = Window::new(&app, true, &Prefs::from_source(None, None), |_| {});
+        window.window.set_default_size(1280, 800);
+        window.apply(Ok(Frame {
+            snapshot: Arc::new(snap.clone()),
+            history: None,
+        }));
+        window.window.present();
+        assert!(settle_until(|| window.list.select_pid(pid)));
+        settle();
+        let button = descendants(window.detail.toolbar.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.label().as_deref() == Some("Focus terminal"))
+            .expect("the terminal focus control");
+        assert!(
+            settle_until(|| button.is_sensitive()),
+            "the pinned pane enables the control"
+        );
+        assert!(button.grab_focus());
+        button.emit_clicked();
+        assert!(!button.is_sensitive(), "the read runs off the GTK thread");
+        window.apply(Ok(Frame {
+            snapshot: Arc::new(snap),
+            history: None,
+        }));
+        assert!(
+            settle_until(|| {
+                button.is_sensitive()
+                    && gtk::prelude::GtkWindowExt::focus(&window.window)
+                        == Some(button.clone().upcast::<gtk::Widget>())
+            }),
+            "window focus returns to the control that started the action"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn escape_from_the_open_detail_returns_to_the_session_row() {
+    for (id, width) in [
+        ("io.agentcenter.EscRowWideQA", 1280),
+        ("io.agentcenter.EscRowNarrowQA", 840),
+    ] {
+        gtk::test_synced(move || {
+            let snap = tipico();
+            let window = open(id, width, 700, &snap);
+            let pid = busiest_pid(&snap);
+            assert!(window.list.select_pid(pid));
+            window.list.focus_selected();
+            session_rack(&window).emit_by_name::<()>("activate", &[&0_u32]);
+            settle();
+            assert!(window.detail.toolbar.is_mapped(), "the detail is open");
+            window.window.set_focus_visible(true);
+            settle();
+            assert!(press_escape(&window), "Esc is bound");
+            settle();
+            assert_eq!(
+                content_stack(&window).visible_child_name().as_deref(),
+                Some("overview"),
+                "the detail closes with Esc"
+            );
+            if window.narrow.get() {
+                assert!(!window.split.shows_content(), "the pushed page pops");
+            }
+            assert_eq!(
+                window.detail.shown_pid(),
+                Some(pid),
+                "the selection is preserved"
+            );
+            let focus = gtk::prelude::GtkWindowExt::focus(&window.window)
+                .expect("focus lands on the row, never on None");
+            assert!(focus_is_on_a_list_row(&window), "focus returns to the row");
+            assert!(
+                focus.state_flags().contains(gtk::StateFlags::FOCUS_VISIBLE),
+                "the row keeps the visible keyboard ring"
+            );
+            window.window.close();
+            settle();
+        });
+    }
+}
+
+#[test]
+fn focused_rows_and_async_controls_have_a_visible_ring() {
+    for rule in [
+        "listview.session-rack > row:focus-visible",
+        ".session-detail .detail-title:focus-visible",
+        ".session-detail .detail-controls button:focus-visible",
+    ] {
+        assert!(
+            crate::app::STYLESHEET.contains(rule),
+            "{rule} keeps the keyboard ring"
+        );
+    }
+    assert!(
+        crate::app::STYLESHEET.contains("var(--ac-mark-focus)"),
+        "the ring uses the focus token"
+    );
+}

@@ -94,6 +94,18 @@ procbar.mux > hatch {
   font-size: 12px;
   color: var(--ac-text-secondary);
 }
+/* Keyboard focus: the title row is the container an async action falls back
+ * to when its control cannot come back; buttons in the face and the session
+ * controls keep the same solid ring the list rows use. */
+.session-detail .detail-title:focus-visible,
+.session-detail .detail-face button:focus-visible,
+.session-detail .detail-controls button:focus-visible {
+  outline: 2px solid var(--ac-mark-focus);
+  outline-offset: -2px;
+}
+.session-detail .detail-title:focus-visible {
+  border-radius: var(--ac-radius-rule);
+}
 .session-detail .detail-more {
   margin-top: var(--ac-space-1);
   color: var(--ac-text-secondary);
