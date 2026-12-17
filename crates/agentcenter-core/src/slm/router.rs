@@ -2,8 +2,9 @@
 //!
 //! A typed command ("handoff the fullest session", "compacta a web-ui") becomes one
 //! [`RouteAction`] and at most one target session. [`route_by_rules`] is pure, needs no
-//! network and answers in well under a millisecond. [`route`] asks a loopback model when an
-//! [`Endpoint`] is given and falls back to the rules for anything the guard refuses.
+//! network and answers in well under a millisecond. [`route`] runs those rules first and only
+//! asks a loopback model when they answer `None` without an explicit refusal; an answer
+//! outside the closed set falls back to the rules.
 //!
 //! Privacy: the prompt carries the typed command and a compact session list only (name,
 //! agent, context percentage, state). Pane text, transcripts, prompts and answers never
@@ -36,11 +37,21 @@ target ::= "none" | [a-z0-9] [a-z0-9._-]*
 /// Token ceiling for one routing answer.
 const MAX_TOKENS: u32 = 64;
 
+/// Longest command the router accepts; anything past it is dropped on a char boundary.
+const MAX_COMMAND_CHARS: usize = 512;
+
 /// Reason for falling back when the answer or its action is not in the closed set.
 const REFUSED_LABEL: &str = "label_not_allowed";
 
 /// Reason for falling back when the action names no live session.
 const REFUSED_TARGET: &str = "target_not_found";
+
+/// Reason for falling back when the action names a session name more than one live session
+/// carries.
+const REFUSED_AMBIGUOUS: &str = "target_ambiguous";
+
+/// Reason for refusing a command that asks for a destructive or out-of-scope verb.
+const REFUSED_OUT_OF_SCOPE: &str = "out_of_scope_verb";
 
 /// The closed set of actions a command may produce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,12 +152,14 @@ impl RouterSession {
     }
 }
 
-/// What the router decided: one action, at most one target, where the answer came from and,
-/// when the model was tried and refused, why.
+/// What the router decided: one action, at most one target and its pid, where the answer came
+/// from and, when the model was tried and refused, why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteDecision {
     pub action: RouteAction,
     pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_pid: Option<u32>,
     pub source: Source,
     pub refused: Option<String>,
 }
@@ -174,7 +187,8 @@ fn session_name(s: &Session) -> String {
     }
 }
 
-/// Keeps `[a-z0-9._-]`, turns everything else into a dash, trims dashes and caps at 40.
+/// Keeps `[a-z0-9._-]`, turns everything else into a dash, trims punctuation from both ends
+/// so the result starts with `[a-z0-9]` like the grammar requires, and caps at 40.
 fn sanitize_name(raw: &str) -> String {
     let mapped: String = raw
         .chars()
@@ -188,11 +202,11 @@ fn sanitize_name(raw: &str) -> String {
         })
         .collect();
     mapped
-        .trim_matches('-')
+        .trim_matches(['.', '_', '-'])
         .chars()
         .take(40)
         .collect::<String>()
-        .trim_end_matches('-')
+        .trim_end_matches(['.', '_', '-'])
         .to_string()
 }
 
@@ -209,6 +223,8 @@ const FULLEST: &[&str] = &[
     "almost full",
     "most context",
     "highest context",
+    "maior contexto",
+    "mais contexto",
     "quase cheia",
     "quase cheio",
     "quase estourando",
@@ -237,6 +253,89 @@ const IDLE: &[&str] = &[
     "idle one",
     "idle session",
     "mais ociosa",
+    "ociosa",
+    "ocioso",
+    "idle",
+];
+
+/// Action words matched as whole words, never as prefixes of a session name.
+const COMPACT_WORDS: &[&str] = &["compact", "compacta", "compactar", "compacte"];
+
+const HANDOFF_WORDS: &[&str] = &["handoff"];
+
+const SWITCH_WORDS: &[&str] = &["trocar", "troca", "switch"];
+
+const FRESH_WORDS: &[&str] = &["nova", "novo", "new", "fresh"];
+
+const CLEAN_CONTEXT_WORDS: &[&str] = &["limpa", "limpar", "limpe"];
+
+const RECLAIM_WORDS: &[&str] = &["reclaim", "libera", "liberar", "libere", "livrar", "free"];
+
+const MEMORY_WORDS: &[&str] = &["memoria", "memory", "ram"];
+
+const OPEN_WORDS: &[&str] = &[
+    "open", "abre", "abrir", "show", "mostra", "mostrar", "focus", "foca", "focar",
+];
+
+/// Verbs that would destroy a session or type into one; the router never routes them.
+const REFUSAL_VERBS: &[&str] = &[
+    "kill",
+    "delete",
+    "remove",
+    "rm",
+    "destroy",
+    "terminate",
+    "mata",
+    "matar",
+    "apaga",
+    "apagar",
+    "deleta",
+    "deletar",
+    "send",
+    "type",
+    "envia",
+    "enviar",
+    "digita",
+    "digitar",
+    "escreve",
+    "escrever",
+];
+
+/// Articles, prepositions and pronouns that carry no target of their own.
+const STOP_WORDS: &[&str] = &[
+    "the", "a", "an", "this", "it", "current", "session", "sessao", "esta", "atual", "o", "os",
+    "as", "de", "do", "da", "no", "na", "em", "para", "pra", "por", "favor", "please", "now",
+    "agora", "here", "aqui",
+];
+
+/// Every word that appears inside a superlative phrase, so a command made only of action,
+/// selector and stop words can still fall back to the sole session.
+const SELECTOR_WORDS: &[&str] = &[
+    "fullest",
+    "almost",
+    "full",
+    "most",
+    "context",
+    "contexto",
+    "highest",
+    "quase",
+    "cheia",
+    "cheio",
+    "estourando",
+    "lotada",
+    "lotado",
+    "biggest",
+    "heaviest",
+    "memory",
+    "memoria",
+    "ram",
+    "maior",
+    "mais",
+    "peso",
+    "heavy",
+    "oldest",
+    "idle",
+    "one",
     "ociosa",
     "ocioso",
 ];
@@ -270,8 +369,48 @@ fn words(norm: &str) -> Vec<String> {
         .collect()
 }
 
+/// Flattens newlines and caps the command on a UTF-8 boundary, so it cannot inject lines into
+/// the prompt or blow up its size.
+fn sanitize_command(command: &str) -> String {
+    command
+        .chars()
+        .map(|c| if matches!(c, '\r' | '\n') { ' ' } else { c })
+        .take(MAX_COMMAND_CHARS)
+        .collect()
+}
+
+fn has_word(words: &[String], set: &[&str]) -> bool {
+    words.iter().any(|w| set.contains(&w.as_str()))
+}
+
+fn session_names(sessions: &[RouterSession]) -> Vec<String> {
+    sessions
+        .iter()
+        .map(|s| normalize(&s.name))
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// True when the command uses a verb the router refuses, ignoring tokens that are session
+/// names, so a session called `type` is not mistaken for the verb.
+fn has_refusal_verb(words: &[String], names: &[String]) -> bool {
+    words
+        .iter()
+        .any(|w| !names.contains(w) && REFUSAL_VERBS.contains(&w.as_str()))
+}
+
+/// The command words without the tokens that spell a live session name; action matching runs
+/// on these, so a name such as `compactor` cannot read as the `compact` action.
+fn strip_session_names(words: &[String], names: &[String]) -> Vec<String> {
+    words
+        .iter()
+        .filter(|w| !names.contains(w))
+        .cloned()
+        .collect()
+}
+
 fn has_handoff(norm: &str, words: &[String]) -> bool {
-    words.iter().any(|w| w.starts_with("hando"))
+    has_word(words, HANDOFF_WORDS)
         || norm.contains("hand off")
         || norm.contains("save state")
         || norm.contains("save the state")
@@ -281,64 +420,38 @@ fn has_handoff(norm: &str, words: &[String]) -> bool {
         || norm.contains("salvar estado")
 }
 
-fn has_new_session(norm: &str, words: &[String], handoff: bool) -> bool {
-    let phrase = norm.contains("new session")
+fn has_new_session(norm: &str, words: &[String], switching: bool) -> bool {
+    if !switching {
+        return false;
+    }
+    norm.contains("new session")
         || norm.contains("nova sessao")
         || norm.contains("novo sessao")
         || norm.contains("fresh session")
-        || norm.contains("spin up a new")
-        || norm.contains("start a new session")
-        || norm.contains("trocar sessao")
-        || norm.contains("troca de sessao")
-        || norm.contains("switch session");
-    let fresh = words
-        .iter()
-        .any(|w| matches!(w.as_str(), "nova" | "novo" | "new" | "fresh"));
-    phrase || (handoff && fresh)
-}
-
-fn is_reclaim(words: &[String]) -> bool {
-    let memory = words.iter().any(|w| w.starts_with("memor") || w == "ram");
-    let freeing = words.iter().any(|w| {
-        matches!(
-            w.as_str(),
-            "free" | "liberar" | "libera" | "libere" | "livrar"
-        )
-    });
-    let cleaning = words.iter().any(|w| w.starts_with("limp"));
-    words.iter().any(|w| w.starts_with("reclaim")) || cleaning || (freeing && memory)
-}
-
-fn is_compact(words: &[String]) -> bool {
-    words.iter().any(|w| w.starts_with("compact"))
-}
-
-fn is_open(words: &[String]) -> bool {
-    words.iter().any(|w| {
-        w.starts_with("abr")
-            || w.starts_with("mostr")
-            || w.starts_with("foc")
-            || w.starts_with("show")
-            || w.starts_with("open")
-    })
+        || has_word(words, FRESH_WORDS)
 }
 
 /// The action the command names, in priority order; `HandoffNewSession` wins over `Handoff`.
 fn detect_action(norm: &str, words: &[String]) -> RouteAction {
-    let handoff = has_handoff(norm, words);
-    if has_new_session(norm, words, handoff) {
+    let switching = has_handoff(norm, words) || has_word(words, SWITCH_WORDS);
+    if has_new_session(norm, words, switching) {
         return RouteAction::HandoffNewSession;
     }
-    if is_reclaim(words) {
+    let memory = has_word(words, MEMORY_WORDS);
+    let reclaim =
+        has_word(words, RECLAIM_WORDS) || (memory && has_word(words, CLEAN_CONTEXT_WORDS));
+    if reclaim {
         return RouteAction::Reclaim;
     }
-    if is_compact(words) {
+    let compact =
+        has_word(words, COMPACT_WORDS) || (has_word(words, CLEAN_CONTEXT_WORDS) && !memory);
+    if compact {
         return RouteAction::Compact;
     }
-    if is_open(words) {
+    if has_word(words, OPEN_WORDS) {
         return RouteAction::Open;
     }
-    if handoff {
+    if switching {
         return RouteAction::Handoff;
     }
     RouteAction::None
@@ -364,31 +477,98 @@ fn selector_of(norm: &str) -> Option<Selector> {
         .map(|(_, selector)| selector)
 }
 
-fn pick_fullest(sessions: &[RouterSession]) -> Option<String> {
+/// The session with the highest context, or `None` when two sessions tie for it.
+fn pick_fullest(sessions: &[RouterSession]) -> Option<&RouterSession> {
     let mut best: Option<&RouterSession> = None;
+    let mut tied = false;
     for s in sessions.iter().filter(|s| s.context_pct.is_some()) {
         match best {
-            Some(b) if s.context_pct <= b.context_pct => {}
-            _ => best = Some(s),
+            None => {
+                best = Some(s);
+                tied = false;
+            }
+            Some(b) if s.context_pct > b.context_pct => {
+                best = Some(s);
+                tied = false;
+            }
+            Some(b) if s.context_pct == b.context_pct => tied = true,
+            Some(_) => {}
         }
     }
-    best.map(|s| s.name.clone())
+    if tied { None } else { best }
 }
 
-fn pick_heaviest(sessions: &[RouterSession], only_idle: bool) -> Option<String> {
+/// The session with the largest resident set, or `None` when two sessions tie for it.
+fn pick_heaviest(sessions: &[RouterSession]) -> Option<&RouterSession> {
     let mut best: Option<&RouterSession> = None;
-    for s in sessions.iter().filter(|s| !only_idle || s.idle) {
+    let mut tied = false;
+    for s in sessions {
         match best {
-            Some(b) if s.pss_bytes <= b.pss_bytes => {}
-            _ => best = Some(s),
+            None => {
+                best = Some(s);
+                tied = false;
+            }
+            Some(b) if s.pss_bytes > b.pss_bytes => {
+                best = Some(s);
+                tied = false;
+            }
+            Some(b) if s.pss_bytes == b.pss_bytes => tied = true,
+            Some(_) => {}
         }
     }
-    best.map(|s| s.name.clone())
+    if tied { None } else { best }
 }
 
-/// Resolves a target in the documented order: exact name, unique substring, superlative,
-/// then the sole session. Anything ambiguous resolves to `None`.
-fn resolve_target(norm: &str, words: &[String], sessions: &[RouterSession]) -> Option<String> {
+/// The heaviest idle session, or `None` when no session is idle or two tie for the largest
+/// resident set.
+fn pick_idle(sessions: &[RouterSession]) -> Option<&RouterSession> {
+    let mut best: Option<&RouterSession> = None;
+    let mut tied = false;
+    for s in sessions.iter().filter(|s| s.idle) {
+        match best {
+            None => {
+                best = Some(s);
+                tied = false;
+            }
+            Some(b) if s.pss_bytes > b.pss_bytes => {
+                best = Some(s);
+                tied = false;
+            }
+            Some(b) if s.pss_bytes == b.pss_bytes => tied = true,
+            Some(_) => {}
+        }
+    }
+    if tied { None } else { best }
+}
+
+/// Everything the command may say besides the target itself: action words, selector words,
+/// stop words and the markers of a new session.
+fn is_known_token(word: &str) -> bool {
+    COMPACT_WORDS.contains(&word)
+        || HANDOFF_WORDS.contains(&word)
+        || SWITCH_WORDS.contains(&word)
+        || FRESH_WORDS.contains(&word)
+        || CLEAN_CONTEXT_WORDS.contains(&word)
+        || RECLAIM_WORDS.contains(&word)
+        || OPEN_WORDS.contains(&word)
+        || SELECTOR_WORDS.contains(&word)
+        || STOP_WORDS.contains(&word)
+}
+
+/// The sole-session fallback applies only when every token is a known action, selector, stop
+/// or new-session word; a leftover name such as `ghost` or `api-server` must not be retargeted
+/// to the only session.
+fn sole_fallback_allowed(words: &[String]) -> bool {
+    !words.is_empty() && words.iter().all(|w| is_known_token(w))
+}
+
+/// Resolves a target in the documented order: exact name, superlative, then the sole session
+/// when the command names nothing else. Anything ambiguous resolves to `None`.
+fn resolve_target<'a>(
+    norm: &str,
+    words: &[String],
+    sessions: &'a [RouterSession],
+) -> Option<&'a RouterSession> {
     let exact: Vec<&RouterSession> = sessions
         .iter()
         .filter(|s| {
@@ -397,28 +577,16 @@ fn resolve_target(norm: &str, words: &[String], sessions: &[RouterSession]) -> O
         })
         .collect();
     match exact.len() {
-        1 => return Some(exact[0].name.clone()),
-        0 => {}
-        _ => return None,
-    }
-    let substring: Vec<&RouterSession> = sessions
-        .iter()
-        .filter(|s| {
-            let name = normalize(&s.name);
-            name.chars().count() >= 3 && norm.contains(name.as_str())
-        })
-        .collect();
-    match substring.len() {
-        1 => return Some(substring[0].name.clone()),
+        1 => return Some(exact[0]),
         0 => {}
         _ => return None,
     }
     match selector_of(norm) {
         Some(Selector::Fullest) => pick_fullest(sessions),
-        Some(Selector::Heaviest) => pick_heaviest(sessions, false),
-        Some(Selector::Idle) => pick_heaviest(sessions, true),
+        Some(Selector::Heaviest) => pick_heaviest(sessions),
+        Some(Selector::Idle) => pick_idle(sessions),
         None => match sessions {
-            [only] => Some(only.name.clone()),
+            [only] if sole_fallback_allowed(words) => Some(only),
             _ => None,
         },
     }
@@ -426,24 +594,39 @@ fn resolve_target(norm: &str, words: &[String], sessions: &[RouterSession]) -> O
 
 /// Routes `command` with local rules only: no socket, no clock, no randomness.
 pub fn route_by_rules(command: &str, sessions: &[RouterSession]) -> RouteDecision {
-    let norm = normalize(command);
+    let command = sanitize_command(command);
+    let norm = normalize(&command);
     let words = words(&norm);
-    let action = detect_action(&norm, &words);
+    let names = session_names(sessions);
+    if has_refusal_verb(&words, &names) {
+        return RouteDecision {
+            action: RouteAction::None,
+            target: None,
+            target_pid: None,
+            source: Source::Rules,
+            refused: Some(REFUSED_OUT_OF_SCOPE.to_string()),
+        };
+    }
+    let action_words = strip_session_names(&words, &names);
+    let action_norm = action_words.join(" ");
+    let action = detect_action(&action_norm, &action_words);
     let target = if action == RouteAction::None {
         None
     } else {
         resolve_target(&norm, &words, sessions)
     };
     match target {
-        Some(name) => RouteDecision {
+        Some(session) => RouteDecision {
             action,
-            target: Some(name),
+            target: Some(session.name.clone()),
+            target_pid: Some(session.pid),
             source: Source::Rules,
             refused: None,
         },
         None => RouteDecision {
             action: RouteAction::None,
             target: None,
+            target_pid: None,
             source: Source::Rules,
             refused: None,
         },
@@ -533,38 +716,59 @@ fn parse_answer(raw: &str) -> Result<(RouteAction, Option<String>), &'static str
     Ok((action, target))
 }
 
-/// Resolves the model's target to the exact session name; `None` for `none` or an unknown name.
-fn resolve_model_target(target: Option<&str>, sessions: &[RouterSession]) -> Option<String> {
-    let target = target?;
+/// Resolves the model's target to the one live session carrying that name. A name shared by
+/// more than one live session is refused as ambiguous instead of picking the first match.
+fn resolve_model_target<'a>(
+    target: Option<&str>,
+    sessions: &'a [RouterSession],
+) -> Result<Option<&'a RouterSession>, &'static str> {
+    let Some(target) = target else {
+        return Err(REFUSED_TARGET);
+    };
     if target.eq_ignore_ascii_case("none") {
-        return None;
+        return Ok(None);
     }
-    sessions
-        .iter()
-        .find(|s| s.name.eq_ignore_ascii_case(target))
-        .map(|s| s.name.clone())
+    let mut found: Option<&RouterSession> = None;
+    let mut matches = 0usize;
+    for s in sessions {
+        if s.name.eq_ignore_ascii_case(target) {
+            matches += 1;
+            found = Some(s);
+        }
+    }
+    match matches {
+        0 => Err(REFUSED_TARGET),
+        1 => Ok(found),
+        _ => Err(REFUSED_AMBIGUOUS),
+    }
 }
 
-/// Routes `command`, asking a loopback model first when `endpoint` is given.
+/// Routes `command` deterministically first and through a loopback model only when the rules
+/// leave it unresolved.
 ///
-/// Returns `source: rules` and `refused: None` without opening a socket when there is no
-/// endpoint, when the command is blank or when the rules alone answer. A model answer is
-/// used only when its action is in the closed set and its target is a live session; every
-/// other outcome falls back to [`route_by_rules`] with the reason in `refused`.
+/// The command is flattened and capped, then [`route_by_rules`] runs. A confident rule hit or
+/// an explicit refusal verb returns at once with `source: rules` and no socket at all. Only a
+/// command the rules answer `None` for, with no refusal reason, may reach `endpoint`; a model
+/// answer is used only when its action is in the closed set and its target names exactly one
+/// live session. Every other outcome falls back to the rules with the reason in `refused`.
 pub fn route(
     endpoint: Option<&Endpoint>,
     command: &str,
     sessions: &[RouterSession],
     timeout: Duration,
 ) -> RouteDecision {
-    let rules = route_by_rules(command, sessions);
+    let command = sanitize_command(command);
+    let rules = route_by_rules(&command, sessions);
+    if rules.action != RouteAction::None || rules.refused.is_some() {
+        return rules;
+    }
     let Some(endpoint) = endpoint else {
         return rules;
     };
     if command.trim().is_empty() {
         return rules;
     }
-    let job = router_job(command, sessions, timeout);
+    let job = router_job(&command, sessions, timeout);
     let raw = match complete(endpoint, &job) {
         Ok(raw) => raw,
         Err(err) => return with_refusal(rules, err.to_string()),
@@ -577,17 +781,20 @@ pub fn route(
         return RouteDecision {
             action,
             target: None,
+            target_pid: None,
             source: Source::Model,
             refused: None,
         };
     }
     match resolve_model_target(target.as_deref(), sessions) {
-        Some(name) => RouteDecision {
+        Ok(Some(session)) => RouteDecision {
             action,
-            target: Some(name),
+            target: Some(session.name.clone()),
+            target_pid: Some(session.pid),
             source: Source::Model,
             refused: None,
         },
-        None => with_refusal(rules, REFUSED_TARGET.to_string()),
+        Ok(None) => with_refusal(rules, REFUSED_TARGET.to_string()),
+        Err(reason) => with_refusal(rules, reason.to_string()),
     }
 }
