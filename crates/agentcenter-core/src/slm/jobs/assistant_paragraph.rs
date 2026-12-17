@@ -6,8 +6,9 @@
 //! body and is dropped when the call returns. It is never stored in the decision, logged, cached
 //! or quoted in a refusal reason.
 //!
-//! The answer passes a numeric guard: every number it carries must also appear in the input
-//! paragraph, so a fabricated count is refused instead of shown.
+//! The answer passes an echo guard and a numeric guard. An answer that repeats the paragraph
+//! itself, or a verbatim run of it, is refused as `echo`. Every number it carries must also
+//! appear in the input paragraph, so a fabricated count is refused instead of shown.
 
 use crate::slm::client::ClientError;
 use crate::slm::{Endpoint, EndpointError, Job, Message, Source, complete};
@@ -102,38 +103,152 @@ fn transport_reason(error: &ClientError) -> &'static str {
     }
 }
 
-/// Numeric tokens of `text`, normalized: thousands separators removed, decimals kept, a trailing
-/// percent sign dropped. `1,000` and `1000` are the same token; `3.14` stays `3.14`.
+/// Numeric tokens of `text`, normalized: thousands separators removed, decimals kept, an attached
+/// `-` kept, a trailing percent sign dropped. `1,000` and `1000` are the same token; `3.14` stays
+/// `3.14`; `-5` and `5` are different tokens.
+///
+/// A `,` is a thousands separator only when the group before it has one to three ASCII digits and
+/// exactly three ASCII digits follow it, with no fourth digit after them. A comma-separated list
+/// such as `3,4` or `1,2,3`, a four-digit group such as `12,3456` and a European decimal such as
+/// `1,5` keep their groups as separate tokens.
 pub fn numeric_tokens(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        if !chars[i].is_ascii_digit() {
+        let negative = attached_minus(&chars, i);
+        if !negative && !chars[i].is_ascii_digit() {
             i += 1;
             continue;
         }
         let start = i;
-        while i < chars.len() {
-            let c = chars[i];
-            if c.is_ascii_digit() {
-                i += 1;
-                continue;
-            }
-            let separator = c == ',' || c == '.';
-            if separator && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
-                i += 1;
-                continue;
-            }
-            break;
+        if negative {
+            i += 1;
         }
-        let token: String = chars[start..i].iter().collect();
-        out.push(token.replace(',', ""));
+        let mut group = 0;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+            group += 1;
+        }
+        while chars.get(i) == Some(&',') && (1..=3).contains(&group) && thousands_group(&chars, i) {
+            i += 4;
+            group = 3;
+        }
+        if chars.get(i) == Some(&'.') && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
+            i += 1;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        let token: String = chars[start..i].iter().filter(|c| **c != ',').collect();
         if chars.get(i) == Some(&'%') {
             i += 1;
         }
+        out.push(token);
     }
     out
+}
+
+fn attached_minus(chars: &[char], at: usize) -> bool {
+    let boundary = match at.checked_sub(1) {
+        Some(previous) => !chars[previous].is_alphanumeric(),
+        None => true,
+    };
+    chars.get(at) == Some(&'-') && chars.get(at + 1).is_some_and(|c| c.is_ascii_digit()) && boundary
+}
+
+fn thousands_group(chars: &[char], comma: usize) -> bool {
+    let digit = |at: usize| chars.get(at).is_some_and(|c| c.is_ascii_digit());
+    digit(comma + 1) && digit(comma + 2) && digit(comma + 3) && !digit(comma + 4)
+}
+
+/// The spelled numbers the guard knows, each with the digit form that grounds it.
+const SPELLED_NUMBERS: [(&str, &str); 32] = [
+    ("zero", "0"),
+    ("one", "1"),
+    ("two", "2"),
+    ("three", "3"),
+    ("four", "4"),
+    ("five", "5"),
+    ("six", "6"),
+    ("seven", "7"),
+    ("eight", "8"),
+    ("nine", "9"),
+    ("ten", "10"),
+    ("eleven", "11"),
+    ("twelve", "12"),
+    ("thirteen", "13"),
+    ("fourteen", "14"),
+    ("fifteen", "15"),
+    ("sixteen", "16"),
+    ("seventeen", "17"),
+    ("eighteen", "18"),
+    ("nineteen", "19"),
+    ("twenty", "20"),
+    ("thirty", "30"),
+    ("forty", "40"),
+    ("fifty", "50"),
+    ("sixty", "60"),
+    ("seventy", "70"),
+    ("eighty", "80"),
+    ("ninety", "90"),
+    ("hundred", "100"),
+    ("thousand", "1000"),
+    ("million", "1000000"),
+    ("billion", "1000000000"),
+];
+
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// Whether `answer` carries a numeric character outside ASCII digits, such as `３` or `٣`.
+fn has_non_ascii_number(answer: &str) -> bool {
+    answer
+        .chars()
+        .any(|c| c.is_numeric() && !c.is_ascii_digit())
+}
+
+/// Whether a spelled number in `answer` has neither its word nor its digit form in `paragraph`.
+fn has_unspelled_number(paragraph: &str, answer: &str) -> bool {
+    let paragraph_words = words(paragraph);
+    let paragraph_tokens = numeric_tokens(paragraph);
+    words(answer).iter().any(|word| {
+        SPELLED_NUMBERS.iter().any(|(spelled, digits)| {
+            word.as_str() == *spelled
+                && !paragraph_words.iter().any(|w| w == spelled)
+                && !paragraph_tokens.iter().any(|t| t == digits)
+        })
+    })
+}
+
+/// Shortest verbatim run, in characters, that makes an answer an echo of the paragraph.
+pub const ECHO_RUN_CHARS: usize = 40;
+
+/// Whether `answer` repeats `paragraph`, whole or as a verbatim run of [`ECHO_RUN_CHARS`]
+/// characters, ignoring case.
+pub fn is_echo(paragraph: &str, answer: &str) -> bool {
+    let answer = answer.trim().to_lowercase();
+    let paragraph = paragraph.trim().to_lowercase();
+    if answer.is_empty() {
+        return false;
+    }
+    if answer == paragraph {
+        return true;
+    }
+    let answer: Vec<char> = answer.chars().collect();
+    let paragraph: Vec<char> = paragraph.chars().collect();
+    if answer.len() < ECHO_RUN_CHARS || paragraph.len() < ECHO_RUN_CHARS {
+        return false;
+    }
+    paragraph.windows(ECHO_RUN_CHARS).any(|run| {
+        answer
+            .windows(ECHO_RUN_CHARS)
+            .any(|candidate| candidate == run)
+    })
 }
 
 /// The first `max_chars` characters of `text`, clamped to `1..=MAX_PARAGRAPH_CHARS`.
@@ -218,7 +333,12 @@ where
                 Some("multiline")
             } else if answer.chars().count() > MAX_SUMMARY_CHARS {
                 Some("too_long")
-            } else if has_ungrounded_number(&paragraph, answer) {
+            } else if is_echo(&paragraph, answer) {
+                Some("echo")
+            } else if has_non_ascii_number(answer)
+                || has_ungrounded_number(&paragraph, answer)
+                || has_unspelled_number(&paragraph, answer)
+            {
                 Some("ungrounded_number")
             } else {
                 None
@@ -259,6 +379,53 @@ mod tests {
             "Ships 1,000 rows",
             "Ships 1000 rows"
         ));
+    }
+
+    #[test]
+    fn thousands_separators_need_three_digits_on_both_sides() {
+        assert_eq!(numeric_tokens("1,000"), ["1000"]);
+        assert_eq!(numeric_tokens("12,345,678"), ["12345678"]);
+        assert_eq!(numeric_tokens("1,234.5"), ["1234.5"]);
+        assert_eq!(numeric_tokens("3,4"), ["3", "4"]);
+        assert_eq!(numeric_tokens("1,2,3"), ["1", "2", "3"]);
+        assert_eq!(numeric_tokens("12,3456"), ["12", "3456"]);
+        assert_eq!(numeric_tokens("1,5"), ["1", "5"]);
+    }
+
+    #[test]
+    fn an_attached_minus_sign_stays_with_its_number() {
+        assert_eq!(numeric_tokens("-5 and 5"), ["-5", "5"]);
+        assert_eq!(numeric_tokens("x = -7"), ["-7"]);
+        assert_eq!(numeric_tokens("1-2"), ["1", "2"]);
+        assert_eq!(numeric_tokens("a-5"), ["5"]);
+    }
+
+    #[test]
+    fn non_ascii_and_spelled_numbers_are_grounded() {
+        assert!(has_non_ascii_number("３ bugs"));
+        assert!(has_non_ascii_number("٣ bugs"));
+        assert!(!has_non_ascii_number("3 bugs"));
+        assert!(!has_unspelled_number("Fixed 3 bugs", "Fixed three bugs"));
+        assert!(!has_unspelled_number(
+            "Fixed three bugs",
+            "Fixed three bugs"
+        ));
+        assert!(has_unspelled_number("Fixed 3 bugs", "Fixed four bugs"));
+        assert!(has_unspelled_number("Fixed 3 bugs", "Fixed twenty bugs"));
+        assert!(!has_unspelled_number("Fixed 3 bugs", "Sometwo bugs"));
+        assert!(!has_unspelled_number("Fixed 3 bugs", "Fixed twobugs"));
+    }
+
+    #[test]
+    fn an_echo_of_the_paragraph_is_detected() {
+        assert!(is_echo("Fixed 3 bugs", "fixed 3 bugs"));
+        assert!(is_echo(
+            &"a".repeat(80),
+            &format!("{} tail", "a".repeat(60))
+        ));
+        assert!(!is_echo("Fixed 3 bugs", "Fixed three bugs"));
+        assert!(!is_echo(&"x".repeat(200), "short"));
+        assert!(!is_echo(&"a b c ".repeat(3), "none"));
     }
 
     #[test]

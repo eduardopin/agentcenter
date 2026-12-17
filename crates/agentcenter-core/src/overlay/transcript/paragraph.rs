@@ -8,12 +8,28 @@
 //! cached, put in a snapshot or quoted in a refusal reason.
 //!
 //! Reading is bounded: at most [`TAIL_BYTES`] of the end of the file is loaded, split line by
-//! line, and the paragraph is cut to [`MAX_PARAGRAPH_CHARS`] Unicode scalar values.
+//! line, and the paragraph is cut to [`MAX_PARAGRAPH_CHARS`] Unicode scalar values. The file is
+//! opened without blocking and must be a regular file, so a FIFO or a device never hangs the
+//! caller and never streams an unbounded read.
 
 use serde::Deserialize;
+use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+))]
+use std::os::unix::fs::OpenOptionsExt;
+
+/// A FIFO or a device never blocks the caller at open time.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+))]
+const O_NONBLOCK: i32 = 0o4000;
 
 /// Hard ceiling of the paragraph, in Unicode scalar values.
 pub const MAX_PARAGRAPH_CHARS: usize = 2000;
@@ -70,19 +86,35 @@ struct Block {
 
 /// Reads the last non-empty plain assistant text paragraph of `path`.
 ///
-/// At most [`TAIL_BYTES`] of the end of the file is loaded; a partial first line after the seek
-/// is dropped. The result is cut to `max_chars`, clamped to `1..=MAX_PARAGRAPH_CHARS`, on a
-/// character boundary.
+/// The file is opened without blocking and must be a regular file: a FIFO, a device or anything
+/// else that is not a regular file is refused with [`io::ErrorKind::InvalidInput`] before a byte
+/// is read. At most [`TAIL_BYTES`] of the end of the file is loaded; a partial first line after
+/// the seek is dropped. The result is cut to `max_chars`, clamped to `1..=MAX_PARAGRAPH_CHARS`,
+/// on a character boundary.
 pub fn read_last_assistant_paragraph(path: &Path, max_chars: usize) -> io::Result<Option<String>> {
     PARAGRAPH_READS.fetch_add(1, Ordering::Relaxed);
-    let mut file = std::fs::File::open(path)?;
-    let len = file.metadata()?.len();
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+    ))]
+    options.custom_flags(O_NONBLOCK);
+    let mut file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let len = meta.len();
     let start = len.saturating_sub(TAIL_BYTES);
     if start > 0 {
         file.seek(SeekFrom::Start(start))?;
     }
     let mut buf = Vec::new();
-    file.read_to_end(&mut buf)?;
+    file.by_ref().take(TAIL_BYTES).read_to_end(&mut buf)?;
     let text = String::from_utf8_lossy(&buf);
     let mut last: Option<String> = None;
     for line in text.split('\n').skip(usize::from(start > 0)) {
@@ -246,6 +278,28 @@ mod tests {
         let path = dir.path().join("t.jsonl");
         std::fs::write(&path, "").unwrap();
         assert_eq!(read_last_assistant_paragraph(&path, 100).unwrap(), None);
+    }
+
+    #[test]
+    fn a_symlink_to_a_device_is_refused_before_any_read() {
+        let dir = TempDir::new("ac-paragraph-device").unwrap();
+        let path = dir.path().join("zero.jsonl");
+        std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
+        let err = read_last_assistant_paragraph(&path, 100).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let dir = TempDir::new("ac-paragraph-fifo").unwrap();
+        let path = dir.path().join("pipe.jsonl");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mkfifo failed");
+        let err = read_last_assistant_paragraph(&path, 100).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]

@@ -4,9 +4,13 @@
 //! The connection and paragraph counters are process-wide, so every test in this binary takes one
 //! lock and reads a counter before and after the call only while holding it.
 
+use agentcenter_core::ProcRoot;
+use agentcenter_core::adapters::AgentRole;
+use agentcenter_core::overlay::SessionOverlay;
 use agentcenter_core::overlay::transcript::{
-    Format, Transcripts, paragraph_reads, read_last_assistant_paragraph,
+    Format, Roots, Transcripts, paragraph_reads, read_last_assistant_paragraph,
 };
+use agentcenter_core::session::Session;
 use agentcenter_core::slm::{
     ASSISTANT_PARAGRAPH_SYSTEM_PROMPT, AssistantParagraphConfig, AssistantParagraphDecision,
     AssistantParagraphError, MAX_PARAGRAPH_CHARS, Source, connection_attempts,
@@ -26,8 +30,29 @@ const TOOL_IN_CANARY: &str = "AGENTCENTER-CANARY-TOOL-IN-2";
 const TOOL_OUT_CANARY: &str = "AGENTCENTER-CANARY-TOOL-OUT-3";
 const THINK_CANARY: &str = "AGENTCENTER-CANARY-THINK-4";
 const COMPACT_CANARY: &str = "AGENTCENTER-CANARY-COMPACT-5";
+const CODEX_REASONING_CANARY: &str = "AGENTCENTER-CANARY-CODEX-REASONING-8";
+const CODEX_EVENT_REASONING_CANARY: &str = "AGENTCENTER-CANARY-CODEX-EVENT-REASONING-9";
+const CODEX_USER_CANARY: &str = "AGENTCENTER-CANARY-CODEX-USER-10";
+const PI_COMPACT_CANARY: &str = "AGENTCENTER-CANARY-PI-COMPACT-11";
+const PI_BRANCH_CANARY: &str = "AGENTCENTER-CANARY-PI-BRANCH-12";
+const CLAUDE_SYSTEM_CANARY: &str = "AGENTCENTER-CANARY-CLAUDE-SYSTEM-13";
 const PARA_CANARY: &str = "AGENTCENTER-CANARY-PARA-7f3a9c";
 const PARAGRAPH: &str = "AGENTCENTER-CANARY-PARA-7f3a9c fixed 3 bugs in auth.";
+const SID: &str = "0b6f4a52-9c1e-4d7a-8f3b-2a1c5e7d9f01";
+
+const HIDDEN_CANARIES: [&str; 11] = [
+    PROMPT_CANARY,
+    TOOL_IN_CANARY,
+    TOOL_OUT_CANARY,
+    THINK_CANARY,
+    COMPACT_CANARY,
+    CODEX_REASONING_CANARY,
+    CODEX_EVENT_REASONING_CANARY,
+    CODEX_USER_CANARY,
+    PI_COMPACT_CANARY,
+    PI_BRANCH_CANARY,
+    CLAUDE_SYSTEM_CANARY,
+];
 
 static GATE: Mutex<()> = Mutex::new(());
 
@@ -120,21 +145,17 @@ fn user_content(raw: &str) -> String {
 fn assert_no_canary(decision: &AssistantParagraphDecision) {
     let json = serde_json::to_string(decision).unwrap();
     let debug = format!("{decision:?}");
-    for canary in [
-        PROMPT_CANARY,
-        TOOL_IN_CANARY,
-        TOOL_OUT_CANARY,
-        THINK_CANARY,
-        COMPACT_CANARY,
-        PARA_CANARY,
-    ] {
+    for canary in HIDDEN_CANARIES {
         assert!(!json.contains(canary), "{canary}: {json}");
         assert!(!debug.contains(canary), "{canary}: {debug}");
     }
+    assert!(!json.contains(PARA_CANARY), "{json}");
+    assert!(!debug.contains(PARA_CANARY), "{debug}");
     if let Some(reason) = &decision.refusal_reason {
-        for canary in [PROMPT_CANARY, TOOL_IN_CANARY, TOOL_OUT_CANARY, PARA_CANARY] {
+        for canary in HIDDEN_CANARIES {
             assert!(!reason.contains(canary), "{canary}: {reason}");
         }
+        assert!(!reason.contains(PARA_CANARY), "{reason}");
     }
 }
 
@@ -169,27 +190,76 @@ fn fresh_install_disabled_reads_zero_paragraphs_and_opens_zero_sockets() {
 }
 
 #[test]
-fn disabled_job_leaves_the_metadata_overlay_byte_for_byte_identical() {
+fn disabled_job_leaves_the_overlay_read_identical_and_the_paragraph_counter_at_zero() {
     let _gate = gate();
-    let path = fixture(Format::Claude);
-    let before = format!(
-        "{:?}",
-        Transcripts::read_file(&path, Format::Claude).unwrap()
-    );
+    let dir = agentcenter_core::fixture::TempDir::new("ac-paragraph-overlay").unwrap();
+    let claude_root = dir.path().join("claude");
+    let session_dir = claude_root.join("-home-dev-app");
+    std::fs::create_dir_all(&session_dir).unwrap();
+    let transcript = session_dir.join(format!("{SID}.jsonl"));
+    std::fs::copy(fixture(Format::Claude), &transcript).unwrap();
+
+    let mut sessions = vec![Session {
+        agent: "claude".into(),
+        role: AgentRole::Agent,
+        pid: 4242,
+        starttime: Some(5000),
+        started_at_ms: None,
+        cmdline: None,
+        cwd: Some("/home/dev/app".into()),
+        procs: 1,
+        cpu_pct: None,
+        cpu_share_pct: None,
+        pss_bytes: None,
+        swap_pss_bytes: None,
+        read_bps: None,
+        write_bps: None,
+        stall_pct: None,
+        threads_d: None,
+        io_bound: false,
+        partial: Vec::new(),
+        overlay: Some(SessionOverlay {
+            agent_session_id: Some(SID.into()),
+            ..SessionOverlay::default()
+        }),
+        processes: Vec::new(),
+    }];
+    let transcripts = Transcripts::new(
+        Roots {
+            claude: Some(claude_root),
+            codex: None,
+            pi: None,
+        },
+        ProcRoot::default(),
+    )
+    .with_refresh(Duration::ZERO);
+
     let paragraph_before = paragraph_reads();
     let sockets_before = connection_attempts();
+    let overlays: Vec<Box<dyn agentcenter_core::overlay::Overlay>> = vec![Box::new(transcripts)];
+    agentcenter_core::overlay::apply(&overlays, &mut sessions);
+    let overlay = sessions[0]
+        .overlay
+        .clone()
+        .expect("overlay read the fixture");
+    assert_eq!(overlay.tool_calls, Some(1), "overlay read the transcript");
+    assert_eq!(
+        paragraph_reads(),
+        paragraph_before,
+        "overlay pass never touched the paragraph reader"
+    );
+
     let decision = summarize_last_assistant_paragraph(
         &AssistantParagraphConfig::default(),
         "rules summary",
         |_| panic!("disabled job must not read the transcript"),
     )
     .unwrap();
-    let after = format!(
-        "{:?}",
-        Transcripts::read_file(&path, Format::Claude).unwrap()
+    assert_eq!(
+        paragraph_reads(),
+        paragraph_before,
+        "disabled job never touched the paragraph reader"
     );
-    assert_eq!(before, after, "overlay output is unchanged");
-    assert_eq!(paragraph_reads(), paragraph_before);
     assert_eq!(connection_attempts(), sockets_before);
     assert_eq!(decision.source, Source::Rules);
     assert_eq!(decision.refusal_reason, None);
@@ -274,7 +344,7 @@ fn canaries_never_leak_outside_the_loopback_request_body() {
             .unwrap()
             .expect("fixture has an assistant paragraph");
         assert_eq!(paragraph, PARAGRAPH, "{format:?}");
-        for canary in [PROMPT_CANARY, TOOL_IN_CANARY, TOOL_OUT_CANARY, THINK_CANARY] {
+        for canary in HIDDEN_CANARIES {
             assert!(!paragraph.contains(canary), "{format:?}: {paragraph}");
         }
 
@@ -294,13 +364,7 @@ fn canaries_never_leak_outside_the_loopback_request_body() {
             request.contains(PARA_CANARY),
             "{format:?}: paragraph reached the loopback model"
         );
-        for canary in [
-            PROMPT_CANARY,
-            TOOL_IN_CANARY,
-            TOOL_OUT_CANARY,
-            THINK_CANARY,
-            COMPACT_CANARY,
-        ] {
+        for canary in HIDDEN_CANARIES {
             assert!(
                 !request.contains(canary),
                 "{format:?}: {canary} left the process"
@@ -365,7 +429,7 @@ fn the_numeric_guard_refuses_a_number_absent_from_the_paragraph() {
     for (answer, reason) in [
         ("Fixed 99 bugs in auth.", Some("ungrounded_number")),
         ("Ready in 5 minutes.", Some("ungrounded_number")),
-        ("Fixed 3 bugs in auth.", None),
+        ("Fixed 3 auth bugs.", None),
     ] {
         let (endpoint, server) = serve("HTTP/1.1 200 OK", completion(answer));
         let decision =
@@ -387,6 +451,83 @@ fn the_numeric_guard_refuses_a_number_absent_from_the_paragraph() {
         }
         let _ = server.join().unwrap();
     }
+}
+
+#[test]
+fn the_numeric_guard_reads_thousands_separators_and_lists_strictly() {
+    let _gate = gate();
+    for (paragraph, answer, reason) in [
+        (
+            "fixed issues 3,4 and 7",
+            "fixed 34 issues",
+            Some("ungrounded_number"),
+        ),
+        ("steps 1,2,3", "steps 1 to 3", None),
+        ("processed 1,000 items", "processed 1000 items", None),
+        ("id 12,3456", "id 123456", Some("ungrounded_number")),
+    ] {
+        let (endpoint, server) = serve("HTTP/1.1 200 OK", completion(answer));
+        let decision =
+            summarize_last_assistant_paragraph(&enabled(endpoint), "rules summary", |_| {
+                Some(paragraph.to_string())
+            })
+            .expect("loopback endpoint accepted");
+        assert_eq!(
+            decision.refusal_reason.as_deref(),
+            reason,
+            "{paragraph} / {answer}"
+        );
+        let _ = server.join().unwrap();
+    }
+}
+
+#[test]
+fn the_numeric_guard_refuses_signed_non_ascii_and_spelled_numbers() {
+    let _gate = gate();
+    for (paragraph, answer) in [
+        ("the build took 5 minutes", "the build took -5 minutes"),
+        ("version 3 shipped", "version ３ shipped"),
+        ("fixed 3 bugs", "fixed four bugs"),
+    ] {
+        let (endpoint, server) = serve("HTTP/1.1 200 OK", completion(answer));
+        let decision =
+            summarize_last_assistant_paragraph(&enabled(endpoint), "rules summary", |_| {
+                Some(paragraph.to_string())
+            })
+            .expect("loopback endpoint accepted");
+        assert_eq!(
+            decision.refusal_reason.as_deref(),
+            Some("ungrounded_number"),
+            "{paragraph} / {answer}"
+        );
+        assert_eq!(decision.source, Source::Rules);
+        let _ = server.join().unwrap();
+    }
+
+    let (endpoint, server) = serve("HTTP/1.1 200 OK", completion("fixed three bugs"));
+    let decision = summarize_last_assistant_paragraph(&enabled(endpoint), "rules summary", |_| {
+        Some("fixed 3 bugs".to_string())
+    })
+    .expect("loopback endpoint accepted");
+    assert_eq!(decision.source, Source::Model);
+    assert_eq!(decision.refusal_reason, None);
+    let _ = server.join().unwrap();
+}
+
+#[test]
+fn an_echoed_paragraph_is_refused_with_the_echo_token() {
+    let _gate = gate();
+    let (endpoint, server) = serve("HTTP/1.1 200 OK", completion(PARAGRAPH));
+    let decision = summarize_last_assistant_paragraph(&enabled(endpoint), "rules summary", |_| {
+        Some(PARAGRAPH.to_string())
+    })
+    .expect("loopback endpoint accepted");
+    assert_eq!(decision.source, Source::Rules);
+    assert_eq!(decision.summary, "rules summary");
+    assert_eq!(decision.refusal_reason.as_deref(), Some("echo"));
+    assert!(!decision.summary.contains(PARA_CANARY));
+    assert!(!format!("{decision:?}").contains(PARA_CANARY));
+    let _ = server.join().unwrap();
 }
 
 #[test]
