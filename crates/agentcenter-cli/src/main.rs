@@ -30,7 +30,11 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("agentcenter-cli: {msg}");
-            ExitCode::from(2)
+            if msg.starts_with(cmd::slm::GATE_FAILED) {
+                ExitCode::from(1)
+            } else {
+                ExitCode::from(2)
+            }
         }
     }
 }
