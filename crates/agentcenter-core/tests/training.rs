@@ -6,11 +6,11 @@ mod slm_support;
 use agentcenter_core::fixture::TempDir;
 use agentcenter_core::slm::{Endpoint, Source};
 use agentcenter_core::training::{
-    FindingCode, GpuMetrics, GpuProbe, LoraConfig, MAX_META_BYTES, NvidiaSmiProbe, Severity,
-    StepMetric, SysfsAmdProbe, TrainingFinding, TrainingFramework, TrainingMethod, TrainingRun,
-    advise, build_advisory_job, detect_training_process, diagnose, discover_run_metadata,
-    numeric_tokens, parse_adapter_config, parse_nvidia_compute_apps, parse_nvidia_smi_csv,
-    parse_trainer_state, rule_briefing,
+    AdvisoryGuard, FindingCode, GpuMetrics, GpuProbe, LoraConfig, MAX_META_BYTES, NvidiaSmiProbe,
+    Severity, StepMetric, SysfsAmdProbe, TrainingFinding, TrainingFramework, TrainingMethod,
+    TrainingRun, advise, build_advisory_job, detect_training_process, diagnose,
+    discover_run_metadata, numeric_tokens, parse_adapter_config, parse_nvidia_compute_apps,
+    parse_nvidia_smi_csv, parse_trainer_state, rule_briefing,
 };
 use slm_support::fake;
 use std::fs;
@@ -48,6 +48,8 @@ fn base_run() -> TrainingRun {
         gpu: None,
         seconds_since_last_step: Some(5),
         checkpoint_bytes: None,
+        has_non_finite_loss: false,
+        has_non_finite_grad_norm: false,
     }
 }
 
@@ -265,6 +267,47 @@ fn detection_rejects_non_training_processes() {
 }
 
 #[test]
+fn detection_rejects_package_managers_and_shell_tools_naming_training_words() {
+    let rejects: [(&str, &[&str]); 8] = [
+        ("pip", &["pip", "install", "peft"]),
+        ("pip3", &["pip3", "install", "trl"]),
+        ("python3", &["python3", "-m", "pip", "install", "trl"]),
+        ("uv", &["uv", "pip", "install", "peft"]),
+        ("vim", &["vim", "lora_notes.md"]),
+        ("grep", &["grep", "-r", "quantize", "."]),
+        ("rg", &["rg", "lora", "--files"]),
+        ("cat", &["cat", "adapter_config.json"]),
+    ];
+    for (comm, argv) in rejects {
+        assert_eq!(
+            detect_training_process(comm, &args(argv)),
+            None,
+            "false positive for {comm} {argv:?}"
+        );
+    }
+    assert_eq!(
+        detect_training_process("bash", &args(&["bash", "-c", "pip install peft"])),
+        None
+    );
+    assert_eq!(
+        detect_training_process("less", &args(&["less", "trainer_state.json"])),
+        None
+    );
+}
+
+#[test]
+fn detection_accepts_uv_running_a_python_script() {
+    assert_eq!(
+        detect_training_process("uv", &args(&["uv", "run", "python", "train_sft.py"])),
+        Some((TrainingFramework::Trl, TrainingMethod::Sft, None))
+    );
+    assert_eq!(
+        detect_training_process("uv", &args(&["uv", "run", "train_sft.py"])),
+        Some((TrainingFramework::Trl, TrainingMethod::Sft, None))
+    );
+}
+
+#[test]
 fn output_dir_supports_short_flag_equals_form_and_missing_value() {
     let short = args(&["llama-quantize", "in.gguf", "out.gguf", "-o", "/srv/q"]);
     assert_eq!(
@@ -333,6 +376,20 @@ fn adapter_config_accepts_string_target_modules_and_dedupes() {
 }
 
 #[test]
+fn metadata_reads_refuse_a_symlinked_config() {
+    let dir = TempDir::new("ac-training-symlink").unwrap();
+    let target = write(
+        dir.path(),
+        "real.json",
+        r#"{"r": 8, "lora_alpha": 16, "target_modules": ["q_proj"]}"#,
+    );
+    let link = dir.path().join("adapter_config.json");
+    symlink(&target, &link).unwrap();
+    assert_eq!(parse_adapter_config(&link), None);
+    assert_eq!(parse_trainer_state(&link), None);
+}
+
+#[test]
 fn metadata_parsers_reject_files_above_the_cap() {
     let dir = TempDir::new("ac-training-oversized").unwrap();
     let path = dir.path().join("adapter_config.json");
@@ -390,6 +447,55 @@ fn trainer_state_flags_non_finite_values_and_filters_them_out() {
     assert_eq!(state.history[1].step, 3);
     assert_eq!(state.history[1].eval_loss, Some(1.6));
     assert_eq!(state.history[1].tokens_per_sec, Some(1200.0));
+}
+
+#[test]
+fn non_finite_state_survives_metadata_and_json_round_trip_and_fires_both_rules() {
+    let dir = TempDir::new("ac-training-nonfinite-e2e").unwrap();
+    let out = dir.path().join("run");
+    fs::create_dir_all(&out).unwrap();
+    write(
+        &out,
+        "adapter_config.json",
+        r#"{"r": 16, "lora_alpha": 32, "target_modules": ["q_proj"]}"#,
+    );
+    write(
+        &out,
+        "trainer_state.json",
+        r#"{"global_step": 120, "max_steps": 500, "epoch": 1.5,
+            "log_history": [
+                {"step": 100, "loss": 1.25, "learning_rate": 0.0002, "grad_norm": 0.9},
+                {"step": 120, "loss": NaN, "grad_norm": Infinity}
+            ]}"#,
+    );
+
+    let metadata = discover_run_metadata(&out);
+    let mut run = base_run();
+    run.apply_metadata(&metadata);
+    assert_eq!(run.global_step, 120);
+    assert_eq!(run.max_steps, Some(500));
+    assert_eq!(run.epoch, Some(1.5));
+    assert_eq!(run.lora.as_ref().map(|lora| lora.r), Some(16));
+    assert_eq!(run.latest_loss, Some(1.25));
+    assert_eq!(run.latest_grad_norm, Some(0.9));
+    assert_eq!(run.learning_rate, Some(0.0002));
+    assert_eq!(run.history.len(), 1);
+    assert!(run.has_non_finite_loss);
+    assert!(run.has_non_finite_grad_norm);
+
+    let encoded = serde_json::to_string(&run).unwrap();
+    let decoded: TrainingRun = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, run);
+    assert!(decoded.has_non_finite_loss);
+    assert!(decoded.has_non_finite_grad_norm);
+
+    let findings = diagnose(&decoded);
+    assert_eq!(
+        codes(&findings),
+        vec![FindingCode::LossNonFinite, FindingCode::GradNormExplosion]
+    );
+    assert_eq!(findings[0].severity, Severity::Critical);
+    assert_eq!(findings[1].severity, Severity::Critical);
 }
 
 #[test]
@@ -648,6 +754,55 @@ fn advisory_without_endpoint_returns_the_rules() {
 }
 
 #[test]
+fn advisory_with_no_findings_returns_the_rules_without_calling_the_model() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let endpoint = Endpoint::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+    let run = base_run();
+    let findings = diagnose(&run);
+    assert!(findings.is_empty());
+    let outcome = advise(Some(&endpoint), &run, &findings);
+    assert_eq!(outcome.source, Source::Rules);
+    assert_eq!(outcome.text, rule_briefing(&findings));
+    assert_eq!(outcome.refused, None);
+    assert!(matches!(
+        listener.accept(),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
+}
+
+#[test]
+fn advisory_guard_refuses_a_healthy_lora_claim_for_invalid_rank() {
+    let mut run = base_run();
+    run.lora = Some(lora(0, 16.0, &["q_proj"]));
+    let findings = diagnose(&run);
+    assert_eq!(codes(&findings), vec![FindingCode::LoraRankInvalid]);
+    assert!(findings[0].summary.contains("r=0"));
+    let (_, guard, _) = build_advisory_job(&run, &findings);
+    assert_eq!(
+        guard
+            .check("LoRA config is healthy at step 100.")
+            .unwrap_err(),
+        "missing required fact"
+    );
+    assert!(
+        guard
+            .check("LoRA rank r=0 cannot train an adapter.")
+            .is_ok()
+    );
+}
+
+#[test]
+fn advisory_grammar_accepts_underscores_in_target_modules() {
+    let run = vram_run(97);
+    let findings = diagnose(&run);
+    let (job, _, _) = build_advisory_job(&run, &findings);
+    let grammar = job.grammar.unwrap();
+    assert!(grammar.contains("[a-zA-Z0-9_]"), "{grammar}");
+}
+
+#[test]
 fn advisory_accepts_a_grounded_reply_from_the_model() {
     let run = vram_run(97);
     let findings = diagnose(&run);
@@ -714,6 +869,19 @@ fn advisory_guard_accepts_grounded_text_and_rejects_new_numbers() {
         "missing required fact"
     );
     assert_eq!(rules, rule_briefing(&findings));
+}
+
+#[test]
+fn advisory_guard_matches_required_facts_on_token_boundaries() {
+    let guard = AdvisoryGuard {
+        required_facts: vec!["0".to_string()],
+        allowed_numbers: vec!["0".to_string(), "100".to_string()],
+    };
+    assert_eq!(
+        guard.check("training is at step 100.").unwrap_err(),
+        "missing required fact"
+    );
+    assert!(guard.check("training is at step 0 and step 100.").is_ok());
 }
 
 #[test]

@@ -14,6 +14,15 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod sys {
+    unsafe extern "C" {
+        pub fn kill(pid: i32, sig: i32) -> i32;
+    }
+}
+
+/// SIGKILL e 9 em toda arquitetura Linux.
+const SIGKILL: i32 = 9;
+
 /// Teto de tempo de uma consulta ao `nvidia-smi`.
 pub const SMI_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -193,6 +202,13 @@ fn run_with_timeout(program: &Path, args: &[&str]) -> Option<String> {
         .process_group(0)
         .spawn()
         .ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let mut bounded = stdout.take(MAX_SMI_OUTPUT_BYTES as u64 + 1);
+        let _ = bounded.read_to_end(&mut buffer);
+        buffer
+    });
     let deadline = Instant::now() + SMI_TIMEOUT;
     loop {
         match child.try_wait() {
@@ -201,30 +217,32 @@ fn run_with_timeout(program: &Path, args: &[&str]) -> Option<String> {
                 kill_group(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = reader.join();
                 return None;
             }
             Ok(None) => thread::sleep(Duration::from_millis(5)),
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = reader.join();
                 return None;
             }
         }
     }
-    let output = child.wait_with_output().ok()?;
-    if output.stdout.len() > MAX_SMI_OUTPUT_BYTES {
+    let buffer = reader.join().ok()?;
+    if buffer.len() > MAX_SMI_OUTPUT_BYTES {
         return None;
     }
-    String::from_utf8(output.stdout).ok()
+    String::from_utf8(buffer).ok()
 }
 
 fn kill_group(pid: u32) {
-    let _ = Command::new("kill")
-        .args(["-KILL", &format!("-{pid}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let Ok(pid) = i32::try_from(pid) else {
+        return;
+    };
+    unsafe {
+        sys::kill(-pid, SIGKILL);
+    }
 }
 
 /// Sonda de sysfs `amdgpu`, com raiz configuravel para testes.

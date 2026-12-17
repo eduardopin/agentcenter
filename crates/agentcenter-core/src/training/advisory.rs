@@ -26,7 +26,7 @@ that is not present. Answer in plain prose only.";
 
 const ADVISORY_GRAMMAR: &str = concat!(
     "root ::= advisory\n",
-    "advisory ::= [a-zA-Z0-9] ( [a-zA-Z0-9] | \" \" | \"\\n\" | \".\" | \",\" | \":\" | \";\" | ",
+    "advisory ::= [a-zA-Z0-9_] ( [a-zA-Z0-9_] | \" \" | \"\\n\" | \".\" | \",\" | \":\" | \";\" | ",
     "\"%\" | \"(\" | \")\" | \"-\" | \"+\" | \"/\" | \"'\" | \"=\" )*"
 );
 
@@ -67,12 +67,38 @@ impl AdvisoryGuard {
         if self
             .required_facts
             .iter()
-            .any(|fact| !text.contains(fact.as_str()))
+            .any(|fact| !contains_fact(text, fact))
         {
             return Err("missing required fact".to_string());
         }
         Ok(text.to_string())
     }
+}
+
+/// Um fato so conta quando ocupa um limite de token: `"0"` nao e satisfeito por `"100"`.
+fn contains_fact(text: &str, fact: &str) -> bool {
+    if fact.is_empty() {
+        return true;
+    }
+    let mut from = 0usize;
+    while let Some(offset) = text[from..].find(fact) {
+        let start = from + offset;
+        let end = start + fact.len();
+        let before_ok = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_fact_char(c));
+        let after_ok = text[end..].chars().next().is_none_or(|c| !is_fact_char(c));
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + text[start..].chars().next().map_or(1, |c| c.len_utf8());
+    }
+    false
+}
+
+fn is_fact_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 /// Monta o job do modelo, o guard e o texto de regras de fallback.
@@ -108,6 +134,13 @@ pub fn advise(
     run: &TrainingRun,
     findings: &[TrainingFinding],
 ) -> Outcome {
+    if findings.is_empty() {
+        return Outcome {
+            text: rule_briefing(findings),
+            source: Source::Rules,
+            refused: None,
+        };
+    }
     let (job, guard, rules) = build_advisory_job(run, findings);
     let fallback = |refused: Option<String>| Outcome {
         text: rules.clone(),

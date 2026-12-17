@@ -6,8 +6,9 @@
 use super::{LoraConfig, MAX_TEXT_CHARS, StepMetric, sanitized};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// Teto de leitura de um arquivo de metadados: 4 MiB.
@@ -17,7 +18,13 @@ pub const MAX_META_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_HISTORY: usize = 64;
 
 const MAX_TARGET_MODULES: usize = 64;
-const MAX_DRM_ENTRIES: usize = 256;
+const MAX_CHECKPOINT_ENTRIES: usize = 16 * 1024;
+
+/// Impede que `read_bounded` siga um symlink apontado para fora do diretorio de saida.
+const O_NOFOLLOW: i32 = 0o400000;
+
+/// Garante que a abertura de uma FIFO nunca bloqueie a thread de coleta.
+const O_NONBLOCK: i32 = 0o4000;
 
 /// Resumo de `trainer_state.json` sem nenhum texto de amostra.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,12 +147,15 @@ fn dir_size(root: &Path) -> Option<u64> {
     let mut visited = 0usize;
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
+            if dir == root {
+                return None;
+            }
             continue;
         };
         for entry in entries.flatten() {
             visited += 1;
-            if visited > MAX_DRM_ENTRIES * 64 {
-                return Some(total);
+            if visited > MAX_CHECKPOINT_ENTRIES {
+                return None;
             }
             let Ok(meta) = fs::symlink_metadata(entry.path()) else {
                 continue;
@@ -164,7 +174,18 @@ fn dir_size(root: &Path) -> Option<u64> {
 }
 
 fn read_bounded(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
+    let link = fs::symlink_metadata(path).ok()?;
+    if link.file_type().is_symlink() || !link.is_file() {
+        return None;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut buffer = Vec::new();
     file.take(MAX_META_BYTES + 1)
         .read_to_end(&mut buffer)

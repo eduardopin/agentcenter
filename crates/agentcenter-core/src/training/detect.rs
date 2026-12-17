@@ -6,16 +6,69 @@ use super::{TrainingFramework, TrainingMethod, sanitized};
 const OUTPUT_DIR_FLAGS: [&str; 3] = ["--output_dir", "--output-dir", "-o"];
 const MAX_OUTPUT_DIR_CHARS: usize = 1024;
 
-/// Classifica um processo como treino quando `comm` ou o argv trazem marcadores conhecidos.
+const TRAINING_RUNTIMES: [&str; 7] = [
+    "accelerate",
+    "deepspeed",
+    "torchrun",
+    "axolotl",
+    "llama-finetune",
+    "llama-quantize",
+    "convert_hf_to_gguf",
+];
+
+const PACKAGE_MANAGERS: [&str; 2] = ["pip", "pip3"];
+
+/// Classifica um processo como treino quando o programa e um runtime de treino e o argv traz
+/// marcadores conhecidos. Um marcador no argv nao basta: `pip install peft` e `vim lora.md`
+/// nomeiam bibliotecas e arquivos sem executar treino.
 /// Devolve a ferramenta, o metodo e o `--output_dir` quando presente.
 pub fn detect_training_process(
     comm: &str,
     cmdline: &[String],
 ) -> Option<(TrainingFramework, TrainingMethod, Option<String>)> {
     let words = words(comm, cmdline);
+    if words
+        .iter()
+        .any(|word| PACKAGE_MANAGERS.contains(&word.as_str()))
+    {
+        return None;
+    }
+    if !is_training_runtime(comm, cmdline, &words) {
+        return None;
+    }
     let framework = detect_framework(&words)?;
     let method = detect_method(&words);
     Some((framework, method, output_dir(cmdline)))
+}
+
+fn basename(program: &str) -> String {
+    program
+        .rsplit('/')
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase()
+}
+
+fn is_python(program: &str) -> bool {
+    program.starts_with("python")
+}
+
+fn is_training_runtime(comm: &str, cmdline: &[String], words: &[String]) -> bool {
+    let from_argv = cmdline
+        .first()
+        .map_or_else(String::new, |arg| basename(arg.as_str()));
+    let programs = [basename(comm), from_argv];
+    if programs
+        .iter()
+        .any(|program| is_python(program) || TRAINING_RUNTIMES.contains(&program.as_str()))
+    {
+        return true;
+    }
+    if !programs.iter().any(|program| program == "uv") {
+        return false;
+    }
+    words.iter().any(|word| is_python(word))
+        || cmdline.iter().any(|arg| basename(arg).ends_with(".py"))
 }
 
 fn words(comm: &str, cmdline: &[String]) -> Vec<String> {

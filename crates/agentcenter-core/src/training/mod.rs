@@ -129,4 +129,42 @@ pub struct TrainingRun {
     pub gpu: Option<GpuMetrics>,
     pub seconds_since_last_step: Option<u64>,
     pub checkpoint_bytes: Option<u64>,
+    #[serde(default)]
+    pub has_non_finite_loss: bool,
+    #[serde(default)]
+    pub has_non_finite_grad_norm: bool,
+}
+
+impl TrainingRun {
+    /// Preenche a execucao com os metadados estruturados lidos do diretorio de saida.
+    ///
+    /// Os sinalizadores de valor nao finito atravessam aqui porque o JSON descarta NaN e infinito:
+    /// sem eles um `trainer_state.json` com perda NaN chegaria ao diagnostico como uma execucao
+    /// saudavel.
+    pub fn apply_metadata(&mut self, meta: &RunMetadata) {
+        if let Some(adapter) = &meta.adapter {
+            self.lora = Some(adapter.clone());
+        }
+        if let Some(bytes) = meta.checkpoint_bytes {
+            self.checkpoint_bytes = Some(bytes);
+        }
+        let Some(trainer) = &meta.trainer else {
+            return;
+        };
+        self.global_step = trainer.global_step;
+        self.max_steps = trainer.max_steps;
+        self.epoch = trainer.epoch;
+        self.history = trainer.history.clone();
+        self.has_non_finite_loss = trainer.has_non_finite_loss;
+        self.has_non_finite_grad_norm = trainer.has_non_finite_grad_norm;
+        self.latest_loss = latest(&trainer.history, |point| point.loss);
+        self.latest_eval_loss = latest(&trainer.history, |point| point.eval_loss);
+        self.latest_grad_norm = latest(&trainer.history, |point| point.grad_norm);
+        self.learning_rate = latest(&trainer.history, |point| point.learning_rate);
+        self.tokens_per_sec = latest(&trainer.history, |point| point.tokens_per_sec);
+    }
+}
+
+fn latest(history: &[StepMetric], field: impl Fn(&StepMetric) -> Option<f64>) -> Option<f64> {
+    history.iter().rev().find_map(field)
 }

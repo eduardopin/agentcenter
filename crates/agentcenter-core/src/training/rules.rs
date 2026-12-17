@@ -142,6 +142,19 @@ fn check_loss_non_finite(run: &TrainingRun, findings: &mut Vec<TrainingFinding>)
     {
         let loss = point.loss.unwrap_or(f64::NAN);
         findings.push(non_finite(point.step, loss));
+        return;
+    }
+    if run.has_non_finite_loss {
+        findings.push(finding(
+            FindingCode::LossNonFinite,
+            Severity::Critical,
+            format!(
+                "training loss is not finite at step {}, as recorded by the trainer state",
+                run.global_step
+            ),
+            "stop the run, lower the learning rate or enable gradient clipping, and resume from the last finite checkpoint",
+            vec![format!("step {}", run.global_step), "not finite".to_string()],
+        ));
     }
 }
 
@@ -166,7 +179,7 @@ fn check_vram(run: &TrainingRun, findings: &mut Vec<TrainingFinding>) {
     let used = u128::from(gpu.vram_used_bytes);
     let total = u128::from(gpu.vram_total_bytes);
     let percent = used as f64 * 100.0 / total as f64;
-    if used * 100 < total * 92 {
+    if percent < VRAM_HIGH_PCT {
         return;
     }
     let used_gib = gpu.vram_used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
@@ -176,7 +189,7 @@ fn check_vram(run: &TrainingRun, findings: &mut Vec<TrainingFinding>) {
         gpu.index, percent, used_gib, total_gib
     );
     let facts = vec![format!("GPU {}", gpu.index), format!("{percent:.0}%")];
-    if used * 100 >= total * 97 {
+    if percent >= VRAM_CRITICAL_PCT {
         findings.push(finding(
             FindingCode::VramOomCritical,
             Severity::Critical,
@@ -196,10 +209,39 @@ fn check_vram(run: &TrainingRun, findings: &mut Vec<TrainingFinding>) {
 }
 
 fn check_grad_norm(run: &TrainingRun, findings: &mut Vec<TrainingFinding>) {
+    if let Some(norm) = run.latest_grad_norm
+        && !norm.is_finite()
+    {
+        findings.push(grad_non_finite(run.global_step, norm));
+        return;
+    }
+    if let Some(point) = run
+        .history
+        .iter()
+        .rev()
+        .find(|point| point.grad_norm.is_some_and(|norm| !norm.is_finite()))
+    {
+        let norm = point.grad_norm.unwrap_or(f64::NAN);
+        findings.push(grad_non_finite(point.step, norm));
+        return;
+    }
+    if run.has_non_finite_grad_norm {
+        findings.push(finding(
+            FindingCode::GradNormExplosion,
+            Severity::Critical,
+            format!(
+                "gradient norm is not finite at step {}, as recorded by the trainer state",
+                run.global_step
+            ),
+            "enable gradient clipping at 1.0, lower the learning rate and restart from the last finite checkpoint",
+            vec![format!("step {}", run.global_step), "not finite".to_string()],
+        ));
+        return;
+    }
     let Some(norm) = run.latest_grad_norm else {
         return;
     };
-    if !norm.is_finite() || norm <= GRAD_NORM_EXPLOSION {
+    if norm <= GRAD_NORM_EXPLOSION {
         return;
     }
     findings.push(finding(
@@ -212,6 +254,17 @@ fn check_grad_norm(run: &TrainingRun, findings: &mut Vec<TrainingFinding>) {
         "enable gradient clipping at 1.0, lower the learning rate and skip the step while the norm stays high",
         vec![format!("{norm:.4}"), format!("{GRAD_NORM_EXPLOSION:.1}")],
     ));
+}
+
+fn grad_non_finite(step: u64, norm: f64) -> TrainingFinding {
+    let kind = if norm.is_nan() { "NaN" } else { "infinite" };
+    finding(
+        FindingCode::GradNormExplosion,
+        Severity::Critical,
+        format!("gradient norm is not finite ({kind}) at step {step}"),
+        "enable gradient clipping at 1.0, lower the learning rate and restart from the last finite checkpoint",
+        vec![format!("step {step}"), kind.to_string()],
+    )
 }
 
 fn check_loss_spike(run: &TrainingRun, findings: &mut Vec<TrainingFinding>) {
@@ -304,9 +357,9 @@ fn check_lora(run: &TrainingRun, findings: &mut Vec<TrainingFinding>) {
         findings.push(finding(
             FindingCode::LoraRankInvalid,
             Severity::High,
-            "LoRA rank r is 0, which cannot train an adapter".to_string(),
+            "LoRA rank r=0 cannot train an adapter".to_string(),
             "set r to 8, 16 or 32 and restart the run",
-            vec!["0".to_string()],
+            vec!["r=0".to_string()],
         ));
     } else {
         let ratio = lora.lora_alpha / f64::from(lora.r);
@@ -315,7 +368,7 @@ fn check_lora(run: &TrainingRun, findings: &mut Vec<TrainingFinding>) {
                 FindingCode::LoraAlphaRatioExtreme,
                 Severity::Medium,
                 format!(
-                    "lora_alpha {:.1} with r {} gives alpha/r {ratio:.2}, outside the recommended 1-2",
+                    "lora_alpha {:.1} with r {} gives alpha/r {ratio:.2}, outside the recommended {LORA_RATIO_MIN}-{LORA_RATIO_MAX:.0}",
                     lora.lora_alpha, lora.r
                 ),
                 "set lora_alpha to r or 2 * r and restart the run",
