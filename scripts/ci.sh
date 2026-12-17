@@ -81,11 +81,14 @@ prepare_test_display() {
     return 2
 }
 
-# Mesmas versoes das features do crates/agentcenter/Cargo.toml (v4_22, v1_9).
+# Mesmas versoes das features do crates/agentcenter/Cargo.toml (v4_20, v1_8).
 # Sem elas o clippy do workspace ja falharia, mas no meio do build do gtk4-sys.
-step "pkg-config: gtk4 >= 4.22, libadwaita-1 >= 1.9"
+step "platform matrix: docs, README and Cargo.toml minimums agree"
+bash scripts/test-platform-matrix.sh
+
+step "pkg-config: gtk4 >= 4.20, libadwaita-1 >= 1.8"
 command -v pkg-config >/dev/null 2>&1 || { echo "ci: pkg-config not found (apt install pkgconf)" >&2; exit 2; }
-for dep in gtk4:4.22 libadwaita-1:1.9; do
+for dep in gtk4:4.20 libadwaita-1:1.8; do
     name="${dep%%:*}" min="${dep#*:}"
     if ! pkg-config --atleast-version="$min" "$name"; then
         have="$(pkg-config --modversion "$name" 2>/dev/null || echo missing)"
