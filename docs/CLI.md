@@ -15,6 +15,8 @@ commands:
   signal     stop, resume, terminate or kill a session or one process
   reclaim    idle sessions by memory, with the command to end each (read only)
   slm        probe or run a loopback local model server within its memory budget
+  training   SFT/LoRA runs, GPU telemetry and deterministic health findings
+  harness    versioned NDJSON frames or a 0600 Unix socket for an orchestrator
 
 run `agentcenter-cli <command> --help` for the options of a command
 ```
@@ -232,5 +234,66 @@ Only loopback addresses are accepted. A model larger than the configured
 budget is refused before spawning (exit code 2). The eval gate passes only
 when state accuracy is above 75.0% and router accuracy above 80.0%; a failed
 gate exits with code 1, while usage and validation errors exit with code 2.
+```
+
+## training
+
+SFT/LoRA runs, GPU telemetry and deterministic health findings
+
+```text
+usage: agentcenter-cli training [--json] [--run-dir DIR]... [--no-gpu] [--llm URL]
+
+Inspect live SFT/LoRA runs, their adapter and trainer metadata, GPU and VRAM
+telemetry, and the deterministic health rules over each run. `--run-dir` reads
+the run directory offline instead of scanning /proc, so the output is the same
+on a machine without a GPU.
+
+  --json           versioned JSON object (schema_version 1)
+  --run-dir DIR    inspect DIR as a training run (repeatable, skips /proc)
+  --no-gpu         skip GPU probing (gpus is empty and deterministic)
+  --llm URL        loopback model for the guarded advisory (env AGENTCENTER_LLM)
+
+Only loopback model addresses are accepted; anything else exits 2. Dataset
+samples, prompts and assistant text are never read or serialized: the output
+carries run metadata, numbers and rule text only.
+```
+
+## harness
+
+versioned NDJSON frames or a 0600 Unix socket for an orchestrator
+
+```text
+usage: agentcenter-cli harness --once [options]
+       agentcenter-cli harness --stream [--interval-ms N] [--max-frames N] [options]
+       agentcenter-cli harness --socket PATH [--max-requests N] [options]
+
+Deterministic integration bridge for an external harness: one versioned JSON
+snapshot, one NDJSON frame per interval, or an opt-in Unix socket that answers
+newline-delimited query commands. Every mode accepts --run-dir, --no-gpu and
+--llm, so a test drives every path without a GPU or a live training process.
+
+  --once              print one snapshot frame and exit
+  --stream            print one compact frame per interval, flushed immediately
+  --interval-ms N     time between stream frames (default 1000, minimum 100)
+  --max-frames N      stop the stream after N frames
+  --socket PATH       serve queries on a Unix socket with mode 0600
+  --max-requests N    stop the socket server after N requests
+  --run-dir DIR       inspect DIR as a training run (repeatable, no /proc scan)
+  --no-gpu            skip GPU probing (gpus is empty and deterministic)
+  --llm URL           loopback model for the guarded advisory (env AGENTCENTER_LLM)
+
+The socket is created only inside an existing directory this user can write, is
+refused on a symlink or an existing regular file (which is never removed), and
+is removed again on a clean shutdown. Request lines are capped at 4096 bytes,
+client reads and writes time out so a slow peer cannot stall the server, and
+unknown or malformed commands answer `ok: false` without stopping it.
+
+Query commands (one JSON object per line):
+  {"cmd":"ping"}      -> schema_version 1, ok true, event pong
+  {"cmd":"snapshot"}  -> full snapshot frame with sessions, training, gpus
+  {"cmd":"training"}  -> runs with deterministic findings, and gpus
+
+Only loopback model addresses are accepted. Dataset samples, prompts and
+assistant text never appear in any frame.
 ```
 
