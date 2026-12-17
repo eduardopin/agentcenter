@@ -1,0 +1,7 @@
+{"type":"session","id":"01a147c7-5769-739f-8d7a-6e1addc5ac7d","cwd":"/home/dev/app","timestamp":"2026-10-17T02:53:28.810Z"}
+{"type":"message","timestamp":"2026-10-17T02:53:30.000Z","message":{"role":"user","content":[{"type":"text","text":"AGENTCENTER-CANARY-PROMPT-1 please check the auth flow"}]}}
+{"type":"message","timestamp":"2026-10-17T02:53:32.000Z","message":{"role":"assistant","provider":"local","content":[{"type":"thinking","thinking":"AGENTCENTER-CANARY-THINK-4 let me look"},{"type":"toolCall","id":"call_01","name":"bash","arguments":{"command":"rg auth AGENTCENTER-CANARY-TOOL-IN-2"}},{"type":"text","text":"I will check the files now."}],"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0},"stopReason":"toolUse"}}
+{"type":"message","timestamp":"2026-10-17T02:53:33.000Z","message":{"role":"toolResult","toolCallId":"call_01","content":[{"type":"text","text":"AGENTCENTER-CANARY-TOOL-OUT-3 auth.rs:12"}]}}
+{"type":"message","timestamp":"2026-10-17T02:53:35.000Z","message":{"role":"assistant","provider":"local","content":[{"type":"text","text":"I reviewed the handler.\n\nAGENTCENTER-CANARY-PARA-7f3a9c fixed 3 bugs in auth."}],"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0},"stopReason":"stop"}}
+{"type":"compaction","timestamp":"2026-10-17T02:53:36.000Z","summary":"AGENTCENTER-CANARY-PI-COMPACT-11","firstKeptEntryId":"call_01","tokensBefore":1000}
+{"type":"branch_summary","timestamp":"2026-10-17T02:53:37.000Z","summary":"AGENTCENTER-CANARY-PI-BRANCH-12","fromId":"call_01"}

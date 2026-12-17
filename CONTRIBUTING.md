@@ -420,6 +420,21 @@ cached, included in a snapshot or in `Debug` output, quoted in a refusal reason,
 or sent to any non-loopback host. For every other path the older rule stands
 unchanged: never stored, logged or sent.
 
+A second setting is the same exception for a smaller read, and it is also off
+on a fresh install: **Let the local model summarize the last assistant
+paragraph**. When the user turns it on and points it at a loopback endpoint
+(`127.0.0.1`, `[::1]` or `localhost`), the last non-empty assistant text
+paragraph of a Claude Code, Codex or pi transcript, at most 2000 characters,
+may be sent to that loopback model for a one-line summary. The address is
+checked before the transcript is opened: any non-loopback host is refused with
+a usage error and no transcript text leaves the process. The reader skips user
+prompts, tool calls, tool inputs and tool outputs, thinking blocks and compact
+summaries while parsing. Prompts, tool inputs and tool outputs remain metadata
+only: they are never read for this job and never sent. The paragraph is not
+stored, logged, cached, included in a snapshot or in `Debug` output, or quoted
+in a refusal reason; a summary that carries a number absent from the paragraph
+is refused and the answer falls back to rules.
+
 Every overlay that opens a transcript ships a canary test: its fixture
 transcript carries a unique string, for example `AGENTCENTER-CANARY-7f3a9c`,
 inside every content field (prompt, answer, tool input and output), and the
