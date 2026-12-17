@@ -74,7 +74,7 @@ const LLM_ENV: &str = "AGENTCENTER_LLM";
 const DEFAULT_EVAL_DATA_DIR: &str = "tools/slm";
 const DEFAULT_EVAL_TIMEOUT_MS: u64 = 60_000;
 const EVAL_MAX_TOKENS: u32 = 120;
-const EVAL_SYSTEM_ACCURACY_GATE: f64 = 75.0;
+const EVAL_STATE_ACCURACY_GATE: f64 = 75.0;
 const EVAL_ROUTER_ACCURACY_GATE: f64 = 80.0;
 
 /// Prefix of the error returned when the eval gate fails, so `main` maps it to exit code 1.
@@ -494,13 +494,9 @@ fn strip_think(raw: &str) -> String {
 
 fn answer_passes(answer: &str, expected: &Value) -> bool {
     let clean = strip_think(answer);
-    let text = clean.trim();
-    match serde_json::from_str::<Value>(text) {
+    match serde_json::from_str::<Value>(clean.trim()) {
         Ok(value) => &value == expected,
-        Err(_) => match expected {
-            Value::String(want) => text == want.trim(),
-            _ => false,
-        },
+        Err(_) => false,
     }
 }
 
@@ -544,10 +540,13 @@ fn score_task(
     stub: bool,
     endpoint: Option<&Endpoint>,
     timeout: Duration,
-) -> EvalScore {
+) -> Result<EvalScore, String> {
     let mut passed = 0;
     let mut times = Vec::new();
-    for row in &task.rows {
+    for (index, row) in task.rows.iter().enumerate() {
+        if STOP_REQUESTED.load(Ordering::SeqCst) {
+            return Err(format!("slm eval: interrupted on row {index}"));
+        }
         if stub {
             passed += 1;
             continue;
@@ -568,20 +567,22 @@ fn score_task(
         );
         job.grammar = Some(task.grammar.clone());
         job.max_tokens = EVAL_MAX_TOKENS;
-        let answer = endpoint
-            .and_then(|target| complete(target, &job).ok())
-            .unwrap_or_default();
+        let target = endpoint.ok_or_else(|| {
+            format!("slm eval: request failed on row {index}: no endpoint configured")
+        })?;
+        let answer = complete(target, &job)
+            .map_err(|err| format!("slm eval: request failed on row {index}: {err}"))?;
         times.push(started.elapsed().as_secs_f64());
         if answer_passes(&answer, &row.expected) {
             passed += 1;
         }
     }
-    EvalScore {
+    Ok(EvalScore {
         passed,
         total: task.rows.len(),
         p50_s: median(&times),
         p95_s: p95(&times),
-    }
+    })
 }
 
 fn peak_rss_mb(pid: u32) -> u64 {
@@ -599,6 +600,12 @@ fn peak_rss_mb(pid: u32) -> u64 {
         }
     }
     0
+}
+
+fn stop_managed(managed: &mut Option<Server>) {
+    if let Some(mut server) = managed.take() {
+        server.stop();
+    }
 }
 
 fn run_eval(options: EvalOptions) -> Result<(), String> {
@@ -647,20 +654,31 @@ fn run_eval(options: EvalOptions) -> Result<(), String> {
     }
 
     let timeout = Duration::from_millis(options.timeout_ms);
-    let state_score = score_task(&state, options.stub, endpoint.as_ref(), timeout);
-    let router_score = score_task(&router, options.stub, endpoint.as_ref(), timeout);
+    if managed.is_some() {
+        install_termination_handlers();
+    }
+    let scored =
+        score_task(&state, options.stub, endpoint.as_ref(), timeout).and_then(|state_score| {
+            score_task(&router, options.stub, endpoint.as_ref(), timeout)
+                .map(|router_score| (state_score, router_score))
+        });
+    let (state_score, router_score) = match scored {
+        Ok(scores) => scores,
+        Err(err) => {
+            stop_managed(&mut managed);
+            return Err(err);
+        }
+    };
     let peak = match &managed {
         Some(server) => peak_rss_mb(server.pid()),
         None => 0,
     };
-    if let Some(mut server) = managed.take() {
-        server.stop();
-    }
+    stop_managed(&mut managed);
 
     let state_accuracy = percent(state_score.passed, state_score.total);
     let router_accuracy = percent(router_score.passed, router_score.total);
     let gate =
-        state_accuracy > EVAL_SYSTEM_ACCURACY_GATE && router_accuracy > EVAL_ROUTER_ACCURACY_GATE;
+        state_accuracy > EVAL_STATE_ACCURACY_GATE && router_accuracy > EVAL_ROUTER_ACCURACY_GATE;
 
     if options.json {
         let doc = json!({
@@ -808,6 +826,7 @@ mod tests {
             &expected
         ));
         assert!(!answer_passes("{\"state\": \"working\"}", &expected));
+        assert!(!answer_passes("idle", &json!("idle")));
         assert_eq!(percent(3, 4), 75.0);
         assert_eq!(percent(0, 0), 0.0);
         assert_eq!(median(&[1.0, 2.0, 3.0]), 2.0);

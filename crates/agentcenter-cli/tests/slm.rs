@@ -386,6 +386,73 @@ fn slm_eval_llm_fails_gate_on_wrong_answers() {
 }
 
 #[test]
+fn slm_eval_llm_fails_gate_on_exact_boundary_accuracies() {
+    let dir = TempDir::new("ac-cli-slm-eval-boundary").unwrap();
+    write_eval_fixture(dir.path());
+    let mut answers = HashMap::new();
+    for index in 1..=3 {
+        answers.insert(
+            format!("state input {index}"),
+            serde_json::json!({"state": "working"}).to_string(),
+        );
+    }
+    for index in 1..=4 {
+        answers.insert(
+            format!("router input {index}"),
+            serde_json::json!({"action": "compact", "target": "alpha"}).to_string(),
+        );
+    }
+    let fake = start_fake_llm(answers, "{}");
+    let out = run_cli(&[
+        "slm",
+        "eval",
+        "--llm",
+        &fake.url,
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--timeout-ms",
+        "5000",
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("state 75.0%"), "{stdout}");
+    assert!(stdout.contains("router 80.0%"), "{stdout}");
+    assert!(stdout.contains("gate: fail"), "{stdout}");
+}
+
+#[test]
+fn slm_eval_llm_transport_failure_exits_2_not_gate_fail() {
+    let dir = TempDir::new("ac-cli-slm-eval-transport").unwrap();
+    write_eval_fixture(dir.path());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 256];
+            let _ = stream.read(&mut buf);
+        }
+    });
+    let url = format!("http://{addr}");
+    let out = run_cli(&[
+        "slm",
+        "eval",
+        "--llm",
+        &url,
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "--timeout-ms",
+        "5000",
+    ]);
+    handle.join().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("request failed on row 0"), "{err}");
+    assert!(!err.contains("gate failed"), "{err}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("gate: fail"), "{stdout}");
+}
+
+#[test]
 fn slm_eval_llm_refuses_non_loopback_with_exit_2() {
     let out = run_cli(&[
         "slm",
