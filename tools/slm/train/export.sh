@@ -30,7 +30,11 @@ if [ "$NEED_TAR" = 1 ]; then
     mkdir -p "$SRC"
     curl -fL --retry 3 -o "$TAR" "https://github.com/ggml-org/llama.cpp/archive/refs/tags/$TAG.tar.gz"
   fi
-  echo "$LLAMA_CPP_TAR_SHA256  $TAR" | sha256sum -c -
+  if ! echo "$LLAMA_CPP_TAR_SHA256  $TAR" | sha256sum -c -; then
+    rm -f "$TAR"
+    echo "export: $TAR failed its SHA-256 check and was removed; rerun to download it again" >&2
+    exit 2
+  fi
 fi
 if [ ! -f "$SRC/convert_hf_to_gguf.py" ]; then
   tar xzf "$TAR" -C "$SRC" --strip-components=1 "llama.cpp-$TAG/convert_hf_to_gguf.py" "llama.cpp-$TAG/gguf-py" "llama.cpp-$TAG/LICENSE"
@@ -60,7 +64,11 @@ if [ -z "$Q" ]; then
   fi
   mkdir -p bin
   curl -fL --retry 3 -o "bin/$ASSET" "https://github.com/ggml-org/llama.cpp/releases/download/$TAG/$ASSET"
-  echo "$LLAMA_QUANTIZE_SHA256  bin/$ASSET" | sha256sum -c -
+  if ! echo "$LLAMA_QUANTIZE_SHA256  bin/$ASSET" | sha256sum -c -; then
+    rm -f "bin/$ASSET"
+    echo "export: bin/$ASSET failed its SHA-256 check and was removed; rerun to download it again" >&2
+    exit 2
+  fi
   mkdir -p "bin/llama-$TAG"
   tar xzf "bin/$ASSET" -C "bin/llama-$TAG" --strip-components=1
   Q=$(find "bin/llama-$TAG" -name 'llama-quantize*' -type f | head -1)

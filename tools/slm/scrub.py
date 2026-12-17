@@ -13,7 +13,9 @@ import sys
 
 RULES = [
     ("PRIVATE_KEY", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)),
-    ("PRIVATE_KEY_BODY", re.compile(r"(?m)^(?:[A-Za-z0-9+/=]{60,68}\r?\n){3,}-----END [A-Z ]*PRIVATE KEY-----")),
+    ("PRIVATE_KEY_BODY", re.compile(
+        r"(?m)(?:^[^\n]*?[A-Za-z0-9+/=]{16,76}[ \t]*\r?\n)+^[^\n]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("PRIVATE_KEY_END", re.compile(r"(?m)^[^\n]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")),
     ("AWS_KEY", re.compile(r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[A-Z0-9]{16}\b")),
     ("GITHUB_TOKEN", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
     ("API_KEY", re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_\-]{16,}")),
@@ -31,7 +33,7 @@ RULES = [
         r"(?!<REDACTED)[^\"'\s,;]{3,}")),
     ("CLI_SECRET", re.compile(r"(?i)(--(?:password|passwd|token|api[-_]?key|secret|account[-_]?key)\s+)(\S+)")),
     ("CLI_P", re.compile(r"(?<!\S)(-p\s+)(?=\S*[0-9])\S{10,}")),
-    ("CLI_P_ATTACHED", re.compile(r"(?<!\S)(-p)([^\s=]{4,})")),
+    ("CLI_P_ATTACHED", re.compile(r"(?i)(\b(?:mysql|mariadb|mongo|mongosh)\b[^\n]*?(?<!\S)-p)([^\s=]{1,})")),
     ("ENV_SECRET", re.compile(r"\b([A-Z][A-Z0-9_]{2,}=)([A-Za-z0-9+/_\-]{24,}={0,2})(?=\s|$|['\"])")),
     ("URL_CREDS", re.compile(r"(://[^/\s:@]+:)[^/\s@]{3,}(@)")),
     ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")),

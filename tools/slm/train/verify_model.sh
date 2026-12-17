@@ -21,7 +21,8 @@ if [ ! -r "$FILE" ]; then
   echo "UNREADABLE $FILE" >&2
   exit 2
 fi
-ACTUAL=$(sha256sum < "$FILE" | cut -d' ' -f1)
+RAW=$(sha256sum < "$FILE") || { echo "UNREADABLE $FILE" >&2; exit 2; }
+ACTUAL=${RAW%% *}
 if [ "$ACTUAL" = "$EXPECTED" ]; then
   echo OK
   exit 0

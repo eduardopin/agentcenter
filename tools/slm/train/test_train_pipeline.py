@@ -34,6 +34,12 @@ import scrub as scrub_module
 def planted_secret_cases():
     pem_line = "MIIE" + "A" * 60
     pem = "\n".join([pem_line] * 3) + "\n-----END " + "RSA PRIVATE KEY-----"
+    rsa_tail = "\n".join([pem_line] * 25 + ["AQIDBAUGBwgJCgsMDQ4PEBES"]) + "\n-----END PRIVATE KEY-----"
+    openssh_line = "AAAA" + "B" * 66
+    openssh_tail = "\n".join([openssh_line] * 3) + "\n-----END OPENSSH PRIVATE KEY-----"
+    ed25519_line = "CERT" + "C" * 60
+    ed25519_tail = ed25519_line + "\n-----END PRIVATE KEY-----"
+    ec_p256 = "\n".join(["  │ " + "MHcCAQEE" + "D" * 56, "  │ " + "E" * 36, "  │ -----END EC PRIVATE KEY-----"])
     value = "abcDEF123ghiJKL456mnoPQR"
     return [
         ("AK" + "IA" + "IOSFODNN7EXAMPLE", "AK" + "IA" + "IOSFODNN7EXAMPLE"),
@@ -49,7 +55,7 @@ def planted_secret_cases():
         ("--password " + "hunter2hunter2", "hunter2hunter2"),
         ("--token " + value, value),
         ("--api-key " + value, value),
-        ("-p" + "hunter2hunter2", "hunter2hunter2"),
+        ("mysql -u root -p" + "hunter2hunter2", "hunter2hunter2"),
         ("-p " + "hunter2hunter2", "hunter2hunter2"),
         ("AI" + "za" + "SyB1234567890abcdefghijklmnop", "AI" + "za" + "SyB1234567890abcdefghijklmnop"),
         ("gl" + "pat-" + "1234567890abcdefghij", "gl" + "pat-" + "1234567890abcdefghij"),
@@ -57,6 +63,10 @@ def planted_secret_cases():
         ("h" + "f_" + "1234567890abcdefghijklmnop", "h" + "f_" + "1234567890abcdefghijklmnop"),
         ("np" + "m_" + "1234567890abcdefghijklmnop", "np" + "m_" + "1234567890abcdefghijklmnop"),
         (pem, pem_line),
+        (rsa_tail, pem_line),
+        (openssh_tail, openssh_line),
+        (ed25519_tail, ed25519_line),
+        (ec_p256, "MHcCAQEE"),
     ]
 
 

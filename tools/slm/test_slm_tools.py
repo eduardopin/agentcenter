@@ -122,6 +122,16 @@ class ScrubTests(unittest.TestCase):
         text = "● Bash(cargo test -p api)\n  ⎿  Running… 12 tests passed in src/lib.rs"
         self.assertEqual(scrub_module.scrub(text), text)
         self.assertEqual(scrub_module.scrub("resolver 8.8.8.8"), "resolver 8.8.8.8")
+        for public in ("find . -print", "gcc -pthread", "docker run -p8080:80", "ssh -p2222 host"):
+            with self.subTest(text=public):
+                self.assertEqual(scrub_module.scrub(public), public)
+
+    def test_redacts_database_cli_password(self):
+        for text in ("mysql -u root -phunter2", "--password hunter2"):
+            with self.subTest(text=text):
+                out = scrub_module.scrub(text)
+                self.assertNotIn("hunter2", out)
+                self.assertIn("REDACTED", out)
 
 
 class JsonlDataTests(unittest.TestCase):
