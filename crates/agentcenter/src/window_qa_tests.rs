@@ -3182,6 +3182,10 @@ fn tab_order_reaches_the_open_detail_and_returns_to_the_list() {
         let list = session_rack(&window);
         let stops = tab_cycle(&window, gtk::DirectionType::TabForward);
         assert!(
+            stops.iter().all(|w| w.is_mapped()),
+            "a stop outside the mapped detail is never in the ring"
+        );
+        assert!(
             stops.iter().all(|w| within(w, &detail)),
             "the pushed detail is the only page in the ring"
         );
@@ -3222,6 +3226,10 @@ fn tab_order_walks_the_wide_detail_and_the_list_without_a_trap() {
         let list = session_rack(&window);
         let maps = window.map.widget().clone().upcast::<gtk::Widget>();
         let stops = tab_cycle(&window, gtk::DirectionType::TabForward);
+        assert!(
+            stops.iter().all(|w| w.is_mapped()),
+            "a hidden page or an unmapped widget is never a detail stop"
+        );
         tab_reaches_and_leaves(&stops, &detail, "the detail");
         tab_reaches_and_leaves(&stops, &list, "the list below it");
         assert!(
@@ -3307,6 +3315,153 @@ fn async_action_returns_window_focus_to_the_control_that_started_it() {
                         == Some(button.clone().upcast::<gtk::Widget>())
             }),
             "window focus returns to the control that started the action"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+fn focus_button(window: &Window) -> gtk::Button {
+    descendants(window.detail.toolbar.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.label().as_deref() == Some("Focus terminal"))
+        .expect("the terminal focus control")
+}
+
+#[test]
+fn async_focus_keeps_the_focus_the_user_moved_mid_flight() {
+    gtk::test_synced(|| {
+        adw::init().expect("isolated Broadway display required");
+        let app = adw::Application::builder()
+            .application_id("io.agentcenter.AsyncFocusMovedQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let snap = herdr_fixture();
+        let pid = snap.sessions[0].pid;
+        let window = Window::new(&app, true, &Prefs::from_source(None, None), |_| {});
+        window.window.set_default_size(1280, 800);
+        window.apply(Ok(Frame {
+            snapshot: Arc::new(snap.clone()),
+            history: None,
+        }));
+        window.window.present();
+        assert!(settle_until(|| window.list.select_pid(pid)));
+        settle();
+        let button = focus_button(&window);
+        assert!(settle_until(|| button.is_sensitive()));
+        assert!(button.grab_focus());
+        button.emit_clicked();
+        assert!(!button.is_sensitive(), "the read runs off the GTK thread");
+        window.list.focus_selected();
+        settle();
+        assert!(focus_is_on_a_list_row(&window), "the user moved the focus");
+        assert!(
+            settle_until(|| button.is_sensitive()),
+            "the read completes while the focus is elsewhere"
+        );
+        settle();
+        assert!(
+            focus_is_on_a_list_row(&window),
+            "the completion leaves the focus where the user moved it"
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn async_focus_does_not_follow_a_session_switch_mid_flight() {
+    gtk::test_synced(|| {
+        adw::init().expect("isolated Broadway display required");
+        let app = adw::Application::builder()
+            .application_id("io.agentcenter.AsyncFocusSwitchQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let snap = herdr_fixture();
+        let pid = snap.sessions[0].pid;
+        let other = snap.sessions[1].pid;
+        let window = Window::new(&app, true, &Prefs::from_source(None, None), |_| {});
+        window.window.set_default_size(1280, 800);
+        window.apply(Ok(Frame {
+            snapshot: Arc::new(snap.clone()),
+            history: None,
+        }));
+        window.window.present();
+        assert!(settle_until(|| window.list.select_pid(pid)));
+        settle();
+        let button = focus_button(&window);
+        assert!(settle_until(|| button.is_sensitive()));
+        assert!(button.grab_focus());
+        button.emit_clicked();
+        assert!(!button.is_sensitive(), "the read runs off the GTK thread");
+        window.list.focus_selected();
+        assert!(settle_until(|| window.list.select_pid(other)));
+        settle();
+        assert_eq!(window.detail.shown_pid(), Some(other));
+        for _ in 0..12 {
+            settle();
+            window.apply(Ok(Frame {
+                snapshot: Arc::new(snap.clone()),
+                history: None,
+            }));
+        }
+        assert!(
+            focus_is_on_a_list_row(&window),
+            "the completion never pulls the focus onto the switched session"
+        );
+        assert_ne!(
+            gtk::prelude::GtkWindowExt::focus(&window.window),
+            Some(button.upcast::<gtk::Widget>())
+        );
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn escape_closes_the_detail_mid_flight_without_a_focus_return() {
+    gtk::test_synced(|| {
+        adw::init().expect("isolated Broadway display required");
+        let app = adw::Application::builder()
+            .application_id("io.agentcenter.AsyncFocusEscapeQA")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let snap = herdr_fixture();
+        let pid = snap.sessions[0].pid;
+        let window = Window::new(&app, true, &Prefs::from_source(None, None), |_| {});
+        window.window.set_default_size(840, 700);
+        window.apply(Ok(Frame {
+            snapshot: Arc::new(snap.clone()),
+            history: None,
+        }));
+        window.window.present();
+        assert!(settle_until(|| window.list.select_pid(pid)));
+        window.list.focus_selected();
+        session_rack(&window).emit_by_name::<()>("activate", &[&0_u32]);
+        settle();
+        assert!(window.split.shows_content(), "the detail is open");
+        let button = focus_button(&window);
+        assert!(settle_until(|| button.is_sensitive()));
+        assert!(button.grab_focus());
+        button.emit_clicked();
+        assert!(!button.is_sensitive(), "the read runs off the GTK thread");
+        window.window.set_focus_visible(true);
+        assert!(press_escape(&window), "Esc is bound");
+        settle();
+        assert!(!window.split.shows_content(), "Esc closes the detail");
+        assert!(focus_is_on_a_list_row(&window), "focus returns to the row");
+        assert!(
+            settle_until(|| button.is_sensitive()),
+            "the read completes with the detail gone"
+        );
+        settle();
+        assert!(
+            focus_is_on_a_list_row(&window),
+            "an unmapped detail never takes the focus back"
         );
         window.window.close();
         settle();

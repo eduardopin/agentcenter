@@ -1223,15 +1223,17 @@ const REQUEST_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// so the window never falls to `None` or to the first widget at the top.
 struct AsyncFocus {
     origin: RefCell<Option<gtk::Widget>>,
-    fallback: gtk::Widget,
+    fallback: gtk::glib::WeakRef<gtk::Widget>,
     lost: Cell<bool>,
 }
 
 impl AsyncFocus {
     fn new(fallback: &impl IsA<gtk::Widget>) -> Rc<Self> {
+        let weak = gtk::glib::WeakRef::new();
+        weak.set(Some(fallback.upcast_ref::<gtk::Widget>()));
         Rc::new(Self {
             origin: RefCell::default(),
-            fallback: fallback.clone().upcast(),
+            fallback: weak,
             lost: Cell::new(false),
         })
     }
@@ -1272,13 +1274,43 @@ impl AsyncFocus {
         b.connect_sensitive_notify(handler);
     }
 
+    fn user_moved_focus(&self, origin: &gtk::Widget) -> bool {
+        let Some(window) = origin.root().and_downcast::<gtk::Window>() else {
+            return false;
+        };
+        let Some(current) = gtk::prelude::GtkWindowExt::focus(&window) else {
+            return false;
+        };
+        if current == *origin {
+            return false;
+        }
+        let Some(fallback) = self.fallback.upgrade() else {
+            return true;
+        };
+        if current == fallback {
+            return false;
+        }
+        if !current.is_ancestor(&fallback) {
+            return true;
+        }
+        current.is_mapped() && current.is_sensitive()
+    }
+
     /// The result is in: focus goes back to the control that started it, or
     /// to the container when the control cannot take it.
     fn restore(&self) {
         let Some(origin) = self.origin.borrow().clone() else {
             return;
         };
-        if origin.root().is_none() || !origin.is_visible() || !origin.is_focusable() {
+        if self.user_moved_focus(&origin) {
+            self.origin.replace(None);
+            return;
+        }
+        if origin.root().is_none()
+            || !origin.is_visible()
+            || !origin.is_focusable()
+            || !origin.is_mapped()
+        {
             self.origin.replace(None);
             self.hold();
         } else if origin.is_sensitive() {
@@ -1295,19 +1327,38 @@ impl AsyncFocus {
         }
     }
 
+    /// A dialog closed without starting the action: no control is waiting for
+    /// the focus back.
+    fn release(&self) {
+        let idle = self
+            .origin
+            .borrow()
+            .as_ref()
+            .is_some_and(|o| o.is_visible() && o.is_sensitive());
+        if idle && !self.lost.get() {
+            self.origin.replace(None);
+        }
+    }
+
     fn hold(&self) {
-        if let Some(window) = self.fallback.root().and_downcast::<gtk::Window>() {
+        let Some(fallback) = self.fallback.upgrade() else {
+            return;
+        };
+        if let Some(window) = fallback.root().and_downcast::<gtk::Window>() {
             let current = gtk::prelude::GtkWindowExt::focus(&window);
             let outside = current
                 .as_ref()
-                .is_some_and(|f| f != &self.fallback && !f.is_ancestor(&self.fallback));
+                .is_some_and(|f| f != &fallback && !f.is_ancestor(&fallback));
             if outside {
                 return;
             }
         }
-        self.fallback.set_focusable(true);
-        if !self.fallback.grab_focus() {
-            self.fallback.set_focusable(false);
+        if !fallback.is_mapped() {
+            return;
+        }
+        fallback.set_focusable(true);
+        if !fallback.grab_focus() {
+            fallback.set_focusable(false);
         }
     }
 }
@@ -1332,6 +1383,8 @@ pub struct Detail {
     /// The control that started the terminal-focus read, restored when its
     /// result lands.
     focus_return: Rc<AsyncFocus>,
+    controls_return: Rc<AsyncFocus>,
+    header_return: Rc<AsyncFocus>,
     /// The feedback line holds the reason the focus button is off.
     reason_shown: Cell<bool>,
     /// The list Action request in flight; a newer one ends the older poll.
@@ -1485,6 +1538,16 @@ impl Detail {
             .title_widget(&gtk::Box::new(gtk::Orientation::Horizontal, 0))
             .build();
         let header_return = AsyncFocus::new(&header);
+        let held_header = gtk::EventControllerFocus::new();
+        {
+            let bar = header.clone().upcast::<gtk::Widget>();
+            held_header.connect_is_focus_notify(move |c| {
+                if !c.is_focus() {
+                    bar.set_focusable(false);
+                }
+            });
+        }
+        header.add_controller(held_header);
         for (short, long) in [("Compact", "Compact…"), ("Handoff", "Handoff…")] {
             let target = descendants(session_controls.widget.upcast_ref())
                 .into_iter()
@@ -1687,6 +1750,8 @@ impl Detail {
             focus_target,
             focusing,
             focus_return,
+            controls_return,
+            header_return,
             reason_shown: Cell::new(false),
             request_gen: Cell::new(0),
             shown: RefCell::new(None),
@@ -1783,6 +1848,22 @@ impl Detail {
         self.pid.get()
     }
 
+    /// Ends every pending focus return: the shown session changed or the
+    /// detail panel left the screen.
+    pub fn clear_async_focus(&self) {
+        self.focus_return.gone();
+        self.controls_return.gone();
+        self.header_return.gone();
+    }
+
+    /// A dialog closed with nothing dispatched: the controls keep no pending
+    /// focus return.
+    pub fn release_async_focus(&self) {
+        self.focus_return.release();
+        self.controls_return.release();
+        self.header_return.release();
+    }
+
     fn click_control(&self, op: actions_ui::RowOp) -> bool {
         let long = match op {
             actions_ui::RowOp::Compact => "Compact…",
@@ -1808,7 +1889,7 @@ impl Detail {
             self.reason_shown.set(false);
             self.focus_target.replace(None);
             self.focus.set_sensitive(false);
-            self.focus_return.gone();
+            self.clear_async_focus();
             self.starttime.set(
                 snap.and_then(|s| s.sessions.iter().find(|s| Some(s.pid) == pid))
                     .and_then(|s| s.starttime),
@@ -1824,6 +1905,7 @@ impl Detail {
         match snap {
             Some(s) => self.apply(s, history, home),
             None if pid.is_none() => {
+                self.clear_async_focus();
                 self.session_controls.set_session(None);
                 self.set_page(STACK_NONE);
             }
@@ -1854,7 +1936,7 @@ impl Detail {
             self.session_controls.set_session(None);
             self.focus_target.replace(None);
             self.focus.set_sensitive(false);
-            self.focus_return.gone();
+            self.clear_async_focus();
             self.target.replace(None);
             self.actions.set_sensitive(false);
             if self.stack.visible_child_name().as_deref() != Some(STACK_ENDED) {
