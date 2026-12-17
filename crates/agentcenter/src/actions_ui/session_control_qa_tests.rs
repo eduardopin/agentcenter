@@ -379,8 +379,12 @@ fn sampled_pi(session_id: &str, tick: u32) -> agentcenter_core::Session {
 
 /// Runs queued futures until the panel has no discovery in flight.
 fn settle(p: &Panel) {
+    settle_within(p, std::time::Duration::from_secs(5));
+}
+
+fn settle_within(p: &Panel, limit: std::time::Duration) {
     let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + limit;
     while (p.busy.get() || context.pending()) && std::time::Instant::now() < deadline {
         context.iteration(false);
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -920,6 +924,10 @@ fn pickup_discovery(
 
 /// Selects `key`, confirms the pickup and lets the scripted adapter run.
 fn run_pickup(agent: &str, key: &str) -> SessionControls {
+    run_pickup_within(agent, key, std::time::Duration::from_secs(5))
+}
+
+fn run_pickup_within(agent: &str, key: &str, limit: std::time::Duration) -> SessionControls {
     let controls = SessionControls::new(true);
     controls.set_discovery(pickup_discovery);
     controls.set_pickup(scripted_connect);
@@ -939,7 +947,7 @@ fn run_pickup(agent: &str, key: &str) -> SessionControls {
         .prepare(Action::Pickup)
         .unwrap();
     controls.panel.dispatch(prompt);
-    settle(&controls.panel);
+    settle_within(&controls.panel, limit);
     controls
 }
 
@@ -1217,6 +1225,166 @@ fn gtk_pickup_reaches_loaded_and_follows_the_new_session() {
     });
 }
 
+/// Claude Code's pickup reaches the same completion notice through the port:
+/// the new session ID and the handoff it read, with the check only on stage 6.
+#[test]
+fn gtk_claude_pickup_reaches_loaded() {
+    gtk::test_synced(|| {
+        adw::init().unwrap();
+        let controls = run_pickup_within("claude", "pickup-ok", std::time::Duration::from_secs(30));
+        assert_eq!(
+            check_visible(&controls.panel),
+            [false, false, false, false, false, true]
+        );
+        let text = controls.panel.reason.text();
+        assert!(text.contains("New session new-session-7 loaded"), "{text}");
+    });
+}
+
+fn wired_claude_discovery(
+    _: &agentcenter_core::Session,
+) -> Result<(Backend, Session), &'static str> {
+    let herdr = agentcenter_core::control::herdr::Endpoint {
+        socket: "/nonexistent/agentcenter-e2e.sock".into(),
+        server_pid: 0,
+        server_starttime: 0,
+    };
+    let mut s = selected("claude-wired");
+    s.agent = Agent::Claude;
+    s.cancel_supported = false;
+    s.expected = serde_json::json!({"sessionId": "00000000-0000-4000-8000-0000000000aa"});
+    Ok((Backend::Claude(herdr), s))
+}
+
+fn wired_pi_discovery(
+    native: &agentcenter_core::Session,
+) -> Result<(Backend, Session), &'static str> {
+    let mut endpoint = pi_endpoint(native);
+    endpoint.session_id = "wired".into();
+    let mut s = selected("pi-wired");
+    s.agent = Agent::Pi;
+    s.expected = serde_json::json!({"sessionId": "wired", "sessionFile": "/session.jsonl"});
+    Ok((Backend::Pi(Box::new(endpoint)), s))
+}
+
+fn drive_wired_pickup(
+    agent: &str,
+    discovery: Authenticate,
+    native: agentcenter_core::Session,
+) -> (Status, String) {
+    let controls = SessionControls::new(true);
+    controls.set_discovery(discovery);
+    let p = &controls.panel;
+    controls.set_session(Some(&native));
+    settle(p);
+    assert!(
+        visible_buttons(controls.widget.upcast_ref()).contains(&"Handoff + new session…".into()),
+        "{agent}: pickup not offered"
+    );
+    let prompt = p.controller.borrow().prepare(Action::Pickup).unwrap();
+    p.dispatch(prompt);
+    settle(p);
+    let status = p
+        .controller
+        .borrow()
+        .visible_status()
+        .cloned()
+        .unwrap_or_else(|| panic!("{agent}: no status"));
+    assert!(
+        !p.reason.text().contains("Checking"),
+        "{agent}: {}",
+        p.reason.text()
+    );
+    assert!(
+        p.buttons
+            .iter()
+            .any(|(a, b)| *a == Action::Pickup && b.is_visible()),
+        "{agent}: pickup stayed unavailable"
+    );
+    (status, p.reason.text().to_string())
+}
+
+/// Confirming Handoff + new session goes through the production adapter, not a
+/// placeholder. Claude Code's herdr socket is absent and Pi has no herdr pane,
+/// so both end in a terminal status with its reason instead of staying on
+/// "Checking".
+#[test]
+fn gtk_pickup_confirmation_drives_the_wired_adapters() {
+    gtk::test_synced(|| {
+        adw::init().unwrap();
+        let mut claude = sampled("claude", "claude-wired", true);
+        claude.overlay.as_mut().unwrap().agent_session_id =
+            Some("00000000-0000-4000-8000-0000000000aa".into());
+        let (status, text) = drive_wired_pickup("claude", wired_claude_discovery, claude);
+        assert!(status.terminal(), "claude: {status:?}");
+        assert!(
+            matches!(status, Status::Refused(_) | Status::Failed(_)),
+            "claude: {status:?} {text}"
+        );
+        let pi = sampled("pi", "pi-wired", false);
+        let (status, text) = drive_wired_pickup("pi", wired_pi_discovery, pi);
+        assert_eq!(status, Status::Failed("no_herdr_pane".into()), "{text}");
+    });
+}
+
+/// The section fits a 360 px and a 1280 px window with the stage list and the
+/// reason line shown: no visible child is allocated wider than its window.
+#[test]
+fn gtk_section_fits_narrow_and_wide_windows() {
+    gtk::test_synced(|| {
+        adw::init().unwrap();
+        let context = glib::MainContext::default();
+        for width in [360, 1280] {
+            let controls = SessionControls::new(false);
+            let p = &controls.panel;
+            let s = selected("session-a");
+            let request = {
+                let mut c = p.controller.borrow_mut();
+                c.select(Some(s.clone()));
+                let prompt = c.prepare(Action::Pickup).unwrap();
+                c.confirm(prompt, &s, "op-fit".into()).unwrap()
+            };
+            p.apply_progress(
+                &request,
+                Some(progress(&request, Stage::Clearing, State::Running, None)),
+            );
+            p.render();
+            let window = gtk::Window::new();
+            window.set_default_size(width, 800);
+            window.set_child(Some(&controls.widget));
+            window.present();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while controls.widget.width() != width && std::time::Instant::now() < deadline {
+                context.iteration(false);
+            }
+            assert_eq!(
+                controls.widget.width(),
+                width,
+                "{width}: the window did not take the requested size"
+            );
+            let (minimum, natural, _, _) =
+                controls.widget.measure(gtk::Orientation::Horizontal, -1);
+            assert!(minimum <= width, "{width}: section needs {minimum} px");
+            assert!(natural >= minimum);
+            let mut child = controls.widget.first_child();
+            while let Some(w) = child {
+                if w.is_visible() {
+                    let (child_minimum, _, _, _) = w.measure(gtk::Orientation::Horizontal, -1);
+                    assert!(
+                        child_minimum <= width,
+                        "{width}: {} needs {child_minimum} px",
+                        w.type_().name()
+                    );
+                }
+                child = w.next_sibling();
+            }
+            assert!(p.stages.widget.is_visible(), "{width}: stages hidden");
+            assert!(p.reason.is_visible(), "{width}: reason hidden");
+            window.destroy();
+        }
+    });
+}
+
 /// The pickup confirmation states target, sequence, cost, history and resume.
 #[test]
 fn pickup_confirmation_states_target_sequence_cost_and_resume() {
@@ -1417,10 +1585,75 @@ fn claude_ui_session_pickup_follows_handoff_capability() {
     assert_eq!(busy.pickup_disabled.as_deref(), Some("busy"));
 }
 
-/// The production adapter builds for Claude; Pi pickup stays unintegrated
-/// (PENDENCIAS.md blockers), so its button and adapter remain off.
+/// One Pi endpoint whose process identity is the sampled native session.
+fn pi_endpoint(native: &agentcenter_core::Session) -> agentcenter_core::control::pi::Endpoint {
+    serde_json::from_value(serde_json::json!({
+        "handoff_directory": "/private",
+        "model_auth": null,
+        "protocol_version": 3,
+        "session_id": "s",
+        "session_file": "/session.jsonl",
+        "pid": native.pid,
+        "process_starttime": native.starttime.unwrap().to_string(),
+        "instance_nonce": "n",
+        "expected": null,
+        "socket": "/nonexistent",
+        "capabilities": {
+            "handoff": {"enabled": true, "disabled_reason": null},
+            "compact": {"enabled": true, "disabled_reason": null}
+        }
+    }))
+    .unwrap()
+}
+
+/// Pi pickup follows the core's own check: a herdr pane for this exact Pi
+/// process with an enabled handoff. Outside herdr the panel says so in one line.
 #[test]
-fn gtk_default_pickup_connect_builds_claude_and_refuses_pi() {
+fn pi_pickup_capability_follows_herdr_target_and_handoff() {
+    use agentcenter_core::control::{Capability, herdr};
+    let native = sampled("pi", "pi-idle-herdr", true);
+    let endpoint = pi_endpoint(&native);
+    let target = herdr_target(&native).expect("herdr target");
+    assert_eq!(pi_pickup_disabled(&endpoint, Some(&target)), None);
+    assert_eq!(
+        pi_pickup_disabled(&endpoint, None).as_deref(),
+        Some(reason::PI_OUTSIDE_HERDR)
+    );
+    let mut other: herdr::Target = target.clone();
+    other.pid = endpoint.pid.wrapping_add(1);
+    assert_eq!(
+        pi_pickup_disabled(&endpoint, Some(&other)).as_deref(),
+        Some("identity")
+    );
+    let mut busy = endpoint.clone();
+    busy.capabilities.handoff = Capability::disabled("busy");
+    assert_eq!(
+        pi_pickup_disabled(&busy, Some(&target)).as_deref(),
+        Some("busy")
+    );
+    let mut placeholder = sampled("pi", "pi-idle-herdr", true);
+    placeholder
+        .overlay
+        .as_mut()
+        .unwrap()
+        .herdr
+        .as_mut()
+        .unwrap()
+        .pane_id = Some("current".into());
+    assert!(herdr_target(&placeholder).is_none(), "placeholder pane ID");
+    let mut session = selected("pi-pickup");
+    session.pickup_disabled = pi_pickup_disabled(&endpoint, None);
+    assert_eq!(
+        session.disabled_reason(Action::Pickup),
+        Some(reason::PI_OUTSIDE_HERDR)
+    );
+    assert!(humanize(Agent::Pi, reason::PI_OUTSIDE_HERDR).contains("needs Pi inside a herdr pane"));
+}
+
+/// The production adapter builds a port for Claude Code (CC6) and for Pi
+/// (CC5, protocol 3), so both have a runnable pickup once capability allows it.
+#[test]
+fn gtk_default_pickup_connect_builds_claude_and_pi() {
     gtk::test_synced(|| {
         adw::init().unwrap();
         let p = SessionControls::new(false).panel;
@@ -1436,26 +1669,13 @@ fn gtk_default_pickup_connect_builds_claude_and_refuses_pi() {
             connect(&Backend::Claude(herdr), &claude, &request).is_ok(),
             "default pickup adapter refuses Claude"
         );
-        let pi: agentcenter_core::control::pi::Endpoint =
-            serde_json::from_value(serde_json::json!({
-                "handoff_directory": "/private", "model_auth": null, "protocol_version": 2,
-                "session_id": "s", "session_file": "/session.jsonl", "pid": 1,
-                "process_starttime": "4242", "instance_nonce": "n", "expected": null,
-                "socket": "/nonexistent",
-                "capabilities": {"handoff": {"enabled": true, "disabled_reason": null},
-                                 "compact": {"enabled": true, "disabled_reason": null}}
-            }))
-            .unwrap();
+        let native = sampled_pi("pi-a", 0);
+        let pi = pi_endpoint(&native);
         let mut pi_request = request.clone();
         pi_request.session.agent = Agent::Pi;
         assert!(
-            connect(
-                &Backend::Pi(Box::new(pi)),
-                &sampled_pi("pi-a", 0),
-                &pi_request
-            )
-            .is_err(),
-            "Pi pickup must stay unintegrated"
+            connect(&Backend::Pi(Box::new(pi)), &native, &pi_request).is_ok(),
+            "default pickup adapter refuses Pi"
         );
     });
 }

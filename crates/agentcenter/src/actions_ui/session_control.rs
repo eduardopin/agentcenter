@@ -36,8 +36,6 @@ pub mod reason {
     /// Pi runs outside herdr: Pi only allows a new session inside a command,
     /// which CC5 sends through the herdr pane (owner, 22/10).
     pub const PI_OUTSIDE_HERDR: &str = "pi_outside_herdr";
-    /// The composite pickup adapter (CC5 Pi, CC6 Claude) is not in this build.
-    pub const PICKUP_NOT_INTEGRATED: &str = "pickup_not_integrated";
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +95,7 @@ impl Session {
                 )
             })
         };
+        let handoff = reason("handoff")?;
         Some(Self {
             agent: Agent::Pi,
             identity: serde_json::json!([manager, id, file]).to_string(),
@@ -104,9 +103,9 @@ impl Session {
             name,
             handoff_destination: directory,
             expected: expected.clone(),
-            handoff_disabled: reason("handoff")?,
+            handoff_disabled: handoff.clone(),
             compact_disabled: reason("compact")?,
-            pickup_disabled: Some(reason::PICKUP_NOT_INTEGRATED.into()),
+            pickup_disabled: Some(handoff.unwrap_or_else(|| reason::PI_OUTSIDE_HERDR.into())),
             cancel_supported: ["handoff", "compact"].iter().all(|action| {
                 metadata["capabilities"][action]["cancel_supported"].as_bool() == Some(true)
             }),
@@ -555,40 +554,177 @@ pub trait PickupPort: Send {
 /// Builds the adapter for one confirmed pickup request. Build only, no I/O:
 /// it runs on the GTK thread; sockets and transcripts belong in start/status.
 ///
-/// Production: [`pickup_connect_default`]. CC5 (Pi) still answers
-/// [`reason::PICKUP_NOT_INTEGRATED`] from `authenticated_session`.
+/// Production: [`pickup_connect_default`], which serves Claude Code in herdr
+/// (CC6) and Pi in a herdr pane (CC5, protocol 3).
 pub type PickupConnect =
     fn(&Backend, &agentcenter_core::Session, &Request) -> Result<Box<dyn PickupPort>, &'static str>;
 
-/// Pi's pickup until CC5 is integrated: never reached, because discovery
-/// hides that button with `pickup_not_integrated`.
-pub fn pickup_not_integrated(
-    _: &Backend,
-    _: &agentcenter_core::Session,
-    _: &Request,
-) -> Result<Box<dyn PickupPort>, &'static str> {
-    Err("Pickup adapter is not integrated")
-}
-
-/// Production adapter: Claude Code in herdr (CC6). Pi pickup stays off
-/// (PENDENCIAS.md blockers); discovery hides its button as well.
+/// Production adapter: Claude Code in herdr (CC6) and Pi in a herdr pane
+/// (CC5, protocol 3). Both keep the same [`PickupPort`] contract, so the panel
+/// polls either one with its own operation ID.
 pub fn pickup_connect_default(
     backend: &Backend,
     native: &agentcenter_core::Session,
     request: &Request,
 ) -> Result<Box<dyn PickupPort>, &'static str> {
     use agentcenter_core::control::claude;
-    let Backend::Claude(endpoint) = backend else {
-        return pickup_not_integrated(backend, native, request);
-    };
-    let subject = claude::Subject::from_session(native)
-        .map_err(|_| "Session changed; review a new confirmation")?;
-    let home = std::env::var_os("HOME").ok_or("Home directory unavailable")?;
-    Ok(Box::new(ClaudePickup {
-        controller: claude::Controller::new(endpoint.clone(), claude::Env::new(home.into())),
-        subject,
-    }))
+    match backend {
+        Backend::Claude(endpoint) => {
+            let subject = claude::Subject::from_session(native)
+                .map_err(|_| "Session changed; review a new confirmation")?;
+            let home = std::env::var_os("HOME").ok_or("Home directory unavailable")?;
+            Ok(Box::new(ClaudePickup {
+                controller: claude::Controller::new(
+                    endpoint.clone(),
+                    claude::Env::new(home.into()),
+                ),
+                subject,
+            }))
+        }
+        Backend::Pi(endpoint) => Ok(Box::new(PiPickup {
+            endpoint: endpoint.as_ref().clone(),
+            target: herdr_target(native),
+            runtime: std::env::var_os("XDG_RUNTIME_DIR").map(Into::into),
+            operation_id: request.operation_id.clone(),
+            sent: false,
+            stage: Stage::HandoffRunning,
+            timeout: std::time::Duration::from_secs(2),
+        })),
+    }
 }
+
+/// Pi pickup: the protocol 3 arm plus the `/agentcenter-pickup` command typed
+/// into the herdr pane. One port per confirmed request: `start` sends once and
+/// every `status` reads the same operation ID.
+struct PiPickup {
+    endpoint: agentcenter_core::control::pi::Endpoint,
+    target: Option<agentcenter_core::control::herdr::Target>,
+    runtime: Option<std::path::PathBuf>,
+    operation_id: String,
+    sent: bool,
+    stage: Stage,
+    timeout: std::time::Duration,
+}
+
+impl PiPickup {
+    /// A terminal report that carries no evidence: the stage it stopped at and
+    /// why, so the panel keeps the old session and offers its resume route.
+    fn rejected(
+        &self,
+        state: agentcenter_core::control::State,
+        stage: Stage,
+        code: &'static str,
+    ) -> Progress {
+        Progress {
+            operation_id: self.operation_id.clone(),
+            state,
+            stage,
+            code,
+            old_session: agentcenter_core::control::pickup::OldSession {
+                session_id: self.endpoint.session_id.clone(),
+                session_file: self.endpoint.session_file.clone().into(),
+            },
+            handoff: None,
+            new_session_id: None,
+        }
+    }
+    fn progress_from_reply(
+        &self,
+        reply: &agentcenter_core::control::pi::Reply,
+    ) -> Option<Progress> {
+        agentcenter_core::control::pi::progress(reply)
+            .ok()
+            .map(|(progress, _)| progress)
+    }
+    /// The protocol 3 status read of the same operation ID on whichever
+    /// endpoint the process publishes now. A failed read is unknown, never sent
+    /// again, and keeps the last stage the core reported.
+    fn read(&mut self) -> Result<Progress, &'static str> {
+        use agentcenter_core::control::{State, pi};
+        let Some(runtime) = self.runtime.as_deref() else {
+            return Ok(self.rejected(State::Unknown, self.stage, PI_NO_RUNTIME));
+        };
+        match pi::pickup_status(
+            runtime,
+            self.endpoint.pid,
+            &self.endpoint.process_starttime,
+            &self.operation_id,
+            self.timeout,
+        ) {
+            Ok((progress, _)) => {
+                self.stage = progress.stage;
+                Ok(progress)
+            }
+            Err(_) => Ok(self.rejected(State::Unknown, self.stage, PI_STATUS_UNKNOWN)),
+        }
+    }
+}
+
+impl PickupPort for PiPickup {
+    fn start(&mut self, operation_id: &str) -> Result<Progress, &'static str> {
+        use agentcenter_core::control::{State, pi};
+        if operation_id != self.operation_id {
+            return Err("Operation changed");
+        }
+        if self.sent {
+            return self.read();
+        }
+        self.sent = true;
+        if let Some(code) = pi::pickup_unavailable(&self.endpoint, self.target.as_ref()) {
+            return Ok(self.rejected(State::Failed, Stage::HandoffRunning, code));
+        }
+        let Some(target) = self.target.clone() else {
+            return Ok(self.rejected(State::Failed, Stage::HandoffRunning, pi::NO_HERDR_PANE));
+        };
+        let herdr = match herdr_server() {
+            Ok(endpoint) => endpoint,
+            Err(code) => return Ok(self.rejected(State::Failed, Stage::HandoffRunning, code)),
+        };
+        match pi::handoff_pickup(
+            &self.endpoint,
+            &herdr,
+            Some(&target),
+            self.operation_id.clone(),
+            self.timeout,
+        ) {
+            Ok(_) => self.read(),
+            Err(pi::PickupError::Unavailable(code)) => {
+                Ok(self.rejected(State::Failed, Stage::HandoffRunning, code))
+            }
+            Err(pi::PickupError::Refused(reply)) => {
+                Ok(self.progress_from_reply(&reply).unwrap_or_else(|| {
+                    self.rejected(State::Failed, Stage::HandoffRunning, PI_REFUSED)
+                }))
+            }
+            Err(pi::PickupError::Herdr {
+                cancelled: Some(reply),
+                ..
+            }) => Ok(self
+                .progress_from_reply(&reply)
+                .unwrap_or_else(|| self.rejected(State::Failed, Stage::HandoffRunning, PI_HERDR))),
+            Err(pi::PickupError::Herdr {
+                cancelled: None, ..
+            }) => Ok(self.rejected(State::Failed, Stage::HandoffRunning, PI_HERDR)),
+            Err(pi::PickupError::Pi(_)) => {
+                Ok(self.rejected(State::Failed, Stage::HandoffRunning, PI_TRANSPORT))
+            }
+            Err(pi::PickupError::Unknown(_)) => self.read(),
+        }
+    }
+    fn status(&mut self, operation_id: &str) -> Result<Progress, &'static str> {
+        if operation_id != self.operation_id {
+            return Err("Operation changed");
+        }
+        self.read()
+    }
+}
+
+const PI_REFUSED: &str = "refused";
+const PI_HERDR: &str = "herdr";
+const PI_TRANSPORT: &str = "pi_transport";
+const PI_STATUS_UNKNOWN: &str = "status_unknown";
+const PI_NO_RUNTIME: &str = "no_runtime";
+
 /// One controller per pickup: start and every status read the same state.
 struct ClaudePickup {
     controller: agentcenter_core::control::claude::Controller,
@@ -1707,7 +1843,6 @@ fn reason_line(s: &Session, shown: usize) -> Option<String> {
         )),
         (_, None) => s
             .disabled_reason(Action::Pickup)
-            .filter(|why| *why != reason::PICKUP_NOT_INTEGRATED)
             .map(|why| humanize(s.agent, why)),
     }
 }
@@ -1789,8 +1924,7 @@ impl TransportOperation {
             Backend::Pi(endpoint) => {
                 let action = match ui_request.action {
                     Action::Handoff => pi::Action::Handoff,
-                    Action::Compact => pi::Action::Compact,
-                    Action::Pickup => return Err("Pickup adapter is not integrated"),
+                    _ => pi::Action::Compact,
                 };
                 if endpoint.handoff_directory.as_ref().and_then(|p| p.to_str())
                     != Some(ui_request.session.handoff_destination.as_str())
@@ -1811,9 +1945,6 @@ impl TransportOperation {
                 }
             }
             Backend::Claude(endpoint) => {
-                if ui_request.action == Action::Pickup {
-                    return Err("Pickup adapter is not integrated");
-                }
                 let subject = claude::Subject::from_session(native)
                     .map_err(|_| "Session changed; review a new confirmation")?;
                 let home = std::env::var_os("HOME").ok_or("Home directory unavailable")?;
@@ -1994,6 +2125,32 @@ fn endpoint_key(backend: &Backend) -> Option<String> {
         ),
     }
 }
+/// The session's herdr target only when Herdr reports real IDs: never a
+/// placeholder such as `current` or `default`.
+fn herdr_target(
+    native: &agentcenter_core::Session,
+) -> Option<agentcenter_core::control::herdr::Target> {
+    let target = agentcenter_core::control::herdr::Target::from_session(native)?;
+    [&target.workspace_id, &target.tab_id, &target.pane_id]
+        .iter()
+        .all(|v| !v.is_empty() && !matches!(v.as_str(), "current" | "default"))
+        .then_some(target)
+}
+
+/// Pi pickup needs a herdr pane whose process is this exact Pi instance and an
+/// enabled handoff, which is what the core checks before arming. Outside herdr
+/// the panel says so in one line instead of hiding the reason.
+fn pi_pickup_disabled(
+    endpoint: &agentcenter_core::control::pi::Endpoint,
+    target: Option<&agentcenter_core::control::herdr::Target>,
+) -> Option<String> {
+    match target {
+        None => Some(reason::PI_OUTSIDE_HERDR.into()),
+        Some(target) => agentcenter_core::control::pi::pickup_unavailable(endpoint, Some(target))
+            .map(str::to_owned),
+    }
+}
+
 /// Production discovery, run only by `gio::spawn_blocking`.
 fn authenticated_session(
     native: &agentcenter_core::Session,
@@ -2002,22 +2159,8 @@ fn authenticated_session(
         return claude_session(native);
     }
     let (endpoint, mut session) = pi_session(native)?;
-    // Owner (22/10): Pi's pickup exists only inside herdr (CC5 sends the
-    // extension command through the pane); outside it, Handoff and Compact.
-    let in_herdr =
-        agentcenter_core::control::herdr::Target::from_session(native).is_some_and(|t| {
-            [&t.workspace_id, &t.tab_id, &t.pane_id]
-                .iter()
-                .all(|v| !v.is_empty() && !matches!(v.as_str(), "current" | "default"))
-        });
-    session.pickup_disabled = Some(
-        if in_herdr {
-            reason::PICKUP_NOT_INTEGRATED
-        } else {
-            reason::PI_OUTSIDE_HERDR
-        }
-        .into(),
-    );
+    let target = herdr_target(native);
+    session.pickup_disabled = pi_pickup_disabled(&endpoint, target.as_ref());
     Ok((Backend::Pi(Box::new(endpoint)), session))
 }
 /// Claude Code through the pinned herdr server (CC4 capability).
