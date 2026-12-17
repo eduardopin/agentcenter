@@ -353,7 +353,13 @@
      "max_streak": 1,
      "repeated_max": 1,
      "recommendation": "CONTINUAR",
-     "reasons": []
+     "reasons": [],
+     "cache_expires_at_ms": null,
+     "recache_tokens": 0,
+     "recache_usd": null,
+     "cache_miss_turns": 0,
+     "forecast": null,
+     "cost_usd": null
     },
     "spend_30m": 55750,
     "cockpit_pending": false
@@ -513,7 +519,13 @@
        "kind": "handoff_velho",
        "age_min": 300.0
       }
-     ]
+     ],
+     "cache_expires_at_ms": null,
+     "recache_tokens": 0,
+     "recache_usd": null,
+     "cache_miss_turns": 0,
+     "forecast": null,
+     "cost_usd": null
     },
     "spend_30m": 135250,
     "cockpit_pending": false
@@ -1185,7 +1197,13 @@
        "turno": 20000,
        "payback": 3.8
       }
-     ]
+     ],
+     "cache_expires_at_ms": null,
+     "recache_tokens": 0,
+     "recache_usd": null,
+     "cache_miss_turns": 0,
+     "forecast": null,
+     "cost_usd": null
     },
     "spend_30m": 430000,
     "cockpit_pending": false
@@ -1340,7 +1358,13 @@
        "kind": "ociosa",
        "idle_min": 132.5
       }
-     ]
+     ],
+     "cache_expires_at_ms": null,
+     "recache_tokens": 0,
+     "recache_usd": null,
+     "cache_miss_turns": 0,
+     "forecast": null,
+     "cost_usd": null
     },
     "spend_30m": 5500,
     "cockpit_pending": false
@@ -1600,7 +1624,13 @@
        "kind": "loop",
        "repeats": 4
       }
-     ]
+     ],
+     "cache_expires_at_ms": null,
+     "recache_tokens": 0,
+     "recache_usd": null,
+     "cache_miss_turns": 0,
+     "forecast": null,
+     "cost_usd": null
     },
     "spend_30m": 21625,
     "cockpit_pending": false

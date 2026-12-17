@@ -216,6 +216,11 @@ fn transcript_numbers_match_contexto_py() {
 /// isolado (sem handoff, ocio de 1 min), comando e saida no card C21:
 /// (window, window_inferred, ctx_pct, burn_weighted, reread_share,
 /// reread_ratio, payback_turns, veredito, cache_hit, burn_pct, piso).
+///
+/// Claude row: the fixture's model is `claude-opus-5-5`, so the cache read
+/// weighs 0.05 (prompt-caching price page, 2026-10-23) instead of the
+/// script's flat 0.1; see `tests/cache_economics.rs`. Under the script the
+/// row was 92_811 / 0.166 / 0.2 / 7.3 / 0.5 / 898_143.
 #[allow(clippy::type_complexity)]
 fn expected_cockpit(
     f: Format,
@@ -238,14 +243,14 @@ fn expected_cockpit(
             1_000_000,
             true,
             12.2,
-            92_811,
-            0.166,
-            0.2,
-            Some(7.3),
+            85_088,
+            0.091,
+            0.1,
+            Some(14.6),
             Continuar,
             0.751,
-            0.5,
-            898_143,
+            0.4,
+            898_298,
         ),
         Format::Codex => (
             258_400,
@@ -499,6 +504,35 @@ fn transcript_content_never_reaches_the_snapshot() {
         .filter(|s| s.overlay.as_ref().is_some_and(|o| o.context_pct.is_some()))
         .count();
     assert_eq!(filled, 3, "overlay ran nas tres sessoes");
+    assert!(!serde_json::to_string(&snap).unwrap().contains(CANARY));
+    assert!(!format!("{snap:?}").contains(CANARY));
+
+    let t2 = TempDir::new("ac-transcript-canary-lines").unwrap();
+    let w = writable(&t2);
+    let compact = format!(
+        "{{\"type\":\"system\",\"subtype\":\"compact_boundary\",\
+         \"timestamp\":\"2026-10-15T10:03:00.000Z\",\"content\":\"{CANARY}\",\
+         \"compactMetadata\":{{\"trigger\":\"auto\",\"preTokens\":123456,\
+         \"content\":\"{CANARY}\"}}}}\n"
+    );
+    let cost = format!(
+        "{{\"type\":\"cost-state\",\"timestamp\":\"2026-10-15T10:03:01.000Z\",\
+         \"totalCostUSD\":1.5,\"modelUsage\":{{\"claude-opus-5-5\":\
+         {{\"inputTokens\":10,\"costUSD\":0.5,\"note\":\"{CANARY}\"}}}}}}\n"
+    );
+    let cache = format!(
+        "{{\"type\":\"assistant\",\"timestamp\":\"2026-10-15T10:03:02.000Z\",\
+         \"requestId\":\"req_canary\",\"message\":{{\"model\":\"claude-opus-5-5\",\
+         \"content\":[{{\"type\":\"text\",\"text\":\"{CANARY}\"}}],\
+         \"usage\":{{\"input_tokens\":1,\"cache_creation_input_tokens\":2000,\
+         \"cache_read_input_tokens\":0,\"output_tokens\":7,\
+         \"cache_creation\":{{\"ephemeral_5m_input_tokens\":1000,\
+         \"ephemeral_1h_input_tokens\":1000,\"note\":\"{CANARY}\"}}}}}}}}\n"
+    );
+    append(&w.file, &compact);
+    append(&w.file, &cost);
+    append(&w.file, &cache);
+    let snap = tick(&w.fp, &w.ov);
     assert!(!serde_json::to_string(&snap).unwrap().contains(CANARY));
     assert!(!format!("{snap:?}").contains(CANARY));
 }

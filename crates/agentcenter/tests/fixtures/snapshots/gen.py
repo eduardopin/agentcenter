@@ -336,6 +336,10 @@ def with_cockpit(s, model, tokens, window, inferred, idle_min, handoff=None, loo
         "handoff_name": handoff[0] if handoff else None,
         "max_streak": loops[0], "repeated_max": loops[1],
         "recommendation": verdict, "reasons": why,
+        # Cache economics: these sessions carry no cache clock, no cost-state
+        # and no per-segment turns, so the core leaves them empty.
+        "cache_expires_at_ms": None, "recache_tokens": 0, "recache_usd": None,
+        "cache_miss_turns": 0, "forecast": None, "cost_usd": None,
     }
     # A twentieth of the burn: varied across sessions, no rng draw.
     o["spend_30m"] = c["burn"] // 20

@@ -166,22 +166,57 @@ impl Format {
         }
     }
 
+    /// Cache weights of a session of this format: the model's for Claude
+    /// ([`cockpit::cache_weights`]), the standard ones otherwise.
+    pub fn weights(self, model: Option<&str>) -> cockpit::CacheWeights {
+        match self {
+            Self::Claude => cockpit::cache_weights(model),
+            Self::Codex | Self::Pi => cockpit::CacheWeights::default(),
+        }
+    }
+
     /// Aplica uma linha completa (sem o `\n`) ao acumulado. What the line
     /// adds to the weighted burn goes to the spend window at the line's
-    /// timestamp; a Codex total that drops adds nothing.
+    /// timestamp, both sides priced at the weights in force after the line, so
+    /// a model switch does not price earlier lines again; a Codex total that
+    /// drops adds nothing.
     pub fn feed(self, line: &[u8], u: &mut Usage) {
-        let before = u.burn();
+        let prev = u.counts();
         u.line_at_ms = None;
         match self {
             Self::Claude => claude::feed(line, u),
             Self::Codex => codex::feed(line, u),
             Self::Pi => pi::feed(line, u),
         }
-        let added = u.burn() - before;
+        let w = self.weights(u.model.as_deref());
+        let added = u.burn(&w) - prev.burn(&w);
         // A line without a timestamp has no time to put its spend at.
         if let Some(at) = u.line_at_ms.filter(|_| added > 0.0) {
             u.spend.add(at, added);
         }
+    }
+}
+
+/// Token counts that the weighted burn prices.
+#[derive(Clone, Copy)]
+struct Counts {
+    input: u64,
+    cache_write: u64,
+    cache_write_1h: u64,
+    cache_read: u64,
+    output: u64,
+}
+
+impl Counts {
+    fn burn(self, w: &cockpit::CacheWeights) -> f64 {
+        cockpit::weighted_by(
+            self.input,
+            self.cache_write,
+            self.cache_write_1h,
+            self.cache_read,
+            self.output,
+            w,
+        )
     }
 }
 
@@ -222,12 +257,36 @@ pub struct Usage {
     pub spend: SpendWindow,
     /// Timestamp of the line being fed, `None` when it has none.
     pub(crate) line_at_ms: Option<u64>,
+    /// Claude: part of `cache_write` written with the 1h TTL.
+    pub cache_write_1h: u64,
+    /// Claude: the last cache write used the 1h TTL.
+    pub cache_1h: bool,
+    /// Claude: last request that read or wrote the cache, ms since the epoch.
+    pub cache_at_ms: Option<u64>,
+    /// Claude: requests that missed the cache ([`cockpit::is_cache_miss`]).
+    pub cache_miss_turns: u32,
+    /// Claude: context of the first request since the last compaction.
+    pub ctx_first: u64,
+    /// Claude: requests since the last compaction.
+    pub turns: u64,
+    /// Claude: last cost-state `totalCostUSD` (finite, non-negative).
+    pub cost_usd: Option<f64>,
 }
 
 impl Usage {
-    /// Cost-weighted tokens so far ([`cockpit::weighted`]).
-    pub fn burn(&self) -> f64 {
-        cockpit::weighted(self.input, self.cache_write, self.cache_read, self.output)
+    /// Cost-weighted tokens so far at `w` ([`cockpit::weighted_by`]).
+    pub fn burn(&self, w: &cockpit::CacheWeights) -> f64 {
+        self.counts().burn(w)
+    }
+
+    fn counts(&self) -> Counts {
+        Counts {
+            input: self.input,
+            cache_write: self.cache_write,
+            cache_write_1h: self.cache_write_1h,
+            cache_read: self.cache_read,
+            output: self.output,
+        }
     }
 
     pub fn tokens_in(&self) -> u64 {
@@ -316,6 +375,15 @@ impl Usage {
             ctx: self.context,
             window,
             window_inferred,
+            cache_write_1h: self.cache_write_1h,
+            cache_1h: self.cache_1h,
+            weights: f.weights(self.model.as_deref()),
+            cache_at_ms: self.cache_at_ms,
+            cache_miss_turns: self.cache_miss_turns,
+            ctx_first: self.ctx_first,
+            turns: self.turns,
+            requests: self.requests,
+            cost_usd: self.cost_usd,
         })
     }
 
@@ -630,6 +698,46 @@ pub(crate) mod lenient {
 
     pub fn string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
         d.deserialize_any(Str)
+    }
+
+    /// A JSON number as `f64`; any other type is `None`.
+    pub fn float<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+        d.deserialize_any(Float)
+    }
+
+    struct Float;
+    impl<'de> Visitor<'de> for Float {
+        type Value = Option<f64>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("any value")
+        }
+        fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(Some(v as f64))
+        }
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(Some(v as f64))
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, m: A) -> Result<Self::Value, A::Error> {
+            drain_map(m).map(|()| None)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, s: A) -> Result<Self::Value, A::Error> {
+            drain_seq(s).map(|()| None)
+        }
     }
 
     pub fn number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {

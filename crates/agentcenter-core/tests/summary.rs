@@ -320,6 +320,7 @@ fn tokens(
         ctx,
         window,
         window_inferred: false,
+        ..Default::default()
     }
 }
 

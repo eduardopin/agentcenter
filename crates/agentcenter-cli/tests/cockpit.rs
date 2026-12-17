@@ -209,10 +209,10 @@ fn expected_cells(agent: &str) -> [&'static str; 6] {
         "claude" => [
             "CONTINUAR",
             "/1.0M~ 12%",
-            "92.8k 0.5%",
+            "85.1k 0.4%",
             "75%",
-            "17%",
-            "7.3t",
+            "9%",
+            "14.6t",
         ],
         "codex" => [
             "CONTINUAR",
@@ -228,9 +228,13 @@ fn expected_cells(agent: &str) -> [&'static str; 6] {
 }
 
 /// (window, burn_weighted, reread_share, payback, cache_hit, burn_pct) do C21.
+///
+/// Claude row: the fixture's model is `claude-opus-5-5`, read weight 0.05
+/// (prompt-caching price page, 2026-10-23), as in `core/tests/transcripts.rs`.
+/// Under the script's flat 0.1 it was 92_811 / 0.166 / 7.3 / 0.5.
 fn expected_json(agent: &str) -> (u64, u64, f64, Option<f64>, f64, f64) {
     match agent {
-        "claude" => (1_000_000, 92_811, 0.166, Some(7.3), 0.751, 0.5),
+        "claude" => (1_000_000, 85_088, 0.091, Some(14.6), 0.751, 0.4),
         "codex" => (258_400, 37_575, 0.138, Some(240.0), 0.717, 0.2),
         "pi" => (128_000, 31_687, 0.057, None, 0.467, 0.2),
         a => panic!("{a}"),
@@ -265,7 +269,7 @@ fn cockpit_table_and_json_match_the_c21_reference_values() {
     let sum = &snap["summary"];
     assert_eq!(sum["cockpit"]["continuar"], 3, "{sum}");
     assert_eq!(sum["cockpit_pending"], 0, "{sum}");
-    assert_eq!(sum["sessions_burn_weighted"], 92_811 + 37_575 + 31_687);
+    assert_eq!(sum["sessions_burn_weighted"], 85_088 + 37_575 + 31_687);
     let cache = sum["cache_hit"].as_f64().unwrap();
 
     let (out, _) = w.cli(&[], &[]);
@@ -283,7 +287,7 @@ fn cockpit_table_and_json_match_the_c21_reference_values() {
         "{first}"
     );
     assert!(
-        first.ends_with(&format!("| burn 162.1k | cache {:.0}%", cache * 100.0)),
+        first.ends_with(&format!("| burn 154.3k | cache {:.0}%", cache * 100.0)),
         "{first}"
     );
     let header: Vec<&str> = text.lines().nth(1).unwrap().split_whitespace().collect();
