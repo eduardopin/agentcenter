@@ -199,6 +199,9 @@ pub enum Error {
     /// A protocol 2 extension (CC1) refused a protocol 3 request in its
     /// listener, before any dispatch: nothing ran. Not ambiguous.
     UnsupportedProtocol,
+    /// A manifest, request or reply announced a protocol version this build
+    /// does not speak; it is refused before any control action is dispatched.
+    ProtocolMismatch,
 }
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
@@ -225,8 +228,10 @@ fn valid_expected(e: &Expected, id: &str, file: &str) -> bool {
     !e.manager_id.is_empty() && decimal(&e.revision) && e.session_id == id && e.session_file == file
 }
 fn validate_endpoint(e: &Endpoint) -> Result<(), Error> {
-    if e.protocol_version != 2
-        || e.pid == 0
+    if e.protocol_version != 2 {
+        return Err(Error::ProtocolMismatch);
+    }
+    if e.pid == 0
         || !decimal(&e.process_starttime)
         || e.instance_nonce.0.len() != 64
         || !e
@@ -344,6 +349,9 @@ fn process(e: &Endpoint) -> Result<(), Error> {
 pub fn exchange(endpoint: &Endpoint, request: &Request, timeout: Duration) -> Result<Reply, Error> {
     let started = Instant::now();
     validate_endpoint(endpoint)?;
+    if !matches!(request.protocol_version, 2 | 3) {
+        return Err(Error::ProtocolMismatch);
+    }
     if timeout.is_zero()
         || timeout > Duration::from_secs(5)
         || request.pid != endpoint.pid
@@ -498,6 +506,9 @@ pub fn exchange(endpoint: &Endpoint, request: &Request, timeout: Duration) -> Re
         return Err(Error::Unknown);
     }
     let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| Error::Unknown)?;
+    if !matches!(reply.protocol_version, 2 | 3) {
+        return Err(Error::ProtocolMismatch);
+    }
     if unsupported_protocol(&reply, request) {
         return Err(Error::UnsupportedProtocol);
     }

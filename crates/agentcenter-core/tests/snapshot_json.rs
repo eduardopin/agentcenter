@@ -140,6 +140,25 @@ fn rss_without_vmrss_is_null_not_zero() {
 }
 
 #[test]
+fn snapshot_without_schema_version_reads_as_the_current_contract() {
+    use agentcenter_core::snapshot::SNAPSHOT_SCHEMA_VERSION;
+    let root =
+        ProcRoot::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/proc/nested"));
+    let snap = Sampler::new(Registry::default()).tick(&root).unwrap();
+    let mut v = serde_json::to_value(&snap).unwrap();
+    assert!(
+        v.as_object_mut()
+            .unwrap()
+            .remove("schema_version")
+            .is_some(),
+        "serialized snapshot carries schema_version"
+    );
+    let back: Snapshot = serde_json::from_value(v).unwrap();
+    assert_eq!(back.schema_version, SNAPSHOT_SCHEMA_VERSION);
+    assert_eq!(back.schema_version, 5);
+}
+
+#[test]
 fn snapshot_v4_without_cockpit_fields_still_reads() {
     use agentcenter_core::Summary;
     use agentcenter_core::cockpit::{Cockpit, Thresholds, Tokens};

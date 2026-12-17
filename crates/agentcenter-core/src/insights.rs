@@ -9,10 +9,11 @@
 //! mesmo que o `or 0` do prototipo (0, ou "sem dado").
 
 use crate::adapters::AgentRole;
+use crate::briefing::Briefing;
 use crate::overlay::OverlayStatus;
 use crate::session::Session;
 use crate::snapshot::Snapshot;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const GB: f64 = 1e9;
 const HOUR_MS: u64 = 3_600_000;
@@ -23,13 +24,32 @@ const MAX_FINDINGS: usize = 4;
 
 /// Um achado: o texto de regra e as strings que um resumo fiel do primeiro
 /// achado precisa manter (`must`).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Finding {
     pub id: String,
     pub severity: String,
     pub score: u32,
     pub text: String,
     pub must: Vec<String>,
+}
+
+/// Schema version of the `insights --json` document.
+pub const INSIGHTS_SCHEMA_VERSION: u32 = 1;
+
+/// Version read when a stored document predates the `schema_version` field.
+fn default_schema_version() -> u32 {
+    INSIGHTS_SCHEMA_VERSION
+}
+
+/// The `insights --json` document: the rules briefing and the findings of one
+/// snapshot, under a schema contract a reader can check before trusting them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Insights {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub taken_at_ms: u64,
+    pub briefing: Briefing,
+    pub findings: Vec<Finding>,
 }
 
 fn finding(id: &str, severity: &str, score: u32, text: String, must: Vec<String>) -> Finding {

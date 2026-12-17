@@ -1,0 +1,64 @@
+{
+  "command": "training --json",
+  "schema_version": 1,
+  "keys": {
+    "schema_version": "number",
+    "generated_at_ms": "number",
+    "gpus": "array",
+    "runs": [
+      {
+        "run": {
+          "pid": "number",
+          "framework": "object",
+          "method": "string",
+          "cwd": "string",
+          "output_dir": "string?",
+          "lora": {
+            "$optional": true,
+            "r": "number?",
+            "lora_alpha": "number?",
+            "lora_dropout": "number?",
+            "peft_type": "string?",
+            "task_type": "string?",
+            "base_model": "string?",
+            "quantization_bits": "number?",
+            "target_modules": "array"
+          },
+          "global_step": "number",
+          "max_steps": "number?",
+          "epoch": "number?",
+          "latest_loss": "number?",
+          "latest_eval_loss": "number?",
+          "latest_grad_norm": "number?",
+          "learning_rate": "number?",
+          "tokens_per_sec": "number?",
+          "history": [
+            {
+              "step": "number",
+              "epoch": "number?",
+              "loss": "number?",
+              "eval_loss": "number?",
+              "grad_norm": "number?",
+              "learning_rate": "number?",
+              "tokens_per_sec": "number?"
+            }
+          ],
+          "gpu": "object?",
+          "seconds_since_last_step": "number?",
+          "checkpoint_bytes": "number?",
+          "last_non_finite_loss_step": "number?",
+          "last_non_finite_grad_norm_step": "number?"
+        },
+        "findings": [
+          {
+            "code": "string",
+            "severity": "string",
+            "summary": "string",
+            "action": "string",
+            "required_facts": "array"
+          }
+        ]
+      }
+    ]
+  }
+}

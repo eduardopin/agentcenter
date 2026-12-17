@@ -1,0 +1,174 @@
+{
+  "command": "snapshot --json",
+  "schema_version": 5,
+  "keys": {
+    "schema_version": "number",
+    "taken_at_ms": "number",
+    "interval_ms": "number",
+    "machine": {
+      "cores": "number",
+      "cpu_pct": "number?",
+      "io_stall_source": "string",
+      "processes": "number",
+      "session_processes": "number",
+      "mem_total_bytes": "number?",
+      "mem_available_bytes": "number?",
+      "swap_total_bytes": "number?",
+      "swap_free_bytes": "number?",
+      "load_avg": {
+        "$optional": true,
+        "one": "number",
+        "five": "number",
+        "fifteen": "number"
+      },
+      "psi": {
+        "$optional": true,
+        "cpu": {
+          "some_avg10": "number",
+          "some_avg60": "number",
+          "full_avg10": "number",
+          "full_avg60": "number"
+        },
+        "memory": {
+          "some_avg10": "number",
+          "some_avg60": "number",
+          "full_avg10": "number",
+          "full_avg60": "number"
+        },
+        "io": {
+          "some_avg10": "number",
+          "some_avg60": "number",
+          "full_avg10": "number",
+          "full_avg60": "number"
+        }
+      }
+    },
+    "sessions": [
+      {
+        "agent": "string",
+        "role": "string",
+        "pid": "number",
+        "starttime": "number?",
+        "started_at_ms": "number?",
+        "cmdline": "string?",
+        "cwd": "string?",
+        "procs": "number",
+        "cpu_pct": "number?",
+        "cpu_share_pct": "number?",
+        "pss_bytes": "number?",
+        "swap_pss_bytes": "number?",
+        "read_bps": "number?",
+        "write_bps": "number?",
+        "stall_pct": "number?",
+        "threads_d": "number?",
+        "io_bound": "boolean",
+        "partial": "array",
+        "overlay": {
+          "$optional": true,
+          "name": "string?",
+          "agent_session_id": "string?",
+          "status": "string?",
+          "kind": "string?",
+          "herdr": {
+            "$optional": true,
+            "workspace_id": "string?",
+            "tab_id": "string?",
+            "pane_id": "string?",
+            "title": "string?",
+            "status": "string?"
+          },
+          "model": "string?",
+          "tokens_in": "number?",
+          "tokens_out": "number?",
+          "context_pct": "number?",
+          "tool_calls": "number?",
+          "tool_calls_open": "number?",
+          "tool_calls_per_min": "number?",
+          "subagents_live": "number?",
+          "subagents_total": "number?",
+          "provider": "string?",
+          "cockpit": {
+            "$optional": true,
+            "burn_weighted": "number",
+            "burn_pct": "number",
+            "cache_read": "number",
+            "cache_write": "number",
+            "cache_hit": "number?",
+            "reread_share": "number?",
+            "reread_ratio": "number?",
+            "payback_turns": "number?",
+            "floor_tokens": "number",
+            "ctx_tokens": "number",
+            "window": "number",
+            "window_inferred": "boolean",
+            "idle_min": "number?",
+            "handoff_age_min": "number?",
+            "handoff_name": "string?",
+            "max_streak": "number",
+            "repeated_max": "number",
+            "recommendation": "string",
+            "reasons": "array"
+          },
+          "spend_30m": "number?",
+          "cockpit_pending": "boolean"
+        },
+        "processes": [
+          {
+            "pid": "number",
+            "ppid": "number",
+            "comm": "string",
+            "state": "string",
+            "uid": "number",
+            "threads": "number",
+            "cpu_pct": "number?",
+            "rss_bytes": "number?",
+            "pss_bytes": "number?",
+            "swap_bytes": "number?",
+            "swap_pss_bytes": "number?",
+            "read_bps": "number?",
+            "write_bps": "number?",
+            "rchar_bps": "number?",
+            "wchar_bps": "number?",
+            "stall_pct": "number?",
+            "threads_d": "number?",
+            "voluntary_ctxt_switches": "number",
+            "nonvoluntary_ctxt_switches": "number"
+          }
+        ]
+      }
+    ],
+    "summary": {
+      "sessions": "number",
+      "multiplexers": "number",
+      "by_agent": "object",
+      "status": {
+        "busy": "number",
+        "blocked": "number",
+        "idle": "number",
+        "unknown": "number"
+      },
+      "sessions_with_working_children": "number",
+      "child_processes": "number",
+      "working_child_processes": "number",
+      "io_bound_sessions": "number",
+      "sessions_cpu_pct": "number?",
+      "sessions_pss_bytes": "number?",
+      "sessions_swap_pss_bytes": "number?",
+      "tool_calls_open": "number?",
+      "tool_calls_per_min": "number?",
+      "subagents_live": "number?",
+      "cockpit": {
+        "continuar": "number",
+        "compactar": "number",
+        "handoff": "number",
+        "ociosa": "number",
+        "loop": "number",
+        "sem_dado": "number"
+      },
+      "cockpit_pending": "number",
+      "sessions_burn_weighted": "number?",
+      "cache_hit": "number?",
+      "ctx_pct_max": "number?"
+    }
+  }
+}

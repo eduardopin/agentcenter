@@ -1,0 +1,22 @@
+{
+  "command": "insights --json",
+  "schema_version": 1,
+  "keys": {
+    "schema_version": "number",
+    "taken_at_ms": "number",
+    "briefing": {
+      "text": "string",
+      "source": "string",
+      "rejected": "string?"
+    },
+    "findings": [
+      {
+        "id": "string",
+        "severity": "string",
+        "score": "number",
+        "text": "string",
+        "must": "array"
+      }
+    ]
+  }
+}
