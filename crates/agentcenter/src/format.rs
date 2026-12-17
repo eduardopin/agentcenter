@@ -8,7 +8,10 @@
 //! ausente e -1, abaixo de qualquer medida.
 
 use agentcenter_core::adapters::AgentRole;
-use agentcenter_core::cockpit::{self, Family, Forecast, Reason, Recommendation, Thresholds};
+use agentcenter_core::cockpit::{
+    self, CompactionQuality, CompactionTrigger, Family, Forecast, Reason, Recommendation,
+    Thresholds,
+};
 use agentcenter_core::overlay::SessionOverlay;
 use agentcenter_core::session::Metric;
 use agentcenter_core::snapshot::Machine;
@@ -300,6 +303,71 @@ pub fn human(n: u64) -> String {
     } else {
         format!("{v:.0}")
     }
+}
+
+/// Trigger of the last compaction: `auto`, `manual`, or `unknown` when the
+/// transcript did not name one this build knows.
+pub fn compaction_trigger(trigger: Option<CompactionTrigger>) -> &'static str {
+    match trigger {
+        Some(CompactionTrigger::Auto) => "auto",
+        Some(CompactionTrigger::Manual) => "manual",
+        Some(CompactionTrigger::Unknown) | None => "unknown",
+    }
+}
+
+/// Tokens the last compaction dropped: `-48.2k tok`; `None` when the
+/// transcript reported no size before the boundary.
+pub fn compaction_drop(q: &CompactionQuality) -> Option<String> {
+    (q.last_pre_tokens > 0).then(|| {
+        let dropped = q.last_pre_tokens.saturating_sub(q.last_post_tokens);
+        if dropped == 0 {
+            "0 tok".to_string()
+        } else {
+            format!("-{} tok", human(dropped))
+        }
+    })
+}
+
+/// Duration of the last compaction: `4.2 s` from one second up, `420 ms`
+/// under it; `None` when the transcript did not report one.
+pub fn compaction_duration(ms: u64) -> Option<String> {
+    (ms > 0).then(|| {
+        if ms >= 1000 {
+            format!("{:.1} s", ms as f64 / 1000.0)
+        } else {
+            format!("{ms} ms")
+        }
+    })
+}
+
+/// Tool calls re-fetched after the last boundary: `3 refetches`, `1 refetch`.
+pub fn compaction_refetches(n: u64) -> String {
+    if n == 1 {
+        "1 refetch".to_string()
+    } else {
+        format!("{n} refetches")
+    }
+}
+
+/// Compactions seen in the transcript: `2 compactions`, `1 compaction`.
+pub fn compaction_count(n: u32) -> String {
+    if n == 1 {
+        "1 compaction".to_string()
+    } else {
+        format!("{n} compactions")
+    }
+}
+
+/// One line of compaction quality: `auto · -48.2k tok · 4.2 s · 3 refetches ·
+/// 2 compactions`; `None` when the transcript has no boundary.
+pub fn compaction_text(q: Option<&CompactionQuality>) -> Option<String> {
+    let q = q.filter(|q| q.boundaries_seen > 0)?;
+    let mut parts = vec![compaction_trigger(q.last_trigger).to_string()];
+    parts.extend(compaction_drop(q));
+    parts.extend(compaction_duration(q.last_duration_ms));
+    parts.push(compaction_refetches(q.refetches_after_last_compact));
+    parts.push(compaction_count(q.boundaries_seen));
+    Some(parts.join(" \u{b7} "))
 }
 
 /// O motivo no texto do contexto.py (funcao `analyse`).
@@ -1846,5 +1914,68 @@ mod tests {
         assert_eq!(r.cache_text, "cache 75%");
         assert_eq!(r.handoff_text, "handoff \u{2014}");
         assert_eq!(r.burn_text, "burn 1.3k");
+    }
+
+    fn quality(
+        trigger: Option<CompactionTrigger>,
+        pre: u64,
+        post: u64,
+        duration_ms: u64,
+        refetches: u64,
+        boundaries: u32,
+    ) -> CompactionQuality {
+        CompactionQuality {
+            boundaries_seen: boundaries,
+            manual_count: u32::from(trigger == Some(CompactionTrigger::Manual)),
+            auto_count: u32::from(trigger == Some(CompactionTrigger::Auto)),
+            last_pre_tokens: pre,
+            last_post_tokens: post,
+            last_duration_ms: duration_ms,
+            last_trigger: trigger,
+            cumulative_dropped_tokens: pre.saturating_sub(post),
+            total_refetches: refetches,
+            refetches_after_last_compact: refetches,
+        }
+    }
+
+    #[test]
+    fn compaction_quality_reads_trigger_drop_duration_and_refetches() {
+        let q = quality(Some(CompactionTrigger::Auto), 50_000, 1_800, 4_200, 3, 2);
+        assert_eq!(
+            compaction_text(Some(&q)).unwrap(),
+            "auto \u{b7} -48.2k tok \u{b7} 4.2 s \u{b7} 3 refetches \u{b7} 2 compactions"
+        );
+        assert_eq!(compaction_trigger(None), "unknown");
+        assert_eq!(
+            compaction_trigger(Some(CompactionTrigger::Unknown)),
+            "unknown"
+        );
+        assert_eq!(
+            compaction_trigger(Some(CompactionTrigger::Manual)),
+            "manual"
+        );
+        assert_eq!(compaction_duration(450), Some("450 ms".to_string()));
+        assert_eq!(compaction_duration(0), None);
+        assert_eq!(compaction_refetches(1), "1 refetch");
+        assert_eq!(compaction_refetches(0), "0 refetches");
+        assert_eq!(compaction_count(1), "1 compaction");
+        assert_eq!(compaction_count(0), "0 compactions");
+    }
+
+    #[test]
+    fn compaction_quality_is_none_without_a_boundary_or_its_sizes() {
+        assert_eq!(compaction_text(None), None);
+        let absent = quality(None, 0, 0, 0, 0, 0);
+        assert_eq!(compaction_text(Some(&absent)), None);
+        let bare = quality(Some(CompactionTrigger::Unknown), 0, 0, 0, 0, 1);
+        assert_eq!(
+            compaction_text(Some(&bare)).unwrap(),
+            "unknown \u{b7} 0 refetches \u{b7} 1 compaction"
+        );
+        let zero_drop = quality(Some(CompactionTrigger::Manual), 1_000, 1_000, 900, 0, 1);
+        assert_eq!(
+            compaction_text(Some(&zero_drop)).unwrap(),
+            "manual \u{b7} 0 tok \u{b7} 900 ms \u{b7} 0 refetches \u{b7} 1 compaction"
+        );
     }
 }

@@ -27,7 +27,9 @@
 //! detalhe troca rotulos (so os que mudaram) e sincroniza a tabela.
 
 use crate::actions_ui;
-use crate::format::{DASH, Group, Row, bytes, human, provider_name, rec_class, sanitize};
+use crate::format::{
+    DASH, Group, Row, bytes, compaction_text, human, provider_name, rec_class, sanitize,
+};
 use crate::graph::{Strip, nice_max, peak, runs_at_least};
 use crate::process_table::ProcessBars;
 use crate::state_glyph::StateGlyph;
@@ -103,6 +105,8 @@ pub struct DetailText {
     pub runs: [Fact; 4],
     /// Vazio no multiplexador (nao tem transcript).
     pub transcript: Option<[Fact; 5]>,
+    /// Compaction quality of the transcript; `None` without a boundary.
+    pub compaction: Option<Fact>,
     pub a11y: String,
 }
 
@@ -244,6 +248,10 @@ impl DetailText {
             .map(|m| sanitize(m).into_owned())
             .filter(|m| !m.trim().is_empty())
             .unwrap_or_default();
+        let cockpit = ov.and_then(|o| o.cockpit.as_ref());
+        let compaction = compaction_text(cockpit.and_then(|c| c.compaction.as_ref()))
+            .filter(|_| !mux)
+            .map(|value| Fact::new(value, COMPACTION_TIP));
         let transcript = (!mux).then(|| {
             let model = ov
                 .and_then(|o| o.model.as_deref())
@@ -261,7 +269,6 @@ impl DetailText {
                 (Some(m), None) => Fact::new(m, ""),
                 (None, _) => Fact::new(DASH, "The transcript has not named a model yet"),
             };
-            let cockpit = ov.and_then(|o| o.cockpit.as_ref());
             let context = match (ov.and_then(|o| o.context_pct), cockpit) {
                 (None, _) => Fact::new(DASH, "No context reading for this session yet"),
                 (Some(c), Some(k)) if k.window > 0 => Fact::new(
@@ -373,6 +380,7 @@ impl DetailText {
             session,
             runs,
             transcript,
+            compaction,
             a11y,
         }
     }
@@ -395,6 +403,9 @@ const GIB: f64 = 1024.0 * MIB;
 const CHART_MIN_WIDTH: i32 = 240;
 /// Detail width under which it tightens (sp).
 const NARROW_MAX_SP: f64 = 480.0;
+/// What the compaction line counts, from the transcript's boundaries.
+const COMPACTION_TIP: &str = "Compaction metadata from the transcript: trigger, tokens dropped, \
+     duration, tool calls re-fetched after the boundary and the boundaries seen";
 
 /// CSS class of a state fill (tokens.css `--ac-mark-fill-*`).
 fn tone(g: Group) -> &'static str {
@@ -1440,6 +1451,9 @@ pub struct Detail {
     pid_value: gtk::Label,
     transcript_head: gtk::Label,
     transcript: Facts,
+    /// Compaction quality of the transcript; the row hides without a boundary.
+    compaction_row: gtk::Box,
+    compaction_value: gtk::Label,
     procs_head: gtk::Label,
     history: Rc<HistoryView>,
     procs: Rc<ProcessBars>,
@@ -1673,6 +1687,20 @@ impl Detail {
         let transcript = Facts::new(&TRANSCRIPT_FACTS);
         transcript.widget.add_css_class("detail-block");
 
+        let compaction_caption = label(&["detail-caption"]);
+        compaction_caption.set_label("Compaction");
+        compaction_caption.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let compaction_value = label(&["detail-value", "numeric"]);
+        compaction_value.set_wrap(true);
+        compaction_value.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        compaction_value.set_hexpand(true);
+        let compaction_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        compaction_row.add_css_class("detail-compaction");
+        compaction_row.add_css_class("detail-block");
+        compaction_row.append(&compaction_caption);
+        compaction_row.append(&compaction_value);
+        compaction_row.set_visible(false);
+
         let procs_head = label(&["detail-section"]);
         procs_head.set_accessible_role(gtk::AccessibleRole::Heading);
         // One short caption on the heading's row; the accounting is its tooltip.
@@ -1703,6 +1731,7 @@ impl Detail {
         body.append(&runs.widget);
         body.append(&transcript_head);
         body.append(&transcript.widget);
+        body.append(&compaction_row);
         body.append(&history.cockpit_note);
         body.append(&history.cockpit_panel);
         body.append(&session.widget);
@@ -1803,6 +1832,8 @@ impl Detail {
             pid_value,
             transcript_head,
             transcript,
+            compaction_row,
+            compaction_value,
             procs_head,
             history,
             procs,
@@ -2139,6 +2170,20 @@ impl Detail {
         self.history.set_transcript_visible(t.transcript.is_some());
         if let Some(f) = &t.transcript {
             self.transcript.set(f, &TRANSCRIPT_FACTS);
+        }
+        let compaction = t.compaction.as_ref();
+        let visible = compaction.is_some();
+        if self.compaction_row.is_visible() != visible {
+            self.compaction_row.set_visible(visible);
+        }
+        if let Some(f) = compaction {
+            set_label(&self.compaction_value, &f.value);
+            set_tip(&self.compaction_row, &f.tooltip);
+            self.compaction_row
+                .update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Compaction {}",
+                    f.value
+                ))]);
         }
         // O titulo (nome) e um heading; a descricao diz agente, tipo e estado.
         self.name
@@ -2520,6 +2565,86 @@ mod tests {
     }
 
     #[test]
+    fn compaction_quality_reads_the_cockpit_and_hides_without_a_boundary() {
+        let t = DetailText::of(&compacted(), IoStallSource::Delayacct, None);
+        let f = t.compaction.expect("compaction quality");
+        assert_eq!(
+            f.value,
+            "auto \u{b7} -48.2k tok \u{b7} 4.2 s \u{b7} 3 refetches \u{b7} 2 compactions"
+        );
+        assert!(f.tooltip.contains("boundaries"), "{}", f.tooltip);
+        let plain = DetailText::of(&described(), IoStallSource::Delayacct, None);
+        assert!(plain.compaction.is_none(), "no boundary, no line");
+
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let expected = f.value;
+            let detail = Detail::new(false);
+            detail.show(Some(42), Some(&snapshot_of(vec![compacted()])), None, None);
+            assert!(detail.compaction_row.is_visible());
+            assert_eq!(detail.compaction_value.label(), expected);
+            assert!(detail.compaction_value.wraps());
+            assert_eq!(
+                detail.compaction_value.wrap_mode(),
+                gtk::pango::WrapMode::WordChar
+            );
+
+            let mut plain = described();
+            plain.starttime = Some(1);
+            detail.apply(&snapshot_of(vec![plain]), None, None);
+            assert!(!detail.compaction_row.is_visible());
+        });
+    }
+
+    #[test]
+    fn compaction_line_fits_360_px_and_wraps() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let detail = Detail::new(false);
+            detail.toolbar.set_content(gtk::Widget::NONE);
+            detail.stack.set_size_request(360, -1);
+            let win = gtk::Window::new();
+            win.set_child(Some(&detail.stack));
+            win.present();
+            detail.show(Some(42), Some(&snapshot_of(vec![compacted()])), None, None);
+            pump(300);
+            assert!(detail.compaction_row.is_visible());
+            let (minimum, _, _, _) = detail
+                .compaction_row
+                .measure(gtk::Orientation::Horizontal, -1);
+            assert!(minimum <= 360, "minimum width {minimum} overflows 360 px");
+            let (value_minimum, _, _, _) = detail
+                .compaction_value
+                .measure(gtk::Orientation::Horizontal, -1);
+            assert!(
+                value_minimum <= 360,
+                "the value alone asks {value_minimum} px"
+            );
+            win.destroy();
+        });
+    }
+
+    #[test]
+    fn an_identical_snapshot_does_not_touch_the_compaction_line() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let detail = Detail::new(false);
+            let snap = snapshot_of(vec![compacted()]);
+            let changes = Rc::new(Cell::new(0));
+            let seen = changes.clone();
+            detail
+                .compaction_value
+                .connect_notify_local(Some("label"), move |_, _| seen.set(seen.get() + 1));
+            detail.show(Some(42), Some(&snap), None, None);
+            let first = changes.get();
+            detail.apply(&snap, None, None);
+            assert_eq!(changes.get(), first, "an identical tick repaints nothing");
+            assert!(!detail.focus.is_sensitive(), "fixtures keep focus off");
+            assert!(detail.focus_target.borrow().is_none());
+        });
+    }
+
+    #[test]
     fn multiplexer_has_no_transcript_and_no_state_pill() {
         let mut s = session(AgentRole::Multiplexer);
         s.agent = "herdr".into();
@@ -2732,7 +2857,34 @@ mod tests {
 
     // ---- Faixas do transcript (CC9) ---------------------------------------
 
-    use agentcenter_core::cockpit::{Cockpit, Loops, Tokens};
+    use agentcenter_core::cockpit::{Cockpit, CompactionQuality, CompactionTrigger, Loops, Tokens};
+
+    fn compaction_quality() -> CompactionQuality {
+        CompactionQuality {
+            boundaries_seen: 2,
+            manual_count: 1,
+            auto_count: 1,
+            last_pre_tokens: 50_000,
+            last_post_tokens: 1_800,
+            last_duration_ms: 4_200,
+            last_trigger: Some(CompactionTrigger::Auto),
+            cumulative_dropped_tokens: 48_200,
+            total_refetches: 5,
+            refetches_after_last_compact: 3,
+        }
+    }
+
+    fn compacted() -> Session {
+        let mut s = described();
+        s.starttime = Some(1);
+        let mut c = cockpit(loops(1));
+        c.compaction = Some(compaction_quality());
+        s.overlay = Some(SessionOverlay {
+            cockpit: Some(c),
+            ..Default::default()
+        });
+        s
+    }
 
     fn cockpit(loops: Loops) -> Cockpit {
         let t = Tokens {
