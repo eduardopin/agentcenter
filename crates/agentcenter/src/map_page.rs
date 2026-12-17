@@ -225,11 +225,13 @@ pub fn reclaim_label(r: &core_reclaim::Reclaim) -> Option<String> {
 /// The core rule on one snapshot with no CPU window: declared idle only
 /// (an unknown state needs the window to prove it quiet).
 fn reclaim_without_window(snap: &Snapshot) -> core_reclaim::Reclaim {
-    core_reclaim::reclaim(
-        snap,
-        &core_reclaim::CpuWindow::new(),
-        Some(std::process::id()),
-    )
+    reclaim_without_window_excluding(snap, Some(std::process::id()))
+}
+
+/// As [`reclaim_without_window`] with the session to leave out given
+/// rather than read from the running process, so a test can name it.
+fn reclaim_without_window_excluding(snap: &Snapshot, own: Option<u32>) -> core_reclaim::Reclaim {
+    core_reclaim::reclaim(snap, &core_reclaim::CpuWindow::new(), own)
 }
 
 /// The compact page's alert line: `3 waiting for you · swap 73 % full`.
@@ -1598,11 +1600,16 @@ mod tests {
 
     #[test]
     fn reclaim_label_counts_the_core_reclaim_list() {
-        let rule = |snap: &Snapshot| reclaim_without_window(snap);
+        let rule = |snap: &Snapshot| reclaim_without_window_excluding(snap, None);
+        let all = rule(&fixture("tipico-40"));
         assert_eq!(
-            reclaim_label(&rule(&fixture("tipico-40"))).as_deref(),
+            reclaim_label(&all).as_deref(),
             Some("Reclaim 19.0 GiB from 26 idle")
         );
+        let own = all.sessions[0].pid;
+        let mine = reclaim_without_window_excluding(&fixture("tipico-40"), Some(own));
+        assert_eq!(mine.sessions.len(), 25, "the excluded pid leaves the list");
+        assert!(mine.sessions.iter().all(|c| c.pid != own));
         assert_eq!(reclaim_label(&rule(&fixture("vazio"))), None);
         let none = core_reclaim::Reclaim {
             total_bytes: 0,
