@@ -4189,3 +4189,229 @@ fn the_shortcuts_dialog_fits_at_360_and_1280() {
         });
     }
 }
+
+fn vazio() -> Snapshot {
+    serde_json::from_str(include_str!("../tests/fixtures/snapshots/vazio.json")).unwrap()
+}
+
+/// The first-run title, description and docs link, found by their content so
+/// the test never reaches into the map page's private widgets.
+fn first_run_parts(window: &Window) -> (gtk::Widget, gtk::Widget, gtk::LinkButton) {
+    let all = descendants(window.window.upcast_ref());
+    let title = all
+        .iter()
+        .find(|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.label() == "No AI sessions yet")
+        })
+        .cloned()
+        .expect("the first-run title");
+    let description = all
+        .iter()
+        .find(|w| {
+            w.downcast_ref::<gtk::Label>().is_some_and(|l| {
+                let text = l.label();
+                text.contains("Claude Code") && text.contains("Pi") && text.contains("Codex")
+            })
+        })
+        .cloned()
+        .expect("the first-run description");
+    let link = all
+        .iter()
+        .find_map(|w| {
+            w.downcast_ref::<gtk::LinkButton>()
+                .filter(|l| l.uri().as_str() == crate::map_page::DOCS_URL)
+                .cloned()
+        })
+        .expect("the first-run docs link");
+    (title, description, link)
+}
+
+fn scroll_ancestor(w: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
+    let mut at = w.parent();
+    while let Some(x) = at {
+        if let Some(s) = x.downcast_ref::<gtk::ScrolledWindow>() {
+            return Some(s.clone());
+        }
+        at = x.parent();
+    }
+    None
+}
+
+fn map_page_stack(window: &Window) -> gtk::Stack {
+    descendants(window.window.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Stack>().ok())
+        .find(|s| s.child_by_name("empty").is_some())
+        .expect("the map page stack")
+}
+
+fn detail_back_action(window: &Window) -> gtk::gio::SimpleAction {
+    gtk::gio::prelude::ActionMapExt::lookup_action(&window.window, "detail-back")
+        .and_downcast::<gtk::gio::SimpleAction>()
+        .expect("win.detail-back")
+}
+
+/// The empty state in the full window: no overflow, and the title, the
+/// description (naming Claude Code, Pi and Codex) and the docs link all lie
+/// whole inside what the paned's top shows, with no vertical scroll needed.
+fn assert_empty_state_fits(window: &Window, width: i32, height: i32) {
+    settle_paned(window);
+    let root = window.window.clone();
+    let problems = crate::measure::overflow(root.upcast_ref(), Some(width));
+    assert!(
+        problems.is_empty(),
+        "{width}x{height}: overflow: {problems:?}"
+    );
+    let shown = shown_by_paned_top(window);
+    let (title, description, link) = first_run_parts(window);
+    assert!(title.is_mapped(), "{width}x{height}: the title is drawn");
+    assert!(
+        description.is_mapped(),
+        "{width}x{height}: the description is drawn"
+    );
+    assert!(link.is_mapped(), "{width}x{height}: the docs link is drawn");
+    let link_widget: &gtk::Widget = link.upcast_ref();
+    for (name, widget) in [
+        ("title", &title),
+        ("description", &description),
+        ("docs link", link_widget),
+    ] {
+        let b = bounds_in(widget, &root);
+        assert!(
+            b.height() > 0.0 && b.width() > 0.0,
+            "{width}x{height}: {name} has no size ({b:?})"
+        );
+        assert!(
+            inside(&b, &shown),
+            "{width}x{height}: {name} at {b:?} is clipped by the paned top {shown:?}"
+        );
+    }
+    let scroll = scroll_ancestor(&title).expect("the overview scroller");
+    let v = scroll.vadjustment();
+    assert!(
+        v.upper() <= v.page_size() + 0.5,
+        "{width}x{height}: the guidance scrolls (upper {} page {})",
+        v.upper(),
+        v.page_size()
+    );
+}
+
+fn assert_empty_state_keyboard(window: &Window, width: i32, height: i32) {
+    let (_, _, link) = first_run_parts(window);
+    assert!(
+        !detail_back_action(window).is_enabled(),
+        "{width}x{height}: Esc has nothing to close on the empty state"
+    );
+    assert!(
+        link.is_focusable(),
+        "{width}x{height}: the docs link is reachable by keyboard"
+    );
+    let mut tabs = 0;
+    while !link.has_focus() && tabs < 32 {
+        assert!(
+            window.window.child_focus(gtk::DirectionType::TabForward),
+            "{width}x{height}: Tab ran out of stops before the docs link"
+        );
+        settle();
+        tabs += 1;
+    }
+    assert!(
+        link.has_focus(),
+        "{width}x{height}: Tab reaches the docs link within {tabs} stops"
+    );
+}
+
+#[test]
+fn first_run_fits_the_full_window_at_360x640_without_clipping() {
+    gtk::test_synced(|| {
+        let _font = DesktopLook::set();
+        let window = open("io.agentcenter.EmptyState360QA", 360, 640, &vazio());
+        assert_eq!(
+            map_page_stack(&window).visible_child_name().as_deref(),
+            Some("empty")
+        );
+        assert_empty_state_fits(&window, 360, 640);
+        assert_empty_state_keyboard(&window, 360, 640);
+        window.window.close();
+        settle();
+    });
+}
+
+#[test]
+fn first_run_fits_the_full_window_at_1280x800_without_clipping() {
+    gtk::test_synced(|| {
+        let _font = DesktopLook::set();
+        let window = open("io.agentcenter.EmptyState1280QA", 1280, 800, &vazio());
+        assert_eq!(
+            map_page_stack(&window).visible_child_name().as_deref(),
+            Some("empty")
+        );
+        assert_empty_state_fits(&window, 1280, 800);
+        assert_empty_state_keyboard(&window, 1280, 800);
+        window.window.close();
+        settle();
+    });
+}
+
+/// A session with its detail open, then the empty snapshot: the detail
+/// closes, the back action turns off, and the guidance stands in its place.
+fn detail_then_empty(id: &str, width: i32, height: i32) {
+    let _font = DesktopLook::set();
+    let uma: Snapshot =
+        serde_json::from_str(include_str!("../tests/fixtures/snapshots/uma.json")).unwrap();
+    let window = open(id, width, height, &uma);
+    settle_paned(&window);
+    let pid = uma.sessions[0].pid;
+    assert!(window.list.select_pid(pid), "the session is selected");
+    if window.narrow.get() {
+        window.split.set_show_content(true);
+        settle();
+        assert!(
+            window.split.shows_content(),
+            "{width}x{height}: the detail page is pushed"
+        );
+    } else {
+        settle();
+        assert!(
+            detail_back_action(&window).is_enabled(),
+            "{width}x{height}: the detail is open"
+        );
+    }
+    window.apply(Ok(Frame {
+        snapshot: Arc::new(vazio()),
+        history: None,
+    }));
+    settle();
+    assert!(
+        !detail_back_action(&window).is_enabled(),
+        "{width}x{height}: Esc has nothing to close after the sessions end"
+    );
+    assert!(
+        !window.split.shows_content(),
+        "{width}x{height}: no blank detail page stays over the list"
+    );
+    assert_eq!(
+        map_page_stack(&window).visible_child_name().as_deref(),
+        Some("empty"),
+        "{width}x{height}: the guidance is back"
+    );
+    let (title, ..) = first_run_parts(&window);
+    assert!(
+        title.is_mapped(),
+        "{width}x{height}: the guidance is on screen"
+    );
+    assert_empty_state_fits(&window, width, height);
+    window.window.close();
+    settle();
+}
+
+#[test]
+fn detail_closes_into_the_first_run_at_360x640() {
+    gtk::test_synced(|| detail_then_empty("io.agentcenter.EmptyFromDetail360QA", 360, 640));
+}
+
+#[test]
+fn detail_closes_into_the_first_run_at_1280x800() {
+    gtk::test_synced(|| detail_then_empty("io.agentcenter.EmptyFromDetail1280QA", 1280, 800));
+}
