@@ -29,13 +29,16 @@ Environment:
   WARMUP_S               10 seconds between launch and the first sample
   CARGO_LOCK             optional lock file; when set, cargo runs under flock on it
                          with CARGO_BUILD_JOBS=2
-  PSS_GROWTH_MAX_PCT     5.0
+  PSS_GROWTH_MAX_PCT     5.0 (the gate is strict: growth must stay below it)
   FD_GROWTH_MAX          0
   TICK_MAX_MS            5.0
 
 CSV columns: timestamp_utc,elapsed_s,pss_kb,swap_pss_kb,fd_count,rss_kb,tick_500_ms
+App stdout and stderr go to the CSV path with .csv replaced by .log (or .log
+appended when OUT_CSV does not end in .csv), kept after the run for diagnosis.
 Baseline sample: first sample at or after 3600 s for runs of 2 h or more, the
-second sample for shorter runs. Exit 0 only when all three gates pass.
+second sample for shorter runs. Exit 0 only when all three gates pass. A run whose baseline
+sample is also its final sample fails: it measured nothing.
 EOF
 }
 
@@ -55,7 +58,8 @@ die() {
 raw_duration="${1:-24h}"
 [[ $# -le 1 ]] || die "too many arguments (see --help)"
 if [[ "$raw_duration" =~ ^([0-9]+)([smhd]?)$ ]]; then
-    duration_s="${BASH_REMATCH[1]}"
+    # 10# forces base 10 so 08m and 09h are not read as bad octal.
+    duration_s=$((10#${BASH_REMATCH[1]}))
     case "${BASH_REMATCH[2]}" in
         m) duration_s=$((duration_s * 60)) ;;
         h) duration_s=$((duration_s * 3600)) ;;
@@ -82,7 +86,9 @@ elif [ "$duration_s" -le 120 ]; then
 else
     interval_s=60
 fi
-[[ "$interval_s" =~ ^[0-9]+$ ]] && [ "$interval_s" -gt 0 ] || die "SAMPLE_INTERVAL_S must be an integer > 0"
+[[ "$interval_s" =~ ^[0-9]+$ ]] || die "SAMPLE_INTERVAL_S must be an integer > 0"
+interval_s=$((10#$interval_s))
+[ "$interval_s" -gt 0 ] || die "SAMPLE_INTERVAL_S must be an integer > 0"
 
 if [ -n "${TICK_BENCH_INTERVAL_S:-}" ]; then
     tick_interval_s="$TICK_BENCH_INTERVAL_S"
@@ -92,6 +98,10 @@ else
     tick_interval_s=0
 fi
 [[ "$tick_interval_s" =~ ^[0-9]+$ ]] || die "TICK_BENCH_INTERVAL_S must be an integer >= 0"
+tick_interval_s=$((10#$tick_interval_s))
+warmup_s="${WARMUP_S:-10}"
+[[ "$warmup_s" =~ ^[0-9]+$ ]] || die "WARMUP_S must be an integer >= 0"
+warmup_s=$((10#$warmup_s))
 
 [ -x "$BIN" ] || die "$BIN not found; build it first: cargo build --release -p agentcenter"
 [ -f "$FIXTURE" ] || die "fixture $FIXTURE not found"
@@ -104,8 +114,13 @@ fi
 command -v cargo >/dev/null 2>&1 || die "cargo not found (needed for the 500-process tick bench)"
 
 # ---- lifecycle: one trap owns the app, Broadway and temp files ---------------
-app_pid="" broadway_pid="" browser_pid="" broadway_log="" marker=""
+app_pid="" broadway_pid="" browser_pid="" broadway_log="" marker="" bench_log="" child_pid=""
 cleanup() {
+    # A foreground child (sleep, cargo, flock) is tracked so a signal ends it at once.
+    if [ -n "$child_pid" ]; then
+        kill "$child_pid" 2>/dev/null || true
+        wait "$child_pid" 2>/dev/null || true
+    fi
     if [ -n "$app_pid" ]; then
         kill "$app_pid" 2>/dev/null || true
         wait "$app_pid" 2>/dev/null || true
@@ -120,11 +135,21 @@ cleanup() {
     fi
     [ -z "$broadway_log" ] || rm -f "$broadway_log" "$broadway_log.browser"
     [ -z "$marker" ] || rm -f "$marker"
+    [ -z "$bench_log" ] || rm -f "$bench_log"
     return 0
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# sleep in the background and wait on it: bash runs a trap only after a foreground
+# command returns, but wait is interrupted by the signal at once.
+interruptible_sleep() {
+    sleep "$1" &
+    child_pid=$!
+    wait "$child_pid" || true
+    child_pid=""
+}
 
 # Same pattern as scripts/ci.sh: respect an existing display, else a private
 # Broadway backend plus the stand-in browser that acks frames.
@@ -165,20 +190,26 @@ last_tick=""
 
 measure_tick() {
     touch "$marker"
-    sleep 0.05
+    interruptible_sleep 0.05
     local -a cmd=(cargo bench -p agentcenter-core --bench tick -- "$bench_id" --warm-up-time 1 --measurement-time 3)
     if [ -n "$CARGO_LOCK" ]; then
         cmd=(env CARGO_BUILD_JOBS=2 flock "$CARGO_LOCK" "${cmd[@]}")
     fi
-    local log
-    log="$(mktemp)"
-    if ! "${cmd[@]}" >"$log" 2>&1; then
-        tail -n 20 "$log" >&2
-        rm -f "$log"
-        die "cargo bench failed"
+    bench_log="$(mktemp)"
+    "${cmd[@]}" >"$bench_log" 2>&1 &
+    child_pid=$!
+    local rc=0
+    wait "$child_pid" || rc=$?
+    child_pid=""
+    if [ "$rc" -ne 0 ]; then
+        tail -n 20 "$bench_log" >&2
+        die "cargo bench failed (exit $rc)"
     fi
-    rm -f "$log"
-    last_tick="$(python3 -I - "$criterion_dir/$bench_id/new/estimates.json" "$marker" <<'PY'
+    rm -f "$bench_log"
+    bench_log=""
+    local estimates="$criterion_dir/$bench_id/new/estimates.json"
+    [ -f "$estimates" ] || die "cargo bench left no $estimates"
+    last_tick="$(python3 -I - "$estimates" "$marker" <<'PY'
 import json, math, os, sys
 path, marker = sys.argv[1:3]
 if os.stat(path).st_mtime_ns <= os.stat(marker).st_mtime_ns:
@@ -193,11 +224,13 @@ PY
 }
 
 # ---- telemetry --------------------------------------------------------------
+app_log="${OUT_CSV%.csv}.log"
+[ "$app_log" != "$OUT_CSV" ] || app_log="$OUT_CSV.log"
 mkdir -p "$(dirname "$OUT_CSV")"
 echo "timestamp_utc,elapsed_s,pss_kb,swap_pss_kb,fd_count,rss_kb,tick_500_ms" >"$OUT_CSV"
 
 samples=0
-base_elapsed="" base_pss="" base_fd=""
+base_elapsed="" base_pss="" base_fd="" base_idx=0 final_idx=0
 final_pss="" final_fd=""
 max_tick=""
 
@@ -221,13 +254,14 @@ sample() {
     samples=$((samples + 1))
     if [ -z "$base_pss" ]; then
         if [ "$duration_s" -ge 7200 ]; then
-            [ "$elapsed" -ge 3600 ] && { base_elapsed="$elapsed"; base_pss="$pss"; base_fd="$fd"; }
+            [ "$elapsed" -ge 3600 ] && { base_elapsed="$elapsed"; base_pss="$pss"; base_fd="$fd"; base_idx="$samples"; }
         elif [ "$samples" -eq 2 ]; then
-            base_elapsed="$elapsed"; base_pss="$pss"; base_fd="$fd"
+            base_elapsed="$elapsed"; base_pss="$pss"; base_fd="$fd"; base_idx="$samples"
         fi
     fi
     final_pss="$pss"
     final_fd="$fd"
+    final_idx="$samples"
     if [ -n "$tick" ]; then
         if [ -z "$max_tick" ] || awk -v a="$tick" -v b="$max_tick" 'BEGIN { exit !(a > b) }'; then
             max_tick="$tick"
@@ -242,11 +276,11 @@ pending_tick="$last_tick"
 
 prepare_display
 AGENTCENTER_SNAPSHOT_JSON="$FIXTURE" AGENTCENTER_SNAPSHOT_INTERVAL_MS=1000 AGENTCENTER_NON_UNIQUE=1 \
-    "$BIN" >/dev/null 2>&1 &
+    "$BIN" >"$app_log" 2>&1 &
 app_pid=$!
 # Warmup: the first ~10 s grow PSS while the GUI builds its widgets and caches;
 # the baseline must not include that one-off ramp.
-sleep "${WARMUP_S:-10}"
+interruptible_sleep "$warmup_s"
 kill -0 "$app_pid" 2>/dev/null || die "app exited during startup"
 
 start_s="$(date +%s)"
@@ -274,7 +308,7 @@ while true; do
     next_s=$((n * interval_s))
     [ "$next_s" -le "$duration_s" ] || next_s="$duration_s"
     wait_s=$((start_s + next_s - $(date +%s)))
-    [ "$wait_s" -le 0 ] || sleep "$wait_s"
+    [ "$wait_s" -le 0 ] || interruptible_sleep "$wait_s"
 done
 
 # ---- verdict ----------------------------------------------------------------
@@ -290,11 +324,14 @@ fail() {
 if [ -z "$base_pss" ] || [ "$samples" -lt 2 ]; then
     fail "no baseline sample (need >= 2 samples; got $samples)"
     pss_growth="n/a" fd_growth="n/a" base_pss="n/a" base_fd="n/a"
+elif [ "$final_idx" -le "$base_idx" ]; then
+    fail "baseline sample #$base_idx is the final sample #$final_idx: no sample after the baseline, growth not measured"
+    pss_growth="n/a" fd_growth="n/a"
 else
     pss_growth="$(awk -v f="$final_pss" -v b="$base_pss" 'BEGIN { printf "%.3f", (f - b) * 100.0 / b }')"
     fd_growth=$((final_fd - base_fd))
-    awk -v g="$pss_growth" -v m="$PSS_GROWTH_MAX_PCT" 'BEGIN { exit !(g > m) }' &&
-        fail "PSS growth ${pss_growth}% > ${PSS_GROWTH_MAX_PCT}%"
+    awk -v g="$pss_growth" -v m="$PSS_GROWTH_MAX_PCT" 'BEGIN { exit !(g >= m) }' &&
+        fail "PSS growth ${pss_growth}% >= ${PSS_GROWTH_MAX_PCT}%"
     [ "$fd_growth" -le "$FD_GROWTH_MAX" ] ||
         fail "fd growth ${fd_growth} > ${FD_GROWTH_MAX}"
 fi
