@@ -935,6 +935,7 @@ impl Window {
         );
         body.prepend(&command_bar.widget);
         crate::shortcuts::install(&window);
+        crate::snapshot_copy::install(&window, &last, &toasts);
         let (d, lst, lh, h, mp) = (
             detail.clone(),
             last.clone(),

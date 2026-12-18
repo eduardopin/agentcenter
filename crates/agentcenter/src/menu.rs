@@ -77,6 +77,10 @@ pub fn version_label(version: &str, rev: &str) -> String {
 /// The menu bar model: File, View, Help.
 pub fn model() -> gio::Menu {
     let file = gio::Menu::new();
+    file.append(
+        Some("_Copy Snapshot as JSON"),
+        Some(crate::snapshot_copy::ACTION),
+    );
     file.append(Some("_Quit"), Some("app.quit"));
 
     let themes = gio::Menu::new();
@@ -264,6 +268,35 @@ mod tests {
         for t in Theme::ALL {
             assert!(has("app.theme", t.id()), "View > Theme > {}", t.label());
         }
+    }
+
+    #[test]
+    fn file_menu_copies_the_snapshot_before_quit() {
+        let parts = parts_of(&model());
+        let (_, file) = parts
+            .iter()
+            .find(|(label, _)| label == "_File")
+            .expect("a File menu");
+        let labels: Vec<String> = (0..file.n_items())
+            .map(|i| {
+                file.item_attribute_value(i, "label", Some(glib::VariantTy::STRING))
+                    .and_then(|v| v.get::<String>())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let copy = labels
+            .iter()
+            .position(|l| l == "_Copy Snapshot as JSON")
+            .expect("File > Copy Snapshot as JSON");
+        let quit = labels
+            .iter()
+            .position(|l| l == "_Quit")
+            .expect("File > Quit");
+        assert!(copy < quit, "{labels:?}");
+        let action = file
+            .item_attribute_value(copy as i32, "action", Some(glib::VariantTy::STRING))
+            .and_then(|v| v.get::<String>());
+        assert_eq!(action.as_deref(), Some("win.copy-snapshot-json"));
     }
 
     #[test]
