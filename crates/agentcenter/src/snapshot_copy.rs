@@ -37,11 +37,15 @@ pub fn toast_message(snapshot: &Snapshot, bytes: usize) -> String {
 }
 
 /// `420 B`, `1.2 KB`, `48.3 KB`, `1.5 MB` (1024-byte units, one decimal).
+///
+/// A KB figure that would round to `1024.0` is promoted to MB: 1_048_575 bytes
+/// reads `1.0 MB`, never `1024.0 KB`.
 fn size_label(bytes: usize) -> String {
     const KB: f64 = 1024.0;
+    const KB_PROMOTES_TO_MB: f64 = 1023.95;
     if (bytes as f64) < KB {
         format!("{bytes} B")
-    } else if (bytes as f64) < KB * KB {
+    } else if (bytes as f64) < KB * KB_PROMOTES_TO_MB {
         format!("{:.1} KB", bytes as f64 / KB)
     } else {
         format!("{:.1} MB", bytes as f64 / (KB * KB))
@@ -54,23 +58,13 @@ pub fn install(
     last: &Rc<RefCell<Option<Arc<Snapshot>>>>,
     toasts: &adw::ToastOverlay,
 ) {
-    install_observed(window, last, toasts, |_| {});
-}
-
-/// [`install`] with a hook that sees every toast before it is shown, so a test
-/// can assert the title the user reads without reaching into the overlay.
-fn install_observed(
-    window: &adw::ApplicationWindow,
-    last: &Rc<RefCell<Option<Arc<Snapshot>>>>,
-    toasts: &adw::ToastOverlay,
-    observed: impl Fn(&adw::Toast) + 'static,
-) {
     let action = gio::SimpleAction::new(ACTION_NAME, None);
     let weak = window.downgrade();
+    let weak_toasts = toasts.downgrade();
     let last = last.clone();
-    let toasts = toasts.clone();
+    let previous: Rc<RefCell<Option<gtk::glib::WeakRef<adw::Toast>>>> = Rc::default();
     action.connect_activate(move |_, _| {
-        let Some(window) = weak.upgrade() else {
+        let (Some(window), Some(toasts)) = (weak.upgrade(), weak_toasts.upgrade()) else {
             return;
         };
         let snapshot = last.borrow().clone();
@@ -84,9 +78,12 @@ fn install_observed(
                 Err(_) => SERIALIZE_FAILED.to_string(),
             },
         };
+        if let Some(prev) = previous.borrow_mut().take().and_then(|p| p.upgrade()) {
+            prev.dismiss();
+        }
         let toast = adw::Toast::new(&message);
-        observed(&toast);
-        toasts.add_toast(toast);
+        toasts.add_toast(toast.clone());
+        *previous.borrow_mut() = Some(toast.downgrade());
     });
     gtk::prelude::ActionMapExt::add_action(window, &action);
 }
@@ -149,6 +146,14 @@ mod tests {
             toast_message(&forty, 49_459),
             "Copied snapshot JSON (40 sessions, 48.3 KB)"
         );
+        assert_eq!(
+            toast_message(&one, 1_048_575),
+            "Copied snapshot JSON (1 session, 1.0 MB)"
+        );
+        assert_eq!(
+            toast_message(&one, 1_572_864),
+            "Copied snapshot JSON (1 session, 1.5 MB)"
+        );
     }
 
     fn app(id: &str) -> adw::Application {
@@ -176,43 +181,110 @@ mod tests {
         done()
     }
 
+    /// Drains pending events for a short while, so a closing window and its
+    /// dismissed toast leave no frame behind for the next test.
+    fn drain() {
+        let context = gtk::glib::MainContext::default();
+        let deadline = std::time::Instant::now() + Duration::from_millis(300);
+        while std::time::Instant::now() < deadline {
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Closes the window and drains, the way every GTK test here must end.
+    fn close_and_drain(window: &crate::window::Window) {
+        window.window.close();
+        drain();
+    }
+
+    fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
+        let mut out = vec![root.clone()];
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            out.extend(descendants(&widget));
+            child = widget.next_sibling();
+        }
+        out
+    }
+
+    /// Every mapped label under the window's content, the `adw::ToastOverlay`
+    /// included: what the user actually reads.
+    fn visible_labels(window: &adw::ApplicationWindow) -> Vec<String> {
+        window
+            .content()
+            .map(|content| {
+                descendants(&content)
+                    .into_iter()
+                    .filter(|w| w.is_mapped())
+                    .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                    .map(|l| l.label().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Reads the clipboard, bounded to 5 s: Broadway answers the local
-    /// selection without waiting on another process.
+    /// selection without waiting on another process. A read that fails is a
+    /// failure, not an empty clipboard.
     fn clipboard_text(window: &adw::ApplicationWindow) -> String {
-        let read: Rc<RefCell<Option<String>>> = Rc::default();
+        let read: Rc<RefCell<Option<Result<String, String>>>> = Rc::default();
         let done = read.clone();
         window
             .clipboard()
             .read_text_async(None::<&gio::Cancellable>, move |res| {
                 *done.borrow_mut() = Some(match res {
-                    Ok(Some(text)) => text.to_string(),
-                    _ => String::new(),
+                    Ok(Some(text)) => Ok(text.to_string()),
+                    Ok(None) => Ok(String::new()),
+                    Err(err) => Err(err.to_string()),
                 });
             });
         assert!(
             pump_until(|| read.borrow().is_some()),
             "clipboard read never answered"
         );
-        read.borrow().clone().unwrap_or_default()
+        match read.borrow().clone().expect("answered above") {
+            Ok(text) => text,
+            Err(err) => panic!("clipboard read failed: {err}"),
+        }
+    }
+
+    fn open_window(app: &adw::Application) -> crate::window::Window {
+        let window = crate::window::Window::new(
+            app,
+            false,
+            &crate::prefs::Prefs::from_source(None, None),
+            |_| {},
+        );
+        window.window.present();
+        window
+    }
+
+    fn activate(window: &adw::ApplicationWindow) {
+        gtk::prelude::WidgetExt::activate_action(window, ACTION, None)
+            .expect("the File menu action is registered on the window");
+    }
+
+    fn wait_for_label(window: &adw::ApplicationWindow, text: &str) -> bool {
+        pump_until(|| visible_labels(window).iter().any(|l| l == text))
     }
 
     #[test]
     fn window_action_copies_the_loaded_snapshot() {
         gtk::test_synced(|| {
             let app = app("io.agentcenter.CopySnapshotQA");
-            let window = crate::window::Window::new(
-                &app,
-                false,
-                &crate::prefs::Prefs::from_source(None, None),
-                |_| {},
-            );
+            let window = open_window(&app);
+            window.window.clipboard().set_text("sentinel-before-copy");
+            assert_eq!(clipboard_text(&window.window), "sentinel-before-copy");
+
             let snapshot = snap_of("uma.json");
             window.apply(Ok(Frame {
                 snapshot: Arc::new(snapshot.clone()),
                 history: None,
             }));
-            gtk::prelude::WidgetExt::activate_action(&window.window, ACTION, None)
-                .expect("the File menu action is registered on the window");
+            activate(&window.window);
             let text = clipboard_text(&window.window);
             let value: serde_json::Value = serde_json::from_str(&text).unwrap();
             assert_eq!(value["schema_version"], SNAPSHOT_SCHEMA_VERSION);
@@ -222,7 +294,14 @@ mod tests {
                 copied.sessions.iter().map(|s| s.pid).collect::<Vec<_>>(),
                 snapshot.sessions.iter().map(|s| s.pid).collect::<Vec<_>>()
             );
-            window.window.close();
+
+            let expected = toast_message(&snapshot, text.len());
+            assert!(
+                wait_for_label(&window.window, &expected),
+                "toast {expected:?} missing from {:?}",
+                visible_labels(&window.window)
+            );
+            close_and_drain(&window);
         });
     }
 
@@ -230,21 +309,18 @@ mod tests {
     fn no_snapshot_leaves_the_clipboard_alone_and_says_so() {
         gtk::test_synced(|| {
             let app = app("io.agentcenter.CopySnapshotEmptyQA");
-            let window = adw::ApplicationWindow::builder().application(&app).build();
-            let toasts = adw::ToastOverlay::new();
-            let last: Rc<RefCell<Option<Arc<Snapshot>>>> = Rc::default();
-            let seen: Rc<RefCell<Vec<String>>> = Rc::default();
-            let capture = seen.clone();
-            install_observed(&window, &last, &toasts, move |toast| {
-                capture
-                    .borrow_mut()
-                    .push(toast.title().map(|t| t.to_string()).unwrap_or_default());
-            });
-            window.clipboard().set_text("sentinel-before-copy");
-            assert_eq!(clipboard_text(&window), "sentinel-before-copy");
-            gtk::prelude::WidgetExt::activate_action(&window, ACTION, None).unwrap();
-            assert_eq!(clipboard_text(&window), "sentinel-before-copy");
-            assert_eq!(seen.borrow().as_slice(), [NO_SNAPSHOT]);
+            let window = open_window(&app);
+            window.window.clipboard().set_text("sentinel-before-copy");
+            assert_eq!(clipboard_text(&window.window), "sentinel-before-copy");
+
+            activate(&window.window);
+            assert_eq!(clipboard_text(&window.window), "sentinel-before-copy");
+            assert!(
+                wait_for_label(&window.window, NO_SNAPSHOT),
+                "toast {NO_SNAPSHOT:?} missing from {:?}",
+                visible_labels(&window.window)
+            );
+            close_and_drain(&window);
         });
     }
 
@@ -252,23 +328,41 @@ mod tests {
     fn toast_title_names_what_was_copied() {
         gtk::test_synced(|| {
             let app = app("io.agentcenter.CopySnapshotToastQA");
-            let window = adw::ApplicationWindow::builder().application(&app).build();
-            let toasts = adw::ToastOverlay::new();
-            let last: Rc<RefCell<Option<Arc<Snapshot>>>> = Rc::default();
+            let window = open_window(&app);
             let snapshot = snap_of("tipico-40.json");
-            last.replace(Some(Arc::new(snapshot.clone())));
-            let seen: Rc<RefCell<Vec<String>>> = Rc::default();
-            let capture = seen.clone();
-            install_observed(&window, &last, &toasts, move |toast| {
-                capture
-                    .borrow_mut()
-                    .push(toast.title().map(|t| t.to_string()).unwrap_or_default());
-            });
-            gtk::prelude::WidgetExt::activate_action(&window, ACTION, None).unwrap();
+            window.apply(Ok(Frame {
+                snapshot: Arc::new(snapshot.clone()),
+                history: None,
+            }));
+
+            activate(&window.window);
             let expected = toast_message(&snapshot, format_snapshot_json(&snapshot).unwrap().len());
-            assert_eq!(seen.borrow().as_slice(), std::slice::from_ref(&expected));
             assert!(expected.starts_with("Copied snapshot JSON (40 sessions, "));
             assert!(expected.ends_with(" KB)"), "{expected}");
+            assert!(
+                wait_for_label(&window.window, &expected),
+                "toast {expected:?} missing from {:?}",
+                visible_labels(&window.window)
+            );
+
+            activate(&window.window);
+            let copies = |labels: &[String]| {
+                labels
+                    .iter()
+                    .filter(|l| l.starts_with("Copied snapshot JSON"))
+                    .count()
+            };
+            assert!(
+                pump_until(|| copies(&visible_labels(&window.window)) == 1),
+                "second copy left {} copy toasts: {:?}",
+                copies(&visible_labels(&window.window)),
+                visible_labels(&window.window)
+            );
+            assert_eq!(
+                clipboard_text(&window.window),
+                format_snapshot_json(&snapshot).unwrap()
+            );
+            close_and_drain(&window);
         });
     }
 
@@ -309,10 +403,10 @@ mod tests {
              \"cache_read_input_tokens\":20000,\"output_tokens\":50}}}}}}\n",
             iso(now)
         );
-        for name in ["handoff.jsonl", "pickup.jsonl"] {
+        for (name, base) in [("handoff.jsonl", now + 1), ("pickup.jsonl", now + 5)] {
             let mut body = pickup_fixture(name).replace("AGENTCENTER-CANARY-cc6", CANARY);
             for i in 0..4 {
-                body = body.replace(&format!("@TS{i}@"), &iso(now + 1 + i));
+                body = body.replace(&format!("@TS{i}@"), &iso(base + i));
             }
             body = body
                 .replace("@SID@", SID)
@@ -323,10 +417,16 @@ mod tests {
             text.push_str(&body);
         }
         text.push_str(&format!(
+            "{{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"sessionId\":\"{SID}\",\
+             \"timestamp\":\"{}\",\"content\":\"Conversation compacted {CANARY}\",\
+             \"compactMetadata\":{{\"trigger\":\"manual\",\"preTokens\":21000}}}}\n",
+            iso(now + 9)
+        ));
+        text.push_str(&format!(
             "{{\"type\":\"user\",\"sessionId\":\"{SID}\",\"timestamp\":\"{}\",\
              \"isCompactSummary\":true,\"message\":{{\"role\":\"user\",\
              \"content\":\"This session is being continued. Summary: {CANARY} session summary\"}}}}\n",
-            iso(now + 8)
+            iso(now + 10)
         ));
         text
     }
