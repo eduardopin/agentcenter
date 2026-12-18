@@ -4,6 +4,7 @@
 
 mod actions_ui;
 mod app;
+mod blast_bridge;
 mod command_bar;
 mod context_gauge;
 mod detail;

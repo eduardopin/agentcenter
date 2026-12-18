@@ -14,6 +14,7 @@
 //! (actions_ui.rs).
 
 use crate::actions_ui::Actions;
+use crate::blast_bridge::BlastBridge;
 use crate::command_bar::{CommandBar, Hooks, Mutation};
 use crate::detail::Detail;
 use crate::machine_history::{MachineHistory, Readout};
@@ -86,8 +87,11 @@ pub struct Window {
     #[cfg_attr(not(test), expect(dead_code, reason = "read by tests"))]
     switcher_bar: adw::ViewSwitcherBar,
     model: RefCell<SessionModel>,
-    list: Rc<SessionList>,
+    pub(crate) list: Rc<SessionList>,
     detail: Rc<Detail>,
+    pub(crate) blast: Rc<BlastBridge>,
+    content: gtk::Stack,
+    selected_pid: Rc<Cell<Option<u32>>>,
     split: adw::NavigationSplitView,
     /// Under 1000 sp: the detail is a page pushed over the whole Sessions
     /// page; wider, it replaces the maps above the list.
@@ -276,6 +280,7 @@ impl Window {
         let p = prefs.clone();
         list.connect_sort_changed(move |k| p.set_sort_key(k));
         let detail = Rc::new(Detail::new(live));
+        let blast = BlastBridge::new(detail.clone());
         let home = std::env::var("HOME").ok();
 
         let narrow = Rc::new(Cell::new(false));
@@ -946,6 +951,7 @@ impl Window {
         let content_for_open = content.clone();
         let split_for_end = split.clone();
         let (nw, sel_cell, content_sel) = (narrow.clone(), selected_pid.clone(), content.clone());
+        let blast_sel = blast.clone();
         list.connect_selected(move |pid| {
             mp.set_selected(pid);
             sel_cell.set(pid);
@@ -968,6 +974,7 @@ impl Window {
                 lh.borrow().as_ref(),
                 h.as_deref(),
             );
+            blast_sel.select(pid, lst.borrow().as_deref());
             select(pid);
         });
         // Keep the original Reclaim widgets alive: return restores their scroll
@@ -1184,6 +1191,9 @@ impl Window {
             model: RefCell::new(model),
             list,
             detail,
+            blast,
+            content,
+            selected_pid,
             split,
             narrow,
             last,
@@ -1199,6 +1209,16 @@ impl Window {
             probed: Cell::new(false),
             spend,
             command_bar,
+        }
+    }
+
+    /// True when the detail is on screen: it replaces the maps when wide, and
+    /// is the pushed page when the split is collapsed.
+    fn detail_visible(&self) -> bool {
+        if self.narrow.get() {
+            self.split.shows_content()
+        } else {
+            self.content.visible_child_name().as_deref() == Some("detail")
         }
     }
 
@@ -1274,6 +1294,8 @@ impl Window {
 
         self.detail
             .apply(snap, frame.history.as_ref(), self.home.as_deref());
+        self.blast
+            .refresh(self.selected_pid.get(), snap, self.detail_visible());
         if let Some(want) = self.open_at_start.take() {
             match pick_detail(&want, snap) {
                 Some(pid) if self.list.select_pid(pid) => {
