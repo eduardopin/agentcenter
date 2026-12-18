@@ -2214,6 +2214,12 @@ impl Detail {
         }
     }
 
+    /// Whether the blast card is shown, for the bridge's tests.
+    #[cfg(test)]
+    pub fn blast_card_visible(&self) -> bool {
+        self.blast.row.is_visible()
+    }
+
     /// The session the detail shows, for the window's tests.
     #[cfg(test)]
     pub fn shown_pid(&self) -> Option<u32> {
