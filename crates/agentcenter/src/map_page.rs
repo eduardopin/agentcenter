@@ -2008,10 +2008,7 @@ mod tests {
         });
     }
 
-    /// The page in a window `width` px wide with the stylesheet, showing the
-    /// named snapshot.
-    /// `None` when the widget's accessible label is `expected`; otherwise
-    /// GTK's own mismatch message. gtk4-rs has no reader for the value.
+    /// `None` when the accessible label is `expected`, else GTK's mismatch message.
     fn spoken_label(w: &impl IsA<gtk::Accessible>, expected: &str) -> Option<String> {
         use gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
         let expected = std::ffi::CString::new(expected).unwrap();
@@ -2025,6 +2022,8 @@ mod tests {
         (!msg.is_null()).then(|| unsafe { gtk::glib::GString::from_glib_full(msg) }.to_string())
     }
 
+    /// The page in a window `width` px wide with the stylesheet, showing the
+    /// named snapshot.
     fn presented_from(width: i32, name: &str) -> (MapPage, gtk::Window) {
         assert_eq!(load_css(), Vec::<String>::new(), "map_page.css parses");
         let page = MapPage::new();
