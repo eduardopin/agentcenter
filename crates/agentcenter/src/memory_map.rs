@@ -199,7 +199,11 @@ impl MapInput {
 
     /// The whole map in one sentence, for the map's accessible label.
     pub fn summary(&self) -> String {
-        let Some(top) = self.sessions.iter().max_by_key(|s| s.bytes()) else {
+        let Some(top) = self
+            .sessions
+            .iter()
+            .max_by_key(|s| (s.bytes(), std::cmp::Reverse(s.pid)))
+        else {
             return "Memory map: no sessions".to_owned();
         };
         let used: u64 = self.sessions.iter().map(MapSession::bytes).sum();
