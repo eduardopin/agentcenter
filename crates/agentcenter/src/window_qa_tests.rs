@@ -4307,14 +4307,18 @@ fn assert_empty_state_keyboard(window: &Window, width: i32, height: i32) {
         link.is_focusable(),
         "{width}x{height}: the docs link is reachable by keyboard"
     );
-    assert!(
-        link.grab_focus(),
-        "{width}x{height}: the docs link takes focus"
-    );
-    settle();
+    let mut tabs = 0;
+    while !link.has_focus() && tabs < 32 {
+        assert!(
+            window.window.child_focus(gtk::DirectionType::TabForward),
+            "{width}x{height}: Tab ran out of stops before the docs link"
+        );
+        settle();
+        tabs += 1;
+    }
     assert!(
         link.has_focus(),
-        "{width}x{height}: the docs link holds focus"
+        "{width}x{height}: Tab reaches the docs link within {tabs} stops"
     );
 }
 

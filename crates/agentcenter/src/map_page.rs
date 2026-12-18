@@ -54,9 +54,9 @@ const FIRST_RUN_TITLE: &str = "No AI sessions yet";
 const FIRST_RUN_DESCRIPTION: &str =
     "Finds local Claude Code, Pi and Codex sessions and shows them here.";
 const FIRST_RUN_LINK: &str = "Read the setup guide";
-/// The link's spoken label: the visible text says what it is, this says both
-/// what it opens and where it goes.
-const FIRST_RUN_LINK_LABEL: &str = "Open the AgentCenter setup guide";
+/// The link's spoken label. It begins with the visible text, so a voice
+/// command that says the visible words still matches (WCAG 2.5.3).
+const FIRST_RUN_LINK_LABEL: &str = "Read the setup guide for AgentCenter";
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -1587,16 +1587,16 @@ impl Ui {
             self.bin.set_size_request(280, 1); // `fit_bin_to_child` raised it
         }
         self.memory_col.set_visible(show_memory);
-        self.token_map.set_visible(!strips && !empty);
+        self.token_map.set_visible(!strips);
         self.token_legend.set_visible(!strips);
         self.token_strip.set_visible(strips);
-        self.map.set_visible(!strips && !empty);
-        self.map_frame.set_visible(!strips && !empty);
+        self.map.set_visible(!strips);
+        self.map_frame.set_visible(!strips);
         self.capacity.set_visible(!strips && both);
         self.bar.widget.set_visible(strips);
         let note = legend_note(input, r);
         self.note.set_label(&note);
-        self.legend.set_visible(!strips && show_memory && !empty);
+        self.legend.set_visible(!strips && show_memory);
         let key = RenderKey::Populated {
             strips,
             tier,
@@ -2010,6 +2010,21 @@ mod tests {
 
     /// The page in a window `width` px wide with the stylesheet, showing the
     /// named snapshot.
+    /// `None` when the widget's accessible label is `expected`; otherwise
+    /// GTK's own mismatch message. gtk4-rs has no reader for the value.
+    fn spoken_label(w: &impl IsA<gtk::Accessible>, expected: &str) -> Option<String> {
+        use gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
+        let expected = std::ffi::CString::new(expected).unwrap();
+        let msg = unsafe {
+            gtk::ffi::gtk_test_accessible_check_property(
+                w.as_ref().to_glib_none().0,
+                gtk::ffi::GTK_ACCESSIBLE_PROPERTY_LABEL,
+                expected.as_ptr(),
+            )
+        };
+        (!msg.is_null()).then(|| unsafe { gtk::glib::GString::from_glib_full(msg) }.to_string())
+    }
+
     fn presented_from(width: i32, name: &str) -> (MapPage, gtk::Window) {
         assert_eq!(load_css(), Vec::<String>::new(), "map_page.css parses");
         let page = MapPage::new();
@@ -2150,15 +2165,17 @@ mod tests {
             assert!(link.is_mapped(), "the docs link is on screen");
             assert_eq!(link.uri().as_str(), DOCS_URL);
             assert_eq!(link.label().as_deref(), Some(FIRST_RUN_LINK));
-            assert!(
-                link.label().is_some_and(|l| !l.is_empty()),
-                "the link has a spoken name"
+            assert_eq!(
+                spoken_label(link, FIRST_RUN_LINK_LABEL),
+                None,
+                "the accessible Label property is the spoken name"
             );
             assert!(
-                matches!(
-                    link.accessible_role(),
-                    gtk::AccessibleRole::Link | gtk::AccessibleRole::Button
-                ),
+                FIRST_RUN_LINK_LABEL.starts_with(FIRST_RUN_LINK),
+                "the spoken name begins with the visible text"
+            );
+            assert!(
+                link.accessible_role() == gtk::AccessibleRole::Link,
                 "the link reports a link role, got {:?}",
                 link.accessible_role()
             );
@@ -2305,6 +2322,10 @@ mod tests {
                 snap.taken_at_ms += tick * 1000;
                 snap.machine.mem_available_bytes = Some(34_000_000_000 + tick * 4096);
                 snap.machine.swap_free_bytes = Some(28_000_000_000 - tick * 4096);
+                page.queue_token_input(TokenInput {
+                    sessions: Vec::new(),
+                    taken_at_ms: snap.taken_at_ms,
+                });
                 page.update(&snap, &Readout::of(&snap));
                 settle();
             }
