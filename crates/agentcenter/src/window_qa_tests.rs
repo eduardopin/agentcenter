@@ -3176,10 +3176,18 @@ fn tab_order_reaches_the_open_detail_and_returns_to_the_list() {
         assert!(window.list.select_pid(busiest_pid(&snap)));
         window.list.focus_selected();
         session_rack(&window).emit_by_name::<()>("activate", &[&0_u32]);
-        settle();
-        assert!(window.split.shows_content());
-        let detail = window.detail.toolbar.clone().upcast::<gtk::Widget>();
         let list = session_rack(&window);
+        let detail = window.detail.toolbar.clone().upcast::<gtk::Widget>();
+        assert!(
+            settle_until(|| window.split.shows_content()
+                && !list.is_mapped()
+                && descendants(window.window.upcast_ref())
+                    .iter()
+                    .filter(|w| w.css_name() == "headerbar" && !within(w, &detail))
+                    .all(|w| !w.is_mapped())),
+            "the push finishes: the list page and the window header leave the screen"
+        );
+        assert!(window.split.shows_content());
         let stops = tab_cycle(&window, gtk::DirectionType::TabForward);
         assert!(
             stops.iter().all(|w| w.is_mapped()),
