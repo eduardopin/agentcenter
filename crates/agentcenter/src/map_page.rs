@@ -51,9 +51,12 @@ const STACK_EMPTY: &str = "empty";
 pub const DOCS_URL: &str = "https://github.com/eduardopin/agentcenter#readme";
 const FIRST_RUN_TITLE: &str = "No AI sessions yet";
 /// What the app watches for, in plain words, on the first run.
-const FIRST_RUN_DESCRIPTION: &str = "AgentCenter looks for local sessions from Claude Code, \
-     Pi and Codex. Open one and it shows up here.";
-const FIRST_RUN_LINK: &str = "Read the documentation";
+const FIRST_RUN_DESCRIPTION: &str =
+    "Finds local Claude Code, Pi and Codex sessions and shows them here.";
+const FIRST_RUN_LINK: &str = "Read the setup guide";
+/// The link's spoken label: the visible text says what it is, this says both
+/// what it opens and where it goes.
+const FIRST_RUN_LINK_LABEL: &str = "Open the AgentCenter setup guide";
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -714,7 +717,10 @@ pub struct Ui {
     stack: gtk::Stack,
     maps_area: gtk::Box,
     #[cfg_attr(not(test), expect(dead_code, reason = "kept alive; read by tests"))]
-    first_run: adw::StatusPage,
+    first_run: adw::Clamp,
+    #[cfg_attr(not(test), expect(dead_code, reason = "kept alive; read by tests"))]
+    first_run_box: gtk::Box,
+    first_run_icon: gtk::Image,
     #[cfg_attr(not(test), expect(dead_code, reason = "kept alive; read by tests"))]
     first_run_link: gtk::LinkButton,
     /// Page switches the render made, read by the tests.
@@ -754,6 +760,9 @@ pub struct Ui {
     reclaim_text: RefCell<Option<String>>,
     /// Ticks that arrived while the page was not on screen.
     pending: RefCell<Pending>,
+    /// A real snapshot has been applied: until then the page must not claim
+    /// the machine is empty (the header says "Reading sessions…").
+    has_snapshot: Cell<bool>,
     /// What the last render showed; the layout callbacks fire when it changes.
     rendered: RefCell<Option<RenderKey>>,
     shared: Rc<Shared>,
@@ -766,17 +775,24 @@ struct Pending {
     token: Option<TokenInput>,
 }
 
-/// Everything a render shows that can change the page's height.
+/// Everything a render shows that can change the page's height. The empty
+/// state has its own shape: a live tick that changes only readings the maps
+/// would show (RAM, swap, stall, timestamps) never changes this key, so it
+/// never re-clamps the paned.
 #[derive(PartialEq)]
-struct RenderKey {
-    strips: bool,
-    tier: Tier,
-    shown: Shown,
-    height_sp_bits: u64,
-    empty: bool,
-    idle_tokens: bool,
-    texts: [String; 6],
-    chips: Vec<(u32, String, String)>,
+enum RenderKey {
+    Empty {
+        strips: bool,
+    },
+    Populated {
+        strips: bool,
+        tier: Tier,
+        shown: Shown,
+        height_sp_bits: u64,
+        idle_tokens: bool,
+        texts: [String; 6],
+        chips: Vec<(u32, String, String)>,
+    },
 }
 
 impl Default for MapPage {
@@ -825,6 +841,10 @@ impl MapPage {
 }
 
 impl Ui {
+    /// Builds the page. The first run is a compact clamp, not an
+    /// `AdwStatusPage`: that one is about 435 px tall (128 px icon, wide
+    /// margins) and scrolls inside its own scroller, which clipped it inside
+    /// the paned's top at 360 x 640.
     fn build() -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("map-page");
@@ -951,19 +971,51 @@ impl Ui {
         maps_area.append(&maps_row);
         maps_area.append(&legend);
 
-        let first_run = adw::StatusPage::builder()
-            .icon_name("utilities-system-monitor-symbolic")
-            .title(FIRST_RUN_TITLE)
-            .description(FIRST_RUN_DESCRIPTION)
-            .build();
-        first_run.add_css_class("first-run");
+        let first_run = adw::Clamp::new();
+        first_run.set_maximum_size(480);
+        first_run.set_tightening_threshold(360);
         first_run.set_vexpand(true);
+        let first_run_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        first_run_box.add_css_class("first-run");
+        first_run_box.set_accessible_role(gtk::AccessibleRole::Group);
+        first_run_box.set_valign(gtk::Align::Center);
+        let icon = gtk::Image::from_icon_name("utilities-system-monitor-symbolic");
+        icon.set_pixel_size(24);
+        icon.set_halign(gtk::Align::Center);
+        icon.set_can_target(false);
+        icon.set_focusable(false);
+        icon.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let first_run_title = gtk::Label::new(Some(FIRST_RUN_TITLE));
+        first_run_title.add_css_class("title-4");
+        first_run_title.set_wrap(true);
+        first_run_title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        first_run_title.set_justify(gtk::Justification::Center);
+        first_run_title.set_xalign(0.5);
+        first_run_title.set_halign(gtk::Align::Center);
+        let first_run_description = gtk::Label::new(Some(FIRST_RUN_DESCRIPTION));
+        first_run_description.add_css_class("body");
+        first_run_description.add_css_class("dim-label");
+        first_run_description.set_wrap(true);
+        first_run_description.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        first_run_description.set_justify(gtk::Justification::Center);
+        first_run_description.set_xalign(0.5);
+        first_run_description.set_max_width_chars(48);
+        first_run_description.set_halign(gtk::Align::Center);
         let first_run_link = gtk::LinkButton::with_label(DOCS_URL, FIRST_RUN_LINK);
         first_run_link.set_halign(gtk::Align::Center);
-        first_run_link.update_property(&[gtk::accessible::Property::Label(&format!(
-            "{FIRST_RUN_LINK}, opens {DOCS_URL}"
-        ))]);
-        first_run.set_child(Some(&first_run_link));
+        first_run_link.set_focusable(true);
+        first_run_link.update_property(&[gtk::accessible::Property::Label(FIRST_RUN_LINK_LABEL)]);
+        first_run_box.append(&icon);
+        first_run_box.append(&first_run_title);
+        first_run_box.append(&first_run_description);
+        first_run_box.append(&first_run_link);
+        first_run_box.update_relation(&[gtk::accessible::Relation::LabelledBy(&[
+            first_run_title.upcast_ref()
+        ])]);
+        first_run_box.update_relation(&[gtk::accessible::Relation::DescribedBy(&[
+            first_run_description.upcast_ref(),
+        ])]);
+        first_run.set_child(Some(&first_run_box));
 
         let stack = gtk::Stack::new();
         stack.set_hhomogeneous(false);
@@ -1004,6 +1056,8 @@ impl Ui {
             stack,
             maps_area,
             first_run,
+            first_run_box,
+            first_run_icon: icon,
             first_run_link,
             switches: Cell::new(0),
             maps_row,
@@ -1026,6 +1080,7 @@ impl Ui {
             chip_widgets: RefCell::default(),
             window_reclaim: RefCell::default(),
             pending: RefCell::default(),
+            has_snapshot: Cell::new(false),
             rendered: RefCell::default(),
             reclaim_text: RefCell::default(),
             reclaim,
@@ -1168,25 +1223,37 @@ impl Ui {
         !self.deferred()
     }
 
+    /// Applies the queued tick. An empty tick after another empty one does no
+    /// widget work: the hidden maps already hold nothing, so a live tick that
+    /// only moves readings changes nothing on screen.
     fn flush(&self) {
         let Pending { map, token } = self.pending.take();
         if map.is_none() && token.is_none() {
             return;
         }
         if let Some(input) = token {
-            self.token_map.set_input(input.clone());
-            let spoken = format!("Tokens: {}", token_heading(&input));
-            self.token_strip
-                .set_segments_labelled(token_segments(&input), &spoken);
+            let already_empty =
+                input.sessions.is_empty() && self.token_input.borrow().sessions.is_empty();
+            if !already_empty {
+                self.token_map.set_input(input.clone());
+                let spoken = format!("Tokens: {}", token_heading(&input));
+                self.token_strip
+                    .set_segments_labelled(token_segments(&input), &spoken);
+            }
             self.token_input.replace(input);
         }
         if let Some((input, r, reclaim)) = map {
-            self.map.set_input(input.clone());
-            self.bar.update(&input);
-            self.capacity.set_segments(strip_segments(&input));
-            self.set_chips(chips(&input));
-            self.reclaim_text.replace(reclaim);
+            let already_empty =
+                input.sessions.is_empty() && self.last.borrow().0.sessions.is_empty();
+            if !already_empty {
+                self.map.set_input(input.clone());
+                self.bar.update(&input);
+                self.capacity.set_segments(strip_segments(&input));
+                self.set_chips(chips(&input));
+                self.reclaim_text.replace(reclaim);
+            }
             self.last.replace((input, r));
+            self.has_snapshot.set(true);
         }
         self.render();
     }
@@ -1309,8 +1376,12 @@ impl Ui {
         &self.stack
     }
     #[cfg(test)]
-    pub fn first_run(&self) -> &adw::StatusPage {
+    pub fn first_run(&self) -> &adw::Clamp {
         &self.first_run
+    }
+    #[cfg(test)]
+    pub fn first_run_box(&self) -> &gtk::Box {
+        &self.first_run_box
     }
     #[cfg(test)]
     pub fn first_run_link(&self) -> &gtk::LinkButton {
@@ -1413,12 +1484,44 @@ impl Ui {
     }
 
     /// Text and visibility from the last snapshot, the tiers and the toggle.
+    /// Empty counts only after a real snapshot: before the first one the
+    /// header still says "Reading sessions…", so the guidance must not flash.
+    /// The maps are hidden under it, so their labels, chips and legend are
+    /// never rewritten, and the key never moves with the readings, or the
+    /// paned would re-clamp on each empty snapshot. At the strips tier the
+    /// icon steps aside: the paned's top is about 126 px at 360 x 640 once
+    /// the list keeps its three whole rows, and the text has to fit whole.
     fn render(&self) {
         let strips = self.strips();
         let tier = self.tier.get();
-        let (input, r) = &*self.last.borrow();
-        let empty = input.sessions.is_empty();
+        let empty = self.has_snapshot.get() && self.last.borrow().0.sessions.is_empty();
         self.set_first_run(empty);
+        if empty {
+            set_class(&self.root, "strips", strips);
+            if !strips {
+                self.bin.set_size_request(280, 1);
+            }
+            self.first_run_icon.set_visible(!strips);
+            for row in [&self.status_row, &self.chips_row] {
+                if row.is_visible() {
+                    row.set_visible(false);
+                }
+            }
+            if self.reclaim.is_visible() {
+                self.reclaim.set_visible(false);
+            }
+            let key = RenderKey::Empty { strips };
+            if self.rendered.borrow().as_ref() == Some(&key) {
+                return;
+            }
+            self.rendered.replace(Some(key));
+            let callbacks = self.shared.on_layout.borrow().clone();
+            for f in callbacks {
+                f();
+            }
+            return;
+        }
+        let (input, r) = &*self.last.borrow();
         let token_input = self.token_input.borrow();
         let both = tier == Tier::Wide;
         let show_tokens = strips || both || self.shown.get() == Shown::Tokens;
@@ -1494,12 +1597,11 @@ impl Ui {
         let note = legend_note(input, r);
         self.note.set_label(&note);
         self.legend.set_visible(!strips && show_memory && !empty);
-        let key = RenderKey {
+        let key = RenderKey::Populated {
             strips,
             tier,
             shown: self.shown.get(),
             height_sp_bits: self.height_sp.get().to_bits(),
-            empty,
             idle_tokens,
             texts: [
                 heading_text,
@@ -2048,6 +2150,88 @@ mod tests {
             assert!(link.is_mapped(), "the docs link is on screen");
             assert_eq!(link.uri().as_str(), DOCS_URL);
             assert_eq!(link.label().as_deref(), Some(FIRST_RUN_LINK));
+            assert!(
+                link.label().is_some_and(|l| !l.is_empty()),
+                "the link has a spoken name"
+            );
+            assert!(
+                matches!(
+                    link.accessible_role(),
+                    gtk::AccessibleRole::Link | gtk::AccessibleRole::Button
+                ),
+                "the link reports a link role, got {:?}",
+                link.accessible_role()
+            );
+            assert!(link.is_focusable(), "the link is reachable by keyboard");
+            assert_eq!(
+                page.first_run_box().accessible_role(),
+                gtk::AccessibleRole::Group
+            );
+            assert_hidden_chrome(&page);
+            win.destroy();
+        });
+    }
+
+    /// Every map widget stays out of the page while the guidance is up.
+    fn assert_hidden_chrome(page: &MapPage) {
+        for (name, mapped) in [
+            ("token map", page.token_map.is_mapped()),
+            ("memory map", page.map.is_mapped()),
+            ("status row", page.status_row.is_mapped()),
+            ("toggle", page.toggle.is_mapped()),
+            ("legend", page.legend.is_mapped()),
+            ("capacity bar", page.capacity.is_mapped()),
+            ("memory bar", page.bar.widget.is_mapped()),
+            ("token strip", page.token_strip.is_mapped()),
+        ] {
+            assert!(!mapped, "{name} is mapped under the first-run guidance");
+        }
+    }
+
+    /// The same at the strips tier: nothing from the maps is drawn either.
+    #[test]
+    fn the_first_run_hides_the_map_chrome_at_both_tiers() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            for width in [360, 1280] {
+                let (page, win) = presented_from(width, "vazio");
+                assert_eq!(
+                    page.stack().visible_child_name().as_deref(),
+                    Some(STACK_EMPTY)
+                );
+                assert!(page.first_run().is_mapped());
+                assert_hidden_chrome(&page);
+                win.destroy();
+            }
+        });
+    }
+
+    /// Before the first snapshot the page keeps the maps, so "No AI sessions
+    /// yet" never flashes while the header still reads "Reading sessions…".
+    #[test]
+    fn no_empty_state_before_the_first_snapshot() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated Broadway display required");
+            let page = MapPage::new();
+            let win = gtk::Window::new();
+            win.set_default_size(900, 700);
+            win.set_child(Some(page.widget()));
+            win.present();
+            page.set_height_sp(400.0);
+            settle();
+            assert_eq!(
+                page.stack().visible_child_name().as_deref(),
+                Some(STACK_MAPS),
+                "no guidance before a snapshot arrived"
+            );
+            let empty = fixture("vazio");
+            page.update(&empty, &Readout::of(&empty));
+            settle();
+            assert_eq!(
+                page.stack().visible_child_name().as_deref(),
+                Some(STACK_EMPTY),
+                "a real empty snapshot shows the guidance"
+            );
             win.destroy();
         });
     }
@@ -2093,7 +2277,8 @@ mod tests {
         });
     }
 
-    /// A repeated empty tick switches no page and clamps no layout twice.
+    /// A repeated empty tick switches no page, moves no hidden label and
+    /// clamps no layout twice, even when the readings it carries change.
     #[test]
     fn a_repeated_empty_tick_switches_nothing() {
         gtk::test_synced(|| {
@@ -2101,11 +2286,31 @@ mod tests {
             let (page, win) = presented_from(1100, "vazio");
             let switches = page.stack_switches();
             assert_eq!(switches, 1, "the guidance went up once");
+            let notified = Rc::new(Cell::new(0));
+            {
+                let n = notified.clone();
+                page.stack()
+                    .connect_notify_local(Some("visible-child-name"), move |_, _| {
+                        n.set(n.get() + 1)
+                    });
+            }
+            let label_changes = Rc::new(Cell::new(0));
+            for label in [&page.verdict, &page.alert, &page.note] {
+                let n = label_changes.clone();
+                label.connect_notify_local(Some("label"), move |_, _| n.set(n.get() + 1));
+            }
             let fired = layout_count(&page);
-            let empty = fixture("vazio");
-            page.update(&empty, &Readout::of(&empty));
-            settle();
+            for tick in 1..=5_u64 {
+                let mut snap = fixture("vazio");
+                snap.taken_at_ms += tick * 1000;
+                snap.machine.mem_available_bytes = Some(34_000_000_000 + tick * 4096);
+                snap.machine.swap_free_bytes = Some(28_000_000_000 - tick * 4096);
+                page.update(&snap, &Readout::of(&snap));
+                settle();
+            }
             assert_eq!(page.stack_switches(), switches, "no redundant switch");
+            assert_eq!(notified.get(), 0, "the stack never switched");
+            assert_eq!(label_changes.get(), 0, "no hidden label was rewritten");
             assert_eq!(fired.get(), 0, "no layout churn");
             win.destroy();
         });

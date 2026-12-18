@@ -123,14 +123,19 @@ memorybar > segment.free {
   color: var(--ac-text-reclaim);
 }
 
-/* First run: the guidance in the maps' place, never over a map. */
+/* First run: the guidance in the maps' place, never over a map. Tight margins
+ * so the whole block fits the paned's top at 360 x 640, which is about 126 px
+ * once the list keeps its three whole rows, with no scrolling. */
 .map-page .first-run {
-  margin: 12px;
+  margin: 4px 8px;
 }
-.map-page .first-run .description {
+.map-page.strips .first-run {
+  margin: 0 8px;
+}
+.map-page .first-run .body {
   color: var(--ac-text-secondary);
-  font-size: 0.98em;
+  font-size: 0.95em;
 }
-.map-page .first-run linkbutton {
-  margin-top: 6px;
+.map-page .first-run button.link {
+  margin-top: 4px;
 }
