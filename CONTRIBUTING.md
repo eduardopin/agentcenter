@@ -125,6 +125,11 @@ bash scripts/flake-sweep.sh --runs 3      # same
 CPUS=0,1,2,3 LOAD_WORKERS=12 bash scripts/flake-sweep.sh
 ```
 
+Prerequisites: `gtk4-broadwayd`, `taskset`, `python3` and `node` on `PATH`, plus
+a Rust toolchain. Contended runs are slow: 25 runs take several hours, so start
+it before you leave. When a run fails, the script keeps the log directory and
+prints its path in the summary; it deletes the logs only when every run passes.
+
 The script exits 0 only when every run of both suites passed. A release needs
 0 failures across all 25 runs; a smaller `RUNS` is for checking the script, not
 for release sign-off.

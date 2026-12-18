@@ -58,6 +58,10 @@ done
 
 case "$RUNS" in '' | *[!0-9]* | 0) echo "flake-sweep: RUNS must be a positive integer, got '$RUNS'" >&2; exit 2 ;; esac
 case "$LOAD_WORKERS" in '' | *[!0-9]*) echo "flake-sweep: LOAD_WORKERS must be a non-negative integer" >&2; exit 2 ;; esac
+# Force base 10 so RUNS=08 is not an octal error and RUNS=00 is caught as zero.
+RUNS=$((10#$RUNS))
+LOAD_WORKERS=$((10#$LOAD_WORKERS))
+[ "$RUNS" -gt 0 ] || { echo "flake-sweep: RUNS must be a positive integer, got '$RUNS'" >&2; exit 2; }
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -78,7 +82,7 @@ NODE_SUITES=(
 
 # One EXIT handler owns the busy loops, Broadway, the stand-in browser and the
 # log directory, so nothing survives a failure, INT or TERM.
-load_pids=() broadway_pid="" browser_pid="" workdir=""
+load_pids=() broadway_pid="" browser_pid="" workdir="" keep_logs=0
 # shellcheck disable=SC2329 # invoked through the EXIT trap
 cleanup() {
     local pid
@@ -93,7 +97,10 @@ cleanup() {
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
     done
-    [ -z "$workdir" ] || rm -rf "$workdir"
+    # Failure logs are the evidence of a flake: keep them when a run failed.
+    if [ -n "$workdir" ] && [ "$keep_logs" -eq 0 ]; then
+        rm -rf "$workdir"
+    fi
     return 0
 }
 trap cleanup EXIT
@@ -137,13 +144,24 @@ start_display() {
 printf '==> display: private Broadway\n'
 start_display
 
-printf '==> build: cargo test --workspace --no-run (once)\n'
+# Tests spawn cargo and the pi_control_step example themselves; hand them the
+# real binary and build the example now so no compile runs under the busy loops.
+CARGO="$(command -v cargo)"
+export CARGO
+printf '==> build: cargo test --workspace --no-run and pi_control_step example (once)\n'
 cargo test --workspace --no-run
+cargo build -p agentcenter-core --example pi_control_step
 
 printf '==> load: %s busy loops on CPUs %s\n' "$LOAD_WORKERS" "$CPUS"
 for ((i = 0; i < LOAD_WORKERS; i++)); do
     # taskset execs bash, so $! is the busy loop itself and kill reaches it.
-    taskset -c "$CPUS" bash -c 'while :; do :; done' &
+    # Every 4096 iterations the loop checks its parent, so a SIGKILL on this
+    # script (no EXIT trap) cannot leave a 100% CPU orphan behind.
+    # shellcheck disable=SC2016 # $1 and $parent expand in the child shell
+    taskset -c "$CPUS" bash -c 'parent=$1; i=0
+        while :; do
+            (( (i += 1) & 4095 )) || kill -0 "$parent" 2>/dev/null || exit 0
+        done' _ "$$" &
     load_pids+=("$!")
 done
 
@@ -154,7 +172,7 @@ for ((run = 1; run <= RUNS; run++)); do
     rust_status=PASS node_status=PASS
     rust_log="$workdir/rust-$run.log" node_log="$workdir/node-$run.log"
 
-    taskset -c "$CPUS" cargo test --workspace >"$rust_log" 2>&1 || rust_status=FAIL
+    taskset -c "$CPUS" cargo test --workspace --no-fail-fast >"$rust_log" 2>&1 || rust_status=FAIL
     PI_OFFLINE=1 taskset -c "$CPUS" node --test "${NODE_SUITES[@]}" >"$node_log" 2>&1 || node_status=FAIL
 
     [ "$rust_status" = PASS ] || rust_fail=$((rust_fail + 1))
@@ -177,5 +195,6 @@ if [ "$rust_fail" -eq 0 ] && [ "$node_fail" -eq 0 ]; then
     echo "flake-sweep: ok, 0 failures"
     exit 0
 fi
-echo "flake-sweep: FAILED" >&2
+keep_logs=1
+echo "flake-sweep: FAILED; logs kept in $workdir" >&2
 exit 1
