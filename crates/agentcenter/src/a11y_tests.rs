@@ -221,8 +221,23 @@ fn is_named_container(w: &gtk::Widget) -> bool {
             | gtk::AccessibleRole::Tab
             | gtk::AccessibleRole::Button
             | gtk::AccessibleRole::Link
-            | gtk::AccessibleRole::Group
     ) && (has_label_property(w) || has_labelled_by(w))
+}
+
+/// Widgets that are not GTK's own control types but claim a control role.
+fn custom_role(w: &gtk::Widget) -> Option<&'static str> {
+    if w.type_().name().starts_with("Gtk") {
+        return None;
+    }
+    use gtk::AccessibleRole as R;
+    Some(match w.accessible_role() {
+        R::Button => "CustomButton",
+        R::Link => "CustomLink",
+        R::Checkbox => "CustomCheckbox",
+        R::Switch => "CustomSwitch",
+        R::Img => "CustomImg",
+        _ => return None,
+    })
 }
 
 fn walk(w: &gtk::Widget, root: &gtk::Widget, named_above: bool, out: &mut Audit) {
@@ -276,7 +291,19 @@ fn walk(w: &gtk::Widget, root: &gtk::Widget, named_above: bool, out: &mut Audit)
         }
         return;
     }
-    let named = named_above || is_named_container(w);
+    let mut custom_named = false;
+    if let Some(kind) = custom_role(w) {
+        out.controls += 1;
+        custom_named = has_label_property(w) || has_labelled_by(w) || labelled_descendant(w);
+        if !custom_named {
+            out.findings.push(Finding {
+                kind,
+                problem: "custom widget with a control role has no accessible name",
+                path: describe(w, root),
+            });
+        }
+    }
+    let named = named_above || custom_named || is_named_container(w);
     let mut child = w.first_child();
     while let Some(c) = child {
         walk(&c, root, named, out);
@@ -486,6 +513,18 @@ fn open(id: &str, width: i32, height: i32, snapshot: &Snapshot) -> Window {
     window
 }
 
+/// Panics unless a mapped widget with CSS class `class` is on screen, so a
+/// navigation that did nothing cannot pass by re-auditing the cockpit.
+fn assert_shown(window: &Window, class: &str, what: &str) {
+    let shown = descendants(window.window.upcast_ref())
+        .into_iter()
+        .any(|w| w.is_mapped() && w.has_css_class(class));
+    if !shown {
+        close_and_drain(window);
+        panic!("{what}: no mapped `.{class}` widget, the view never opened");
+    }
+}
+
 /// Audits the window and returns one report line per unnamed control. The
 /// window must also hold at least `min_controls` controls, or the walk missed
 /// the tree it was meant to cover and the report says so.
@@ -576,6 +615,7 @@ fn detail_has_no_unnamed_control() {
             for (w, h) in SIZES {
                 let window = open("io.agentcenter.A11yDetail", w, h, &fixture(fx));
                 open_first_detail(&window);
+                assert_shown(&window, "detail-view", "detail");
                 reports.extend(report(&window, &format!("detail {fx} {w}x{h}"), 3));
                 close_and_drain(&window);
             }
@@ -591,6 +631,7 @@ fn reclaim_has_no_unnamed_control() {
         for fx in ["tipico-40.json", "vazio.json"] {
             let window = open("io.agentcenter.A11yReclaim", 1280, 800, &fixture(fx));
             show_reclaim(&window, &fixture(fx));
+            assert_shown(&window, "reclaim-page", &format!("reclaim {fx}"));
             reports.extend(report(&window, &format!("reclaim {fx}"), 3));
             close_and_drain(&window);
         }
@@ -608,6 +649,7 @@ fn training_view_has_no_unnamed_control() {
             &fixture("tipico-40.json"),
         );
         activate(&window, "win.view-training");
+        assert_shown(&window, "training-page", "training view");
         let reports = report(&window, "training view", 3);
         close_and_drain(&window);
         assert_none(reports);
@@ -624,6 +666,7 @@ fn command_bar_has_no_unnamed_control() {
             &fixture("tipico-40.json"),
         );
         activate(&window, "win.command-bar");
+        assert_shown(&window, "command-bar", "command bar");
         let reports = report(&window, "command bar", 3);
         close_and_drain(&window);
         assert_none(reports);
@@ -742,4 +785,61 @@ fn reclaim_page_is_the_page_under_audit() {
         close_and_drain(&window);
         assert!(on_page, "the second view tab shows the Reclaim page");
     });
+}
+
+mod custom_role_audit {
+    use super::*;
+    use gtk::glib;
+    use gtk::subclass::prelude::*;
+
+    mod imp {
+        use super::*;
+
+        #[derive(Default)]
+        pub struct Probe;
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for Probe {
+            const NAME: &'static str = "AcA11yProbe";
+            type Type = super::Probe;
+            type ParentType = gtk::Widget;
+        }
+
+        impl ObjectImpl for Probe {}
+        impl WidgetImpl for Probe {
+            fn measure(&self, _: gtk::Orientation, _: i32) -> (i32, i32, i32, i32) {
+                (20, 20, -1, -1)
+            }
+        }
+    }
+
+    glib::wrapper! {
+        pub struct Probe(ObjectSubclass<imp::Probe>) @extends gtk::Widget,
+            @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+    }
+
+    fn probe(role: gtk::AccessibleRole, label: Option<&str>) -> Probe {
+        let p: Probe = glib::Object::new();
+        p.set_accessible_role(role);
+        if let Some(l) = label {
+            p.update_property(&[gtk::accessible::Property::Label(l)]);
+        }
+        p
+    }
+
+    #[test]
+    fn audit_flags_an_unlabelled_custom_button_and_img() {
+        gtk::test_synced(|| {
+            bad_control(&probe(gtk::AccessibleRole::Button, None), "CustomButton");
+            bad_control(&probe(gtk::AccessibleRole::Img, None), "CustomImg");
+        });
+    }
+
+    #[test]
+    fn audit_passes_a_labelled_custom_button_and_img() {
+        gtk::test_synced(|| {
+            good_control(&probe(gtk::AccessibleRole::Button, Some("Run")));
+            good_control(&probe(gtk::AccessibleRole::Img, Some("Chart")));
+        });
+    }
 }

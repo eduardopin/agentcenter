@@ -113,7 +113,11 @@ impl TokenInput {
 
     /// The whole map in one sentence, for the map's accessible label.
     pub fn summary(&self) -> String {
-        let Some(top) = self.sessions.iter().max_by_key(|s| s.since_start) else {
+        let Some(top) = self
+            .sessions
+            .iter()
+            .max_by_key(|s| (s.since_start, std::cmp::Reverse(s.pid)))
+        else {
             return "Token map: no session reports token spend".to_owned();
         };
         let total: u64 = self.sessions.iter().map(|s| s.since_start).sum();

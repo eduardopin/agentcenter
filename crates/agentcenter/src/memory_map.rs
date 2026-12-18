@@ -197,7 +197,6 @@ impl MapInput {
         }
     }
 
-    /// Pid and bytes of every session: what the stability rule watches.
     /// The whole map in one sentence, for the map's accessible label.
     pub fn summary(&self) -> String {
         let Some(top) = self.sessions.iter().max_by_key(|s| s.bytes()) else {
@@ -214,6 +213,7 @@ impl MapInput {
         )
     }
 
+    /// Pid and bytes of every session: what the stability rule watches.
     pub fn weights(&self) -> Vec<(u32, f64)> {
         self.sessions
             .iter()
