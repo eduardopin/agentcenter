@@ -81,9 +81,7 @@ impl BlastBridge {
             return;
         }
         let Some(cwd) = cwd_of(pid, Some(snapshot)) else {
-            if pid.is_none() {
-                self.forget();
-            }
+            self.forget();
             return;
         };
         if self.current_cwd.borrow().as_ref() != Some(&cwd) {
@@ -203,7 +201,7 @@ mod tests {
     use std::process::Command;
     use std::sync::Arc;
 
-    fn pump_until(limit: Duration, done: impl Fn() -> bool) -> bool {
+    fn pump_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
         let context = glib::MainContext::default();
         let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
@@ -238,6 +236,10 @@ mod tests {
     /// a graphify graph whose changed file sits in community "Alpha core" and
     /// is called through an INFERRED edge by `b_caller`.
     fn repo(prefix: &str, graph: bool) -> TempDir {
+        repo_with(prefix, graph, "Alpha core")
+    }
+
+    fn repo_with(prefix: &str, graph: bool, community: &str) -> TempDir {
         let dir = TempDir::new(prefix).unwrap();
         let root = dir.path();
         std::fs::create_dir_all(root.join("src")).unwrap();
@@ -254,9 +256,9 @@ mod tests {
                 serde_json::json!({
                     "nodes": [
                         {"id": "a", "label": "a_fn", "source_file": "src/a.rs",
-                         "community": 1, "community_name": "Alpha core"},
+                         "community": 1, "community_name": community},
                         {"id": "b", "label": "b_caller", "source_file": "src/b.rs",
-                         "community": 1, "community_name": "Alpha core"}
+                         "community": 1, "community_name": community}
                     ],
                     "links": [
                         {"source": "b", "target": "a", "relation": "calls",
@@ -462,6 +464,89 @@ mod tests {
             });
             assert!(shown, "the card lists the community and the lead");
             assert!(mapped_label_with(&window.window, "INFERRED"));
+            window.window.close();
+            drain();
+        });
+    }
+
+    fn qa_window(id: &str) -> Rc<Window> {
+        adw::init().expect("isolated Broadway display required");
+        let app = adw::Application::builder()
+            .application_id(id)
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let window = Rc::new(Window::new(
+            &app,
+            false,
+            &Prefs::from_source(None, None),
+            |_| {},
+        ));
+        window.window.set_default_size(1280, 800);
+        window
+    }
+
+    fn frame_of(snapshot: Snapshot) -> Result<Frame, agentcenter_core::procfs::ReadError> {
+        Ok(Frame {
+            snapshot: Arc::new(snapshot),
+            history: None,
+        })
+    }
+
+    #[test]
+    fn a_real_window_never_paints_the_old_repo_after_a_cwd_switch() {
+        gtk::test_synced(|| {
+            let alpha = repo_with("ac-blast-alpha", true, "Alpha core");
+            let beta = repo_with("ac-blast-beta", true, "Beta");
+            let window = qa_window("io.agentcenter.BlastBridgeSwitchQA");
+            let (snapshot, pid) = snapshot_in(alpha.path());
+            window.apply(frame_of(snapshot.clone()));
+            window.window.present();
+            drain();
+            assert!(window.list.select_pid(pid));
+            let (switched, _) = snapshot_in(beta.path());
+            window.apply(frame_of(switched));
+            let mut alpha_seen = false;
+            let shown = pump_until(Duration::from_secs(10), || {
+                alpha_seen |= mapped_label_with(&window.window, "Alpha core");
+                mapped_label_with(&window.window, "Beta")
+            });
+            assert!(shown, "the new repo's community reaches the card");
+            assert!(!alpha_seen, "the old repo never reaches the card");
+            window.window.close();
+            drain();
+        });
+    }
+
+    #[test]
+    fn a_hidden_detail_on_another_view_requests_nothing_on_the_tick() {
+        gtk::test_synced(|| {
+            let repo = repo("ac-blast-view", true);
+            let window = qa_window("io.agentcenter.BlastBridgeViewQA");
+            let (snapshot, pid) = snapshot_in(repo.path());
+            window.apply(frame_of(snapshot.clone()));
+            window.window.present();
+            drain();
+            assert!(window.list.select_pid(pid));
+            assert!(pump_until(Duration::from_secs(10), || !window
+                .blast
+                .polling()));
+            let before = window.blast.requests.get();
+            assert!(before >= 1, "opening the detail asked once");
+            window
+                .view
+                .set_visible_child_name(crate::window::VIEW_RECLAIM);
+            let aged = Instant::now() - REFRESH_INTERVAL;
+            window
+                .blast
+                .last_requested
+                .replace(Some((repo.path().to_path_buf(), aged)));
+            window.apply(frame_of(snapshot));
+            assert_eq!(
+                window.blast.requests.get(),
+                before,
+                "the Reclaim view hides the detail: no git work"
+            );
             window.window.close();
             drain();
         });

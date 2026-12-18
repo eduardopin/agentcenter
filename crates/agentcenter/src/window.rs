@@ -102,7 +102,7 @@ pub struct Window {
     stack: gtk::Stack,
     error: adw::StatusPage,
     home: Option<String>,
-    view: adw::ViewStack,
+    pub(crate) view: adw::ViewStack,
     reclaim: Rc<ReclaimPage>,
     #[cfg_attr(not(test), expect(dead_code, reason = "kept alive; read by tests"))]
     training: Rc<TrainingPage>,
@@ -974,7 +974,9 @@ impl Window {
                 lh.borrow().as_ref(),
                 h.as_deref(),
             );
-            blast_sel.select(pid, lst.borrow().as_deref());
+            if !nw.get() || split_for_end.shows_content() {
+                blast_sel.select(pid, lst.borrow().as_deref());
+            }
             select(pid);
         });
         // Keep the original Reclaim widgets alive: return restores their scroll
@@ -1039,6 +1041,12 @@ impl Window {
         split.connect_show_content_notify(move |sp| {
             if !sp.shows_content() && pending.borrow().is_some() {
                 return_to_reclaim();
+            }
+        });
+        let (blast_push, pid_push, last_push) = (blast.clone(), selected_pid.clone(), last.clone());
+        split.connect_show_content_notify(move |sp| {
+            if sp.shows_content() {
+                blast_push.select(pid_push.get(), last_push.borrow().as_deref());
             }
         });
         let (lst, list_for_open, sp, view_for_open, origin_for_open, back_button, toast) = (
@@ -1215,6 +1223,9 @@ impl Window {
     /// True when the detail is on screen: it replaces the maps when wide, and
     /// is the pushed page when the split is collapsed.
     fn detail_visible(&self) -> bool {
+        if self.view.visible_child_name().as_deref() != Some(VIEW_SESSIONS) {
+            return false;
+        }
         if self.narrow.get() {
             self.split.shows_content()
         } else {
