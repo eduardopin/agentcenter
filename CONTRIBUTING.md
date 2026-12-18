@@ -99,6 +99,36 @@ installs the toolchain and calls it. It runs, in order:
 6. `cargo bench -p agentcenter-core --bench tick -- tick_fixture_500`,
    then `scripts/bench-gate.sh`
 
+### Flake sweep
+
+Before a release, run the flake sweep:
+
+```sh
+bash scripts/flake-sweep.sh
+```
+
+It builds the test binaries once (`cargo test --workspace --no-run`), then runs
+25 iterations of `cargo test --workspace` and the offline Node suites
+(`extensions/pi-control` transport, security and shutdown-race, plus
+`crates/agentcenter/tests/pi-controls-negatives.test.mjs`). Every iteration runs
+under `taskset -c 0,1` while 6 busy loops are pinned to the same two CPUs, so a
+test that depends on scheduler timing fails here instead of in a quiet CI run.
+It starts its own private Broadway display, unsets `DISPLAY` and
+`WAYLAND_DISPLAY`, and stops the busy loops, Broadway and the stand-in browser on
+exit, including failure, INT and TERM.
+
+Override the defaults with environment variables or `--runs`:
+
+```sh
+RUNS=3 bash scripts/flake-sweep.sh        # quick smoke test
+bash scripts/flake-sweep.sh --runs 3      # same
+CPUS=0,1,2,3 LOAD_WORKERS=12 bash scripts/flake-sweep.sh
+```
+
+The script exits 0 only when every run of both suites passed. A release needs
+0 failures across all 25 runs; a smaller `RUNS` is for checking the script, not
+for release sign-off.
+
 Claude Code control (CC4) is exercised against a fake Herdr server on a
 private socket under `$HOME` (`/tmp` ancestors are refused as world-writable)
 and transcripts written by the test, never a real Herdr or Claude session:
