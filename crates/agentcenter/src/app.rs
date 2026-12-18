@@ -19,6 +19,10 @@ pub const APP_ID: &str = "io.github.eduardopin.AgentCenter";
 /// Com `1`, nao procura instancia ja aberta (medicao, captura, testes manuais).
 const NON_UNIQUE_ENV: &str = "AGENTCENTER_NON_UNIQUE";
 
+/// `AGENTCENTER_TEXT_SCALE=<fator>`: fixa a escala de texto do processo (1.0 =
+/// 96 dpi) sem tocar no GSettings do usuario. Usado pelas capturas.
+pub(crate) const TEXT_SCALE_ENV: &str = "AGENTCENTER_TEXT_SCALE";
+
 /// Folhas da GUI num provedor so, tokens primeiro (as outras leem as
 /// variaveis). Direcao em docs/DESIGN.md; contraste em scripts/contrast.py.
 pub(crate) const STYLESHEET: &str = concat!(
@@ -70,6 +74,29 @@ fn follow_style(provider: &gtk::CssProvider, style: &adw::StyleManager) {
     } else {
         gtk::InterfaceContrast::NoPreference
     });
+}
+
+/// The `gtk-xft-dpi` value (1/1024 dpi) for a text scale factor, or `None` when
+/// the value is not a number between 0.5 and 4.
+pub(crate) fn text_scale_dpi(value: &str) -> Option<i32> {
+    let scale: f64 = value.trim().parse().ok()?;
+    (0.5..=4.0)
+        .contains(&scale)
+        .then(|| (scale * 96.0 * 1024.0).round() as i32)
+}
+
+/// Applies [`TEXT_SCALE_ENV`] to this process's GTK settings.
+fn apply_text_scale() {
+    let Some(raw) = std::env::var(TEXT_SCALE_ENV).ok().filter(|v| !v.is_empty()) else {
+        return;
+    };
+    let Some(dpi) = text_scale_dpi(&raw) else {
+        eprintln!("agentcenter: {TEXT_SCALE_ENV}={raw:?} ignored: want a number from 0.5 to 4");
+        return;
+    };
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_xft_dpi(dpi);
+    }
 }
 
 type OnceCallback = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
@@ -149,6 +176,7 @@ pub fn run(main_start: Instant) -> glib::ExitCode {
         || std::env::var_os("AGENTCENTER_SCREENSHOT").is_some();
     let p = prefs.clone();
     app.connect_startup(move |app| {
+        apply_text_scale();
         load_css();
         crate::menu::install(app, &p, capturing);
     });
@@ -214,4 +242,23 @@ pub fn run(main_start: Instant) -> glib::ExitCode {
         window_handle.present();
     });
     app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_scale_dpi;
+
+    #[test]
+    fn text_scale_maps_to_xft_dpi_in_1024ths() {
+        assert_eq!(text_scale_dpi("1.0"), Some(96 * 1024));
+        assert_eq!(text_scale_dpi(" 1.5 "), Some(144 * 1024));
+        assert_eq!(text_scale_dpi("2.0"), Some(192 * 1024));
+    }
+
+    #[test]
+    fn text_scale_rejects_junk_and_out_of_range() {
+        for bad in ["", "abc", "0", "0.4", "4.1", "-1", "NaN", "inf"] {
+            assert_eq!(text_scale_dpi(bad), None, "{bad:?}");
+        }
+    }
 }

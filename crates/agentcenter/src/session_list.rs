@@ -394,12 +394,13 @@ fn objects(a: &gtk::glib::Object, b: &gtk::glib::Object) -> Option<(SessionObjec
 // Column drops (REVIEW_RR1): <= 900 CPU (`no-cpu`), <= 720 memory
 // (`compact`), <= 560 the share bar (`pct-only`), <= 420 context % (`narrow`);
 // under 1000 the rows grow to 44 px (`touch`).
-pub const DENSITY_MAX_WIDTH_SP: [(&str, f64); 5] = [
+pub const DENSITY_MAX_WIDTH_SP: [(&str, f64); 6] = [
     ("touch", 999.0),
     ("no-cpu", 900.0),
     ("compact", 720.0),
     ("pct-only", 560.0),
     ("narrow", 420.0),
+    ("tiny", 280.0),
 ];
 
 const ALL_AGENTS: &str = "All agents";
@@ -681,6 +682,8 @@ impl SessionList {
         title.add_css_class("list-heading");
         title.set_xalign(0.0);
         title.set_hexpand(true);
+        title.set_wrap(true);
+        title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         title.set_accessible_role(gtk::AccessibleRole::Heading);
         let labels = SortKey::OPTIONS.map(SortKey::label);
         let (sort_menu, _) = dropdown(&labels, "Sort sessions by");

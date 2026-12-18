@@ -412,6 +412,11 @@ const GIB: f64 = 1024.0 * MIB;
 const CHART_MIN_WIDTH: i32 = 240;
 /// Detail width under which it tightens (sp).
 const NARROW_MAX_SP: f64 = 480.0;
+
+/// At or under this width the page header drops its Compact copy (the
+/// controls in the body still have it): Back, Handoff and the window controls
+/// are what a 360 px window at 1.5x text scale or more has room for.
+const HEADER_TIGHT_MAX_SP: f64 = 260.0;
 /// What the compaction line counts, from the transcript's boundaries.
 const COMPACTION_TIP: &str = "Compaction metadata from the transcript: trigger, tokens dropped, \
      duration, tool calls re-fetched after the boundary and the boundaries seen";
@@ -1316,6 +1321,8 @@ fn chart_panel() -> (gtk::FlowBox, Vec<ChartCell>) {
             unit.set_ellipsize(gtk::pango::EllipsizeMode::End);
             let value = label(&["chart-value", "numeric"]);
             value.set_xalign(1.0);
+            value.set_wrap(true);
+            value.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             top.set_valign(gtk::Align::Baseline);
             top.append(&title);
@@ -1856,6 +1863,7 @@ impl Detail {
             });
         }
         header.add_controller(held_header);
+        let mut compact_copy = None;
         for (short, long) in [("Compact", "Compact…"), ("Handoff", "Handoff…")] {
             let target = descendants(session_controls.widget.upcast_ref())
                 .into_iter()
@@ -1873,6 +1881,9 @@ impl Detail {
             copy.connect_clicked(move |c| ret.begin(c));
             header_return.watch(&copy);
             header.pack_end(&copy);
+            if short == "Compact" {
+                compact_copy = Some(copy);
+            }
         }
         // Focus sits on the title row beside the actions menu; its feedback
         // (the reason it is off, or the result) stays under the meta line.
@@ -2068,7 +2079,21 @@ impl Detail {
 
         let toolbar = adw::ToolbarView::new();
         toolbar.add_css_class("detail-view");
-        toolbar.add_top_bar(&header);
+        let header_bin = adw::BreakpointBin::builder()
+            .child(&header)
+            .width_request(200)
+            .height_request(40)
+            .build();
+        if let Some(copy) = &compact_copy {
+            let tight = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                HEADER_TIGHT_MAX_SP,
+                adw::LengthUnit::Sp,
+            ));
+            tight.add_setter(copy, "visible", Some(&false.to_value()));
+            header_bin.add_breakpoint(tight);
+        }
+        toolbar.add_top_bar(&header_bin);
         toolbar.set_content(Some(&stack));
         header_return.cover(&session_controls.widget);
         let page = adw::NavigationPage::builder()
