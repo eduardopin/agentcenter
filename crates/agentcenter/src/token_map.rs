@@ -111,6 +111,26 @@ impl TokenInput {
         }
     }
 
+    /// The whole map in one sentence, for the map's accessible label.
+    pub fn summary(&self) -> String {
+        let Some(top) = self
+            .sessions
+            .iter()
+            .max_by_key(|s| (s.since_start, std::cmp::Reverse(s.pid)))
+        else {
+            return "Token map: no session reports token spend".to_owned();
+        };
+        let total: u64 = self.sessions.iter().map(|s| s.since_start).sum();
+        format!(
+            "Token map: {} session{}, {} tokens since start, most in {} with {}",
+            self.sessions.len(),
+            if self.sessions.len() == 1 { "" } else { "s" },
+            tok_short(total),
+            top.name,
+            tok_short(top.since_start),
+        )
+    }
+
     fn items(&self) -> Vec<Item> {
         self.sessions
             .iter()
@@ -597,6 +617,8 @@ mod imp {
         pub hovered: Cell<bool>,
         pub has_focus: Cell<bool>,
         pub motion: Rc<crate::motion::TileMotion>,
+        /// The accessible summary last handed to GTK.
+        pub summary: RefCell<String>,
     }
 
     #[glib::object_subclass]
@@ -783,13 +805,24 @@ impl Default for TokenMap {
 
 impl TokenMap {
     pub fn new() -> Self {
-        glib::Object::new()
+        let map: Self = glib::Object::new();
+        map.announce(&TokenInput::default().summary());
+        map
     }
 
     /// New data; relayout only when the stability rule allows.
     pub fn set_input(&self, input: TokenInput) {
+        self.announce(&input.summary());
         self.imp().input.replace(input);
         self.apply();
+    }
+
+    /// The one accessible label of the whole map; the tiles keep their own.
+    fn announce(&self, summary: &str) {
+        if *self.imp().summary.borrow() != summary {
+            self.imp().summary.replace(summary.to_owned());
+            self.update_property(&[gtk::accessible::Property::Label(summary)]);
+        }
     }
 
     pub fn set_selected(&self, pid: Option<u32>) {

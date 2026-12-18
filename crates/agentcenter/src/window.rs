@@ -262,6 +262,7 @@ impl Window {
             .menu_model(&menu_model)
             .visible(false)
             .build();
+        primary_menu.update_property(&[gtk::accessible::Property::Label("Main Menu")]);
         headerbar.pack_end(&primary_menu);
 
         let banner = adw::Banner::builder()
@@ -316,6 +317,7 @@ impl Window {
         // back. Narrow, the page header's own back button does it.
         let map_back = gtk::Button::from_icon_name("go-previous-symbolic");
         map_back.set_tooltip_text(Some("Back to the maps"));
+        map_back.update_property(&[gtk::accessible::Property::Label("Back to the maps")]);
         map_back.set_visible(false);
         map_back.set_halign(gtk::Align::Start);
         map_back.set_size_request(44, 44);

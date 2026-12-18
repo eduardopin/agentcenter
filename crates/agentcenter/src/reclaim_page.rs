@@ -730,6 +730,7 @@ impl ReclaimPage {
         legend.append(&legend_item(&swatch("target"), "Idle, can be ended"));
         let check = gtk::Image::from_icon_name("object-select-symbolic");
         check.add_css_class("reclaim-legend-check");
+        check.set_accessible_role(gtk::AccessibleRole::Presentation);
         legend.append(&legend_item(check.upcast_ref(), "Selected"));
         let hatched = hatch(&["reclaim-swatch", "swapped"]);
         hatched.set_size_request(14, 14);

@@ -2,6 +2,8 @@
 //! libadwaita. A UI nunca le o sistema de arquivos do kernel: tudo vem do
 //! sampler do core, numa thread propria, um `Snapshot` imutavel por tick.
 
+#[cfg(test)]
+mod a11y_tests;
 mod actions_ui;
 mod app;
 mod blast_bridge;
