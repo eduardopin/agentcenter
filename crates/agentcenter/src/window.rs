@@ -1321,7 +1321,8 @@ impl Window {
                     // no lugar dos mapas e a selecao ja o mostra). `narrow` so
                     // muda apos a primeira alocacao, entao a largura pedida decide:
                     // estreita empurra ja (sem animacao pendente na captura).
-                    if (1..=COLLAPSE_MAX_SP as i32).contains(&self.window.default_width()) {
+                    let width_sp = f64::from(self.window.default_width()) / text_scale();
+                    if (1.0..=COLLAPSE_MAX_SP).contains(&width_sp) {
                         self.split.set_show_content(true);
                     }
                     // Para o measure-gui.sh --detail dizer qual sessao mediu.

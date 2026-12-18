@@ -203,6 +203,9 @@ mod density {
         /// <= 560 sp: the share bar goes, its % stays.
         #[property(get, set)]
         pct_only: Cell<bool>,
+        /// <= 280 sp: the rank goes, the row keeps the name, share and action.
+        #[property(get, set)]
+        tiny: Cell<bool>,
         /// < 1000 sp: 44 px rows and the row menu always visible.
         #[property(get, set)]
         touch: Cell<bool>,
@@ -597,6 +600,11 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
     rank.set_xalign(1.0);
     rank.set_width_chars(3);
     rank.set_accessible_role(gtk::AccessibleRole::Presentation);
+    density
+        .bind_property("tiny", &rank, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
     item.property_expression("item")
         .chain_property::<SessionObject>("rank")
         .chain_closure_with_callback(|args| {

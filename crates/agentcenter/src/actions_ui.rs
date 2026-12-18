@@ -407,6 +407,8 @@ fn caption(text: &str) -> gtk::Label {
     let l = gtk::Label::new(Some(text));
     l.set_xalign(0.0);
     l.add_css_class("ac-dialog-caption");
+    l.set_wrap(true);
+    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     l
 }
 
@@ -438,6 +440,8 @@ pub fn dialog(t: &PromptText) -> adw::AlertDialog {
         let mem = gtk::Label::new(Some(&v.memory));
         mem.set_xalign(1.0);
         mem.add_css_class("numeric");
+        mem.set_wrap(true);
+        mem.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         grid.attach(&pid, 0, r, 1, 1);
         grid.attach(&comm, 1, r, 1, 1);
         grid.attach(&mem, 2, r, 1, 1);

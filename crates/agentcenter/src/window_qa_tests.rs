@@ -4415,3 +4415,290 @@ fn detail_closes_into_the_first_run_at_360x640() {
 fn detail_closes_into_the_first_run_at_1280x800() {
     gtk::test_synced(|| detail_then_empty("io.agentcenter.EmptyFromDetail1280QA", 1280, 800));
 }
+
+/// Restores `gtk-xft-dpi` and `gtk-enable-animations` when a test ends, even
+/// by panic, so one test's text scale or reduced motion never leaks into the
+/// next.
+struct SettingsGuard {
+    dpi: i32,
+    animations: bool,
+}
+
+impl SettingsGuard {
+    fn new() -> Self {
+        adw::init().expect("isolated Broadway display required");
+        let settings = gtk::Settings::default().expect("default settings");
+        Self {
+            dpi: settings.gtk_xft_dpi(),
+            animations: settings.is_gtk_enable_animations(),
+        }
+    }
+}
+
+impl Drop for SettingsGuard {
+    fn drop(&mut self) {
+        if let Some(settings) = gtk::Settings::default() {
+            settings.set_gtk_xft_dpi(self.dpi);
+            settings.set_gtk_enable_animations(self.animations);
+        }
+    }
+}
+
+fn set_text_scale(scale: f64) {
+    let dpi = crate::app::text_scale_dpi(&scale.to_string()).expect("scale in range");
+    gtk::Settings::default()
+        .expect("default settings")
+        .set_gtk_xft_dpi(dpi);
+}
+
+#[test]
+fn the_text_scale_setting_scales_rendered_text_height() {
+    gtk::test_synced(|| {
+        let _restore = SettingsGuard::new();
+        let _font = DesktopLook::set();
+        let height_at = |scale: f64| {
+            set_text_scale(scale);
+            gtk::Label::new(Some("Handoff session?"))
+                .layout()
+                .pixel_size()
+                .1 as f64
+        };
+        let base = height_at(1.0);
+        for scale in [1.5, 2.0] {
+            let ratio = height_at(scale) / base;
+            assert!(
+                (ratio - scale).abs() <= 0.2 * scale,
+                "text scale {scale}: label height ratio {ratio:.2}"
+            );
+        }
+    });
+}
+
+fn long_prompt() -> crate::actions_ui::PromptText {
+    use crate::actions_ui::{PromptText, VictimLine};
+    let long = "nomes-longos-sessao-de-agente-com-um-nome-que-nao-cabe-em-360-px";
+    PromptText {
+        heading: format!("Handoff session {long}?"),
+        body: format!(
+            "{long} will be asked to write a handoff and then end. Every process below \
+             receives the signal, and the working directory \
+             /home/someone/dev/organisation/{long}/crates/{long} stays untouched."
+        ),
+        confirm_label: "Handoff session".into(),
+        destructive: true,
+        default_confirm: false,
+        victims: (0..14)
+            .map(|i| VictimLine {
+                pid: (40_000 + i).to_string(),
+                comm: format!("{long}-{i}"),
+                memory: "1234.5 MiB".into(),
+            })
+            .collect(),
+        skipped: (0..4)
+            .map(|i| {
+                format!(
+                    "pid {} {long}: belongs to another user, so the signal is not sent and \
+                     the process keeps running",
+                    50_000 + i
+                )
+            })
+            .collect(),
+    }
+}
+
+fn dialog_scrollers(dialog: &adw::AlertDialog) -> Vec<gtk::ScrolledWindow> {
+    descendants(dialog.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+        .collect()
+}
+
+fn confirmation_at_360_reads_by_scrolling(scale: f64, id: &str) {
+    let _restore = SettingsGuard::new();
+    let _font = DesktopLook::set();
+    set_text_scale(scale);
+    let window = open(id, 360, 640, &tipico());
+    let dialog = crate::actions_ui::dialog(&long_prompt());
+    dialog.present(Some(&window.window));
+    assert!(
+        settle_until(|| window.window.visible_dialog().is_some() && dialog.is_mapped()),
+        "scale {scale}: the confirmation dialog opens"
+    );
+    settle();
+    let found = crate::measure::overflow(window.window.upcast_ref(), Some(360));
+    assert!(
+        found.is_empty(),
+        "scale {scale}: confirmation overflows 360 px: {found:?}"
+    );
+    let win = gtk::graphene::Rect::new(
+        0.0,
+        0.0,
+        window.window.width() as f32,
+        window.window.height() as f32,
+    );
+    let buttons: Vec<gtk::Button> = descendants(dialog.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .filter(|b| b.is_mapped())
+        .collect();
+    for label in ["Cancel", "Handoff session"] {
+        let button = buttons
+            .iter()
+            .find(|b| b.label().as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("scale {scale}: response button {label:?} is mapped"));
+        let bounds = bounds_in(button, &window.window);
+        assert!(
+            inside(&bounds, &win),
+            "scale {scale}: {label:?} button {bounds:?} is outside the window {win:?}"
+        );
+    }
+    let notes: Vec<gtk::Widget> = descendants(dialog.upcast_ref())
+        .into_iter()
+        .filter(|w| w.has_css_class("ac-dialog-note"))
+        .collect();
+    assert_eq!(notes.len(), 4, "scale {scale}: every skipped note is built");
+    let last = notes.last().unwrap();
+    let scrollers = dialog_scrollers(&dialog);
+    assert!(
+        !scrollers.is_empty(),
+        "scale {scale}: the dialog body scrolls"
+    );
+    let owner = scrollers
+        .iter()
+        .find(|s| last.is_ancestor(*s))
+        .expect("the last note sits in a scrolled window");
+    for s in &scrollers {
+        let a = s.vadjustment();
+        a.set_value(a.upper() - a.page_size());
+    }
+    settle();
+    let viewport = bounds_in(owner, &window.window);
+    let tail = bounds_in(last, &window.window);
+    assert!(
+        tail.y() + tail.height() <= viewport.y() + viewport.height() + 1.0
+            && tail.y() >= viewport.y() - 1.0
+            && inside(&tail, &win),
+        "scale {scale}: scrolled to the bottom the last note {tail:?} is not inside its viewport {viewport:?}"
+    );
+    for s in &scrollers {
+        let a = s.vadjustment();
+        a.set_value(a.lower());
+    }
+    settle();
+    let first = descendants(dialog.upcast_ref())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Label>().ok())
+        .find(|l| l.is_mapped() && l.label().contains("Handoff session nomes-longos"))
+        .unwrap_or_else(|| panic!("scale {scale}: the heading is mapped at the top"));
+    let head = bounds_in(&first, &window.window);
+    assert!(
+        inside(&head, &win),
+        "scale {scale}: heading {head:?} clipped outside {win:?}"
+    );
+    let found = crate::measure::overflow(window.window.upcast_ref(), Some(360));
+    assert!(
+        found.is_empty(),
+        "scale {scale}: scrolled back to the top the confirmation overflows: {found:?}"
+    );
+    dialog.force_close();
+    window.window.close();
+    settle();
+}
+
+#[test]
+fn the_confirmation_at_360_px_reads_by_scrolling_at_text_scale_1() {
+    gtk::test_synced(|| {
+        confirmation_at_360_reads_by_scrolling(1.0, "io.agentcenter.Confirm360S10QA")
+    });
+}
+
+#[test]
+fn the_confirmation_at_360_px_reads_by_scrolling_at_text_scale_1_5() {
+    gtk::test_synced(|| {
+        confirmation_at_360_reads_by_scrolling(1.5, "io.agentcenter.Confirm360S15QA")
+    });
+}
+
+#[test]
+fn the_confirmation_at_360_px_reads_by_scrolling_at_text_scale_2() {
+    gtk::test_synced(|| {
+        confirmation_at_360_reads_by_scrolling(2.0, "io.agentcenter.Confirm360S20QA")
+    });
+}
+
+/// Left edge of the detail view in window coordinates while it is mapped.
+fn detail_left(window: &Window) -> Option<f32> {
+    descendants(window.window.upcast_ref())
+        .into_iter()
+        .find(|w| w.has_css_class("detail-view") && w.is_mapped())
+        .and_then(|w| w.compute_bounds(&window.window))
+        .map(|r| r.x())
+}
+
+#[test]
+fn with_reduced_motion_the_narrow_detail_push_and_pop_never_slide() {
+    gtk::test_synced(|| {
+        let _restore = SettingsGuard::new();
+        let _font = DesktopLook::set();
+        assert!(
+            std::env::var_os("AGENTCENTER_SCREENSHOT").is_none(),
+            "the capture switch must not be what turns the motion off"
+        );
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        let snap = tipico();
+        let window = open("io.agentcenter.ReducedMotion360QA", 360, 640, &snap);
+        assert!(window.list.select_pid(busiest_pid(&snap)));
+        let list_view = descendants(window.window.upcast_ref())
+            .into_iter()
+            .filter(|w| w.has_css_class("session-rack"))
+            .find_map(|w| w.downcast::<gtk::ListView>().ok())
+            .unwrap();
+        let frames = |seen: &mut Vec<f32>, window: &Window| {
+            let context = gtk::glib::MainContext::default();
+            for _ in 0..20 {
+                while context.pending() {
+                    context.iteration(false);
+                }
+                if let Some(x) = detail_left(window) {
+                    seen.push(x);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+        };
+        let mut pushed = Vec::new();
+        list_view.emit_by_name::<()>("activate", &[&0_u32]);
+        assert!(
+            window.split.shows_content(),
+            "the push lands in the same call, with no transition pending"
+        );
+        frames(&mut pushed, &window);
+        assert!(!pushed.is_empty(), "the detail page was drawn");
+        assert!(
+            pushed.iter().all(|x| x.abs() <= 1.5),
+            "a frame of the push slid the page: left edges {pushed:?}"
+        );
+        let mut popped = Vec::new();
+        window
+            .detail
+            .page
+            .activate_action("navigation.pop", None)
+            .unwrap();
+        assert!(
+            !window.split.shows_content(),
+            "the pop lands in the same call, with no transition pending"
+        );
+        frames(&mut popped, &window);
+        assert!(
+            popped.iter().all(|x| x.abs() <= 1.5 || *x >= 360.0),
+            "a frame of the pop slid the page: left edges {popped:?}"
+        );
+        assert!(
+            detail_left(&window).is_none(),
+            "the detail page is gone after the pop"
+        );
+        window.window.close();
+        settle();
+    });
+}

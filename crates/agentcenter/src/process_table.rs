@@ -467,6 +467,8 @@ impl ProcessBars {
         let cpu = cell(&["proc-cpu", "numeric"], 1.0, g_cpu);
         let bar = ProcMemBar::new();
         let mem = cell(&["proc-mem", "numeric"], 0.0, g_mem);
+        mem.set_wrap(true);
+        mem.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         root.add_css_class("proc-row");
         root.set_focusable(true);
