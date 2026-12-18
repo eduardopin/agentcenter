@@ -4,7 +4,8 @@
 //! The action has no accelerator on purpose: it is a menu command, and the
 //! shortcuts contract stays the one `shortcuts.rs` publishes. The JSON is the
 //! same document the CLI writes, with metadata only: no prompt, transcript or
-//! tool output reaches it.
+//! tool output reaches it. After a sampler error the last good snapshot stays
+//! available to copy.
 
 use adw::prelude::*;
 use agentcenter_core::Snapshot;
@@ -167,8 +168,12 @@ mod tests {
     }
 
     fn pump_until(done: impl Fn() -> bool) -> bool {
+        pump_within(Duration::from_secs(5), done)
+    }
+
+    fn pump_within(limit: Duration, done: impl Fn() -> bool) -> bool {
         let context = gtk::glib::MainContext::default();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + limit;
         while std::time::Instant::now() < deadline {
             while context.pending() {
                 context.iteration(false);
@@ -329,39 +334,40 @@ mod tests {
         gtk::test_synced(|| {
             let app = app("io.agentcenter.CopySnapshotToastQA");
             let window = open_window(&app);
-            let snapshot = snap_of("tipico-40.json");
+            let one = snap_of("uma.json");
             window.apply(Ok(Frame {
-                snapshot: Arc::new(snapshot.clone()),
+                snapshot: Arc::new(one.clone()),
                 history: None,
             }));
-
             activate(&window.window);
-            let expected = toast_message(&snapshot, format_snapshot_json(&snapshot).unwrap().len());
-            assert!(expected.starts_with("Copied snapshot JSON (40 sessions, "));
-            assert!(expected.ends_with(" KB)"), "{expected}");
+            let uma_expected = toast_message(&one, format_snapshot_json(&one).unwrap().len());
+            assert!(uma_expected.starts_with("Copied snapshot JSON (1 session, "));
             assert!(
-                wait_for_label(&window.window, &expected),
-                "toast {expected:?} missing from {:?}",
+                wait_for_label(&window.window, &uma_expected),
+                "toast {uma_expected:?} missing from {:?}",
                 visible_labels(&window.window)
             );
 
+            let forty = snap_of("tipico-40.json");
+            window.apply(Ok(Frame {
+                snapshot: Arc::new(forty.clone()),
+                history: None,
+            }));
             activate(&window.window);
-            let copies = |labels: &[String]| {
-                labels
-                    .iter()
-                    .filter(|l| l.starts_with("Copied snapshot JSON"))
-                    .count()
-            };
+            let forty_json = format_snapshot_json(&forty).unwrap();
+            let forty_expected = toast_message(&forty, forty_json.len());
+            assert!(forty_expected.starts_with("Copied snapshot JSON (40 sessions, "));
+            assert!(forty_expected.ends_with(" KB)"), "{forty_expected}");
+            let replaced = pump_within(Duration::from_secs(2), || {
+                let labels = visible_labels(&window.window);
+                labels.contains(&forty_expected) && !labels.contains(&uma_expected)
+            });
             assert!(
-                pump_until(|| copies(&visible_labels(&window.window)) == 1),
-                "second copy left {} copy toasts: {:?}",
-                copies(&visible_labels(&window.window)),
+                replaced,
+                "within 2 s expected {forty_expected:?} and not {uma_expected:?}, saw {:?}",
                 visible_labels(&window.window)
             );
-            assert_eq!(
-                clipboard_text(&window.window),
-                format_snapshot_json(&snapshot).unwrap()
-            );
+            assert_eq!(clipboard_text(&window.window), forty_json);
             close_and_drain(&window);
         });
     }
