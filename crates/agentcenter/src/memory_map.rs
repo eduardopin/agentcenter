@@ -198,6 +198,22 @@ impl MapInput {
     }
 
     /// Pid and bytes of every session: what the stability rule watches.
+    /// The whole map in one sentence, for the map's accessible label.
+    pub fn summary(&self) -> String {
+        let Some(top) = self.sessions.iter().max_by_key(|s| s.bytes()) else {
+            return "Memory map: no sessions".to_owned();
+        };
+        let used: u64 = self.sessions.iter().map(MapSession::bytes).sum();
+        format!(
+            "Memory map: {} session{}, {} in use, largest {} at {}",
+            self.sessions.len(),
+            if self.sessions.len() == 1 { "" } else { "s" },
+            gib1(used),
+            top.name,
+            gib1(top.bytes()),
+        )
+    }
+
     pub fn weights(&self) -> Vec<(u32, f64)> {
         self.sessions
             .iter()
@@ -677,6 +693,8 @@ mod imp {
         pub on_activated: RefCell<Vec<Activated>>,
         pub on_toggled: RefCell<Vec<Toggled>>,
         pub motion: Rc<crate::motion::TileMotion>,
+        /// The accessible summary last handed to GTK.
+        pub summary: RefCell<String>,
     }
 
     #[glib::object_subclass]
@@ -882,15 +900,26 @@ impl Default for MemoryMap {
 
 impl MemoryMap {
     pub fn new() -> Self {
-        glib::Object::new()
+        let map: Self = glib::Object::new();
+        map.announce(&MapInput::default().summary());
+        map
     }
 
     /// New data. Lays out again when the stability rule says so and nothing
     /// holds the map still ([`DriftStability`]); otherwise only the numbers
     /// move.
     pub fn set_input(&self, input: MapInput) {
+        self.announce(&input.summary());
         self.imp().input.replace(input);
         self.apply();
+    }
+
+    /// The one accessible label of the whole map; the tiles keep their own.
+    fn announce(&self, summary: &str) {
+        if *self.imp().summary.borrow() != summary {
+            self.imp().summary.replace(summary.to_owned());
+            self.update_property(&[gtk::accessible::Property::Label(summary)]);
+        }
     }
 
     /// Pointer or focus in the map, after a first layout: no relayout.
