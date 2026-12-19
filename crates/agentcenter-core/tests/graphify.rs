@@ -371,12 +371,20 @@ fn timeout_kills_a_descendant_that_holds_stdout_open() {
     );
     let pid = fs::read_to_string(&pidfile).expect("descendant wrote its pid");
     let pid = pid.trim();
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-    let running = stat
-        .rsplit_once(')')
-        .and_then(|(_, rest)| rest.split_whitespace().next())
-        .is_some_and(|state| state != "Z");
-    assert!(!running, "descendant {pid} survived the timeout");
+    let running = || {
+        fs::read_to_string(format!("/proc/{pid}/stat"))
+            .unwrap_or_default()
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .is_some_and(|state| !matches!(state, "Z" | "X"))
+    };
+    // SIGKILL is asynchronous and only the group leader is waited for, so the
+    // descendant may take a moment to leave. Its own sleep lasts 30 s.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while running() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!running(), "descendant {pid} survived the timeout");
 }
 
 #[test]

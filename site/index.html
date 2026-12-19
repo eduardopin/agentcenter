@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>AgentCenter — what each AI coding session costs your Linux machine</title>
+    <title>AgentCenter: what each AI coding session costs your Linux machine</title>
     <meta name="description" content="A Linux resource monitor, written in Rust, that groups each AI coding session with every process it starts. Pre-alpha; contributors welcome.">
     <meta name="theme-color" content="#15161c" media="(prefers-color-scheme: dark)">
     <meta name="theme-color" content="#eef0f4" media="(prefers-color-scheme: light)">
@@ -19,7 +19,7 @@
     <meta property="og:image" content="https://eduardopin.github.io/agentcenter/og.png">
     <meta property="og:image:width" content="1280">
     <meta property="og:image:height" content="640">
-    <meta property="og:image:alt" content="AgentCenter: know what every coding agent costs your machine. Linux, GTK4 and a headless CLI, pre-alpha.">
+    <meta property="og:image:alt" content="AgentCenter: know what every coding agent costs your machine. Beside it, 162 processes drawn as cells in 16 rows, one row per session or multiplexer.">
 
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Know what every coding agent costs your machine.">
@@ -38,29 +38,30 @@
           <span>AgentCenter</span>
         </a>
         <div class="nav-links">
-          <a href="#features">What it does</a>
+          <a href="#why">Why sessions</a>
+          <a href="#how">How it works</a>
           <a href="#install">Install</a>
-          <a href="#cli">CLI</a>
+          <a href="#limits">Limits</a>
           <a href="#contribute">Contribute</a>
         </div>
-        <a class="nav-github" href="https://github.com/eduardopin/agentcenter">View on GitHub <span aria-hidden="true">↗</span></a>
+        <a class="nav-github" href="https://github.com/eduardopin/agentcenter">GitHub</a>
       </nav>
     </header>
 
     <main id="main">
       <section class="hero shell" id="top" aria-labelledby="hero-title">
+        <h1 id="hero-title">Know what every coding agent costs your machine.</h1>
         <div class="hero-copy">
-          <a class="status-badge" href="https://github.com/eduardopin/agentcenter/blob/main/docs/KNOWN_LIMITATIONS.md">
-            <span aria-hidden="true"></span> Pre-alpha · limits documented
-          </a>
-          <h1 id="hero-title">Know what every coding agent costs your machine.</h1>
-          <p class="lede">AgentCenter is a Linux resource monitor that groups each AI coding session with every process it starts, then shows CPU, memory, swap, disk and I/O stall per session.</p>
+          <p class="lede">AgentCenter is a Linux resource monitor that counts in sessions. Each Claude Code, Codex or pi session is measured together with every process it started: CPU, memory, swap, disk and I/O stall.</p>
           <div class="hero-side">
-            <div class="hero-actions">
-              <a class="button button-primary" href="#contribute">Start contributing</a>
+            <div class="actions">
+              <a class="button button-primary" href="https://github.com/eduardopin/agentcenter">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg>
+                Star on GitHub
+              </a>
               <a class="button button-secondary" href="#install">Install from source</a>
             </div>
-            <p class="platform-note">Linux · Rust · GTK4 + libadwaita · headless CLI</p>
+            <p class="note">Pre-alpha, and <a href="#limits">two performance budgets still fail</a>. Source-available, free for noncommercial use.</p>
           </div>
         </div>
 
@@ -73,211 +74,322 @@
               <img src="img/app-sessions-light.webp" width="1280" height="800" alt="The AgentCenter sessions page: CPU, RAM, swap and memory stall for the machine at the top; a token map and a memory map with one tile per session; below them, sessions ranked by token spend over the last 30 minutes.">
             </picture>
           </div>
-          <figcaption>The sessions page of the current build, fed a real snapshot taken on a 16-core workstation. Session names and folders are replaced; every number is as sampled.</figcaption>
+          <figcaption>The sessions page, fed a real snapshot from a 16-core workstation. Session names and folders are replaced; every number is as sampled.</figcaption>
         </figure>
       </section>
 
-      <section class="problem section-rule" aria-labelledby="problem-title">
-        <div class="shell problem-grid">
-          <p class="section-kicker">Why it matters</p>
-          <div>
-            <h2 id="problem-title">A coding agent is rarely one process.</h2>
-            <p>Claude Code, Codex and pi start MCP servers, shells, test runners and builds. In <code>top</code> their CPU, memory and disk traffic land on dozens of unrelated rows, so when the machine starts swapping you cannot tell which session caused it.</p>
-            <p>AgentCenter rolls each process tree up under the agent that started it and samples that session as one unit.</p>
+      <section class="why" id="why" aria-labelledby="why-title">
+        <div class="shell">
+          <div class="why-intro">
+            <h2 id="why-title">You started 14 sessions. Your process monitor shows 680 processes.</h2>
+            <div class="prose">
+              <p>A coding agent is rarely one process. It starts MCP servers, shells, test runs and builds, and a process monitor files each of them under its own PID. When the machine begins to swap, nothing on that list says which piece of work is responsible.</p>
+              <p>AgentCenter changes the unit. A session is the agent plus everything it started, measured as one thing. Below is one real snapshot, counted both ways.</p>
+            </div>
           </div>
+
+          <div class="field" id="field" data-view="sessions">
+            <div class="field-bar">
+              <fieldset class="switch" hidden>
+                <legend class="visually-hidden">Count this machine by</legend>
+                <label><input type="radio" name="view" value="processes"><span>Processes</span></label>
+                <label><input type="radio" name="view" value="sessions" checked><span>Sessions</span></label>
+              </fieldset>
+              <p class="field-says">
+                <span class="says-processes">680 processes. Which ones are your agents?</span>
+                <span class="says-sessions">The same 680. Now 162 of them are 14 sessions and 2 multiplexers.</span>
+              </p>
+            </div>
+            <div class="stage-scroll" tabindex="0" role="group" aria-label="Processes and sessions in the snapshot">
+            <div class="stage">
+              <canvas aria-hidden="true"></canvas>
+              <table>
+                <caption class="visually-hidden">One snapshot of 680 processes: the 162 that belong to 14 agent sessions and 2 herdr multiplexers, one row each, and the 518 that belong to neither.</caption>
+                <thead>
+                  <tr><th scope="col">Agent</th><th scope="col" class="pid">PID</th><th scope="col"><abbr title="Processes">Procs</abbr></th><th scope="col" class="run-col"><span class="visually-hidden">Processes drawn as cells</span></th><th scope="col">CPU</th><th scope="col"><abbr title="Proportional memory (PSS)">Mem</abbr></th><th scope="col">Swap</th><th scope="col">Stall</th></tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">claude</th><td class="pid">2119363</td><td>28</td><td class="run-col"><span class="run" style="--n:28"></span></td><td>218.6%*</td><td>1.4G</td><td>115M</td><td>0%*</td></tr>
+                  <tr><th scope="row">claude</th><td class="pid">27252</td><td>27</td><td class="run-col"><span class="run" style="--n:27"></span></td><td>131.1%*</td><td>1.2G</td><td>227M</td><td>0%*</td></tr>
+                  <tr><th scope="row">claude</th><td class="pid">285783</td><td>38</td><td class="run-col"><span class="run" style="--n:38"></span></td><td>178.8%*</td><td>1.2G</td><td>186M</td><td>38%*</td></tr>
+                  <tr><th scope="row">claude</th><td class="pid">313747</td><td>18</td><td class="run-col"><span class="run" style="--n:18"></span></td><td>10.6%</td><td>424M</td><td>201M</td><td>0%</td></tr>
+                  <tr><th scope="row">pi</th><td class="pid">2370786</td><td>5</td><td class="run-col"><span class="run" style="--n:5"></span></td><td>90.2%</td><td>555M</td><td>33M</td><td>0%</td></tr>
+                  <tr><th scope="row">claude</th><td class="pid">2079745</td><td>7</td><td class="run-col"><span class="run" style="--n:7"></span></td><td>24.4%*</td><td>411M</td><td>112M</td><td>6%*</td></tr>
+                  <tr><th scope="row">pi</th><td class="pid">2321974</td><td>3</td><td class="run-col"><span class="run" style="--n:3"></span></td><td>81.7%</td><td>292M</td><td>103M</td><td>0%</td></tr>
+                  <tr><th scope="row">claude</th><td class="pid">703415</td><td>5</td><td class="run-col"><span class="run" style="--n:5"></span></td><td>0.5%</td><td>157M</td><td>236M</td><td>0%</td></tr>
+                  <tr><th scope="row">pi</th><td class="pid">2208161</td><td>5</td><td class="run-col"><span class="run" style="--n:5"></span></td><td>73.8%</td><td>244M</td><td>64M</td><td>0%</td></tr>
+                  <tr><th scope="row">pi</th><td class="pid">2205274</td><td>4</td><td class="run-col"><span class="run" style="--n:4"></span></td><td>61.0%</td><td>250M</td><td>42M</td><td>8%</td></tr>
+                  <tr><th scope="row">pi</th><td class="pid">2465635</td><td>5</td><td class="run-col"><span class="run" style="--n:5"></span></td><td>0.5%*</td><td>158M</td><td>81M</td><td>0%*</td></tr>
+                  <tr><th scope="row">codex</th><td class="pid">2437436</td><td>3</td><td class="run-col"><span class="run" style="--n:3"></span></td><td>0.5%</td><td>225M</td><td>0B</td><td>0%</td></tr>
+                  <tr><th scope="row">codex</th><td class="pid">2434368</td><td>3</td><td class="run-col"><span class="run" style="--n:3"></span></td><td>1.1%</td><td>214M</td><td>0B</td><td>0%</td></tr>
+                  <tr><th scope="row">pi</th><td class="pid">2436546</td><td>1</td><td class="run-col"><span class="run" style="--n:1"></span></td><td>0.0%</td><td>117M</td><td>0B</td><td>0%</td></tr>
+                  <tr class="mux"><th scope="row">herdr</th><td class="pid">2619</td><td>9</td><td class="run-col"><span class="run" style="--n:9"></span></td><td>5.8%</td><td>15M</td><td>45M</td><td>0%</td></tr>
+                  <tr class="mux"><th scope="row">herdr</th><td class="pid">16450</td><td>1</td><td class="run-col"><span class="run" style="--n:1"></span></td><td>1.1%</td><td>6.4M</td><td>704K</td><td>0%</td></tr>
+                </tbody>
+                <tfoot>
+                  <tr><th scope="row">Everything else</th><td class="pid"></td><td>518</td><td colspan="5" class="rest-cell"><span class="rest"></span></td></tr>
+                </tfoot>
+              </table>
+            </div>
+            </div>
+            <p class="note">One cell is one process. Figures are as printed by <a href="img/cli-snapshot.svg">a real <code>agentcenter-cli snapshot</code> run</a>; in the Processes view the position of a cell means nothing. CPU is a percentage of one core. A trailing * marks a sum that leaves out some processes. The app screenshots on this page come from another moment, so their counts differ.</p>
+          </div>
+
+          <dl class="answers">
+            <div>
+              <dt>Which session filled the swap?</dt>
+              <dd>Memory and swap are added up per session from the kernel's proportional figures, so a page shared by ten processes is divided among them and never counted ten times.</dd>
+            </div>
+            <div>
+              <dt>Is it working, or waiting on the disk?</dt>
+              <dd>A session with high I/O stall and low CPU gets a flag. In the snapshot above none did, although one reached 38% stall: it was also using 1.8 cores.</dd>
+            </div>
+            <div>
+              <dt>What can I close?</dt>
+              <dd>The Reclaim view lists idle sessions, largest memory and swap first. You choose; suspending or ending one always asks for confirmation.</dd>
+            </div>
+          </dl>
         </div>
       </section>
 
-      <section class="features shell" id="features" aria-labelledby="features-title">
-        <div class="section-heading">
-          <p class="section-kicker">What it does today</p>
-          <h2 id="features-title">Four things the code already does.</h2>
-        </div>
-        <div class="feature-grid">
-          <article class="feature-card">
-            <h3>One session, whole tree</h3>
-            <p>Each agent is shown with every process below it, including MCP servers, shells and builds. Ten agents are detected out of the box; <code>AGENTCENTER_EXTRA_AGENTS</code> adds more by process name.</p>
-          </article>
-          <article class="feature-card">
-            <h3>Kernel accounting</h3>
-            <p>Proportional memory and swap (PSS, SwapPss), CPU and disk rates from two samples, and I/O stall per session. Stall percentages need <code>kernel.task_delayacct=1</code>; otherwise AgentCenter counts threads in <code>D</code> state. <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/ARCHITECTURE.md#metrics-per-process-aggregated-per-session-and-per-machine">Metric details</a>.</p>
-          </article>
-          <article class="feature-card">
-            <h3>Desktop and headless</h3>
-            <p>A GTK4 + libadwaita app that follows the system's light or dark style, and <code>agentcenter-cli</code> for table and JSON snapshots from any terminal.</p>
-          </article>
-          <article class="feature-card">
-            <h3>Local monitoring</h3>
-            <p>Resource sampling is local and read-only. Transcript overlays retain metadata and hashes: tool-call arguments are normalized, hashed, and immediately discarded. Handoff is a separate opt-in action that can send bounded projected session text to the provider selected in Pi. Read the <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/ARCHITECTURE.md#decisions">privacy design</a> and <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/KNOWN_LIMITATIONS.md#session-actions">Handoff limits</a>.</p>
-          </article>
-        </div>
-      </section>
-
-      <section class="detail section-rule" aria-labelledby="detail-title">
-        <div class="shell detail-grid">
-          <div>
-            <p class="section-kicker">Session detail</p>
-            <h2 id="detail-title">Open a session to see its cost and its transcript.</h2>
-            <p>The detail page lists the agent, model, terminal pane and folder, then what the transcript says: context used, tokens in and out, tool calls in flight and live subagents.</p>
+      <section class="detail" aria-labelledby="detail-title">
+        <div class="shell">
+          <div class="split">
+            <h2 id="detail-title">42 processes, one page.</h2>
+            <p class="prose">Open a session and the machine's view meets the agent's: its model, terminal pane and folder, how full the context is, tokens in and out, tool calls in flight and live subagents. The counts come from the transcript; the text of your prompts and answers is never kept.</p>
           </div>
           <figure class="shot">
-            <div class="shot-frame">
+            <div class="shot-frame" tabindex="0" role="group" aria-label="Session detail screenshot">
               <picture>
                 <source media="(prefers-color-scheme: dark)" srcset="img/app-detail-dark.webp" width="1280" height="456">
                 <img src="img/app-detail-light.webp" width="1280" height="456" loading="lazy" alt="Detail of one Claude Code session: busy, 42 processes, context 15 percent, 157.4 million tokens in, 590 tool calls with one in flight, 3 live subagents.">
               </picture>
             </div>
-            <figcaption>Top of the detail page, from the same recorded snapshot. In recorded-snapshot mode the app turns terminal actions off and says so on the page.</figcaption>
+            <figcaption>The top of the detail page, from the same recorded snapshot as the first screenshot. Terminal actions are off because the app is replaying a recording.</figcaption>
           </figure>
         </div>
       </section>
 
-      <section class="agents" aria-labelledby="agents-title">
-        <div class="shell agents-grid">
+      <section class="how" id="how" aria-labelledby="how-title">
+        <div class="shell how-grid">
           <div>
-            <p class="section-kicker">Built-in detection</p>
-            <h2 id="agents-title">Bring the agents you already run.</h2>
-            <p>Detection adapters identify known agent process names and layouts. Extra process names can be added from the CLI environment.</p>
+            <h2 id="how-title">How a pile of PIDs becomes a session</h2>
+            <ol class="steps">
+              <li><strong>Read the kernel.</strong> Once a second, AgentCenter reads <code>/proc</code> with its own reader. Quiet sessions are read less often, to keep the monitor itself cheap.</li>
+              <li><strong>Find the agents.</strong> Small adapters recognize each agent by its process or executable name.</li>
+              <li><strong>Give every child an owner.</strong> Each process goes to its nearest agent ancestor. An agent started by another agent becomes a session of its own.</li>
+              <li><strong>Add what the agent knows.</strong> Model, context and tool counts come from local session files and transcripts, as metadata only.</li>
+              <li><strong>Publish one snapshot.</strong> The desktop app and the command line use the same core.</li>
+            </ol>
+            <p><a class="text-link" href="https://github.com/eduardopin/agentcenter/blob/main/docs/HOW_IT_WORKS.md">Read the full technical explanation</a></p>
           </div>
-          <ul class="agent-list" aria-label="Supported coding agents">
+          <figure class="tree">
+            <ul aria-label="Example process tree">
+              <li class="own"><b>claude</b> <span>session one</span>
+                <ul>
+                  <li class="own">mcp-server</li>
+                  <li class="own">bash
+                    <ul>
+                      <li class="own">cargo build
+                        <ul><li class="own">rustc</li></ul>
+                      </li>
+                      <li class="next"><b>codex</b> <span>session two</span>
+                        <ul>
+                          <li class="next">bash
+                            <ul><li class="next">pytest</li></ul>
+                          </li>
+                        </ul>
+                      </li>
+                    </ul>
+                  </li>
+                </ul>
+              </li>
+            </ul>
+            <figcaption>An illustration of the rule, not a capture. Codex was started inside Claude's shell, and still answers for its own processes.</figcaption>
+          </figure>
+        </div>
+        <div class="shell privacy">
+          <h3>It watches your machine, not your work.</h3>
+          <p>Monitoring is local and read-only, and the default path opens no network connection. Tool-call arguments are hashed to spot loops, then dropped. Two opt-in features can read more. Handoff sends bounded session text to the provider you selected in Pi, after you consent. Pane reading shows the last lines of a terminal pane to a model on your own machine, and is off until you enable it. <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/THREAT_MODEL.md">Read the threat model</a>.</p>
+        </div>
+      </section>
+
+      <section class="works" id="integrations" aria-labelledby="works-title">
+        <div class="shell">
+          <h2 id="works-title">Agents it finds by name</h2>
+          <ul class="agents">
             <li>Claude Code</li>
             <li>Codex CLI</li>
             <li>pi</li>
             <li>GitHub Copilot CLI</li>
-            <li>Gemini CLI</li>
             <li>Kiro CLI</li>
             <li>OpenCode</li>
             <li>Aider</li>
             <li>Goose</li>
-            <li>Cursor Agent</li>
           </ul>
+          <dl class="answers">
+            <div>
+              <dt>How far each one is tested</dt>
+              <dd>Claude Code, Codex and pi are in the recorded snapshot above. The other five are covered by detection tests, not yet by a live session.</dd>
+            </div>
+            <div>
+              <dt>An agent that is not listed</dt>
+              <dd>Name its process in <code>AGENTCENTER_EXTRA_AGENTS</code> and it is grouped the same way. An agent that shows up only as <code>node</code> or <code>python</code> is not detected yet. Gemini CLI and Cursor Agent usually run that way.</dd>
+            </div>
+            <div>
+              <dt>herdr</dt>
+              <dd>Sessions running in herdr show their workspace, tab, pane and status. herdr itself gets its own row, so the multiplexer is never counted as an agent.</dd>
+            </div>
+            <div>
+              <dt>Pi controls</dt>
+              <dd>Handoff and Compact are opt-in, and need a compatible extension and a guarded runtime you set up yourself. Their <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/KNOWN_LIMITATIONS.md#session-actions">acceptance evidence is incomplete</a>.</dd>
+            </div>
+            <div>
+              <dt>Local models</dt>
+              <dd><code>agentcenter-cli insights</code> writes its briefing from fixed rules. It calls a model only if you pass <code>--llm</code> or set <code>AGENTCENTER_LLM</code>, and only at a loopback address.</dd>
+            </div>
+          </dl>
         </div>
       </section>
 
-      <section class="install shell section-rule" id="install" aria-labelledby="install-title">
-        <div class="section-heading">
-          <p class="section-kicker">Install</p>
-          <h2 id="install-title">Build and install for your user.</h2>
-          <p>AgentCenter is Linux-only and currently ships from source. The installer builds both programs, adds the desktop entry, icon, and settings schema under <code>~/.local</code>, and can update the same installation in place.</p>
-        </div>
-        <div class="code-panel">
-          <div class="code-toolbar">
-            <span>Terminal</span>
-            <button class="copy-button" type="button" data-copy-target="install-code" aria-label="Copy installation commands">
-              <span class="copy-label">Copy</span>
-            </button>
+      <section class="license" id="warpgrid" aria-labelledby="warpgrid-title">
+        <div class="shell split">
+          <h2 id="warpgrid-title">Bring your own model. We recommend WarpGrid.</h2>
+          <div class="prose">
+            <p><a href="https://github.com/cglab-public/warpgrid">WarpGrid</a> is an inference engine in bare-metal C++20 by <strong>CG/lab</strong>, under Apache-2.0, and all credit for it is theirs. AgentCenter is a separate project with no WarpGrid code in it. The two talk over HTTP on your own machine. We recommend it because the CPU build needs no GPU toolkit, is a single binary and listens only on your machine by default. We did not compare speed.</p>
+            <p>Health checks and chat work with the WarpGrid v0.9.3 CPU build. AgentCenter checks every briefing a model writes and falls back to its own rules when one fails. That happened with all 20 briefings from the two small models we tried. <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/INTEGRATIONS.md">See what works, engine by engine</a>.</p>
           </div>
-          <pre id="install-code" tabindex="0" aria-label="Installation commands"><code>git clone https://github.com/eduardopin/agentcenter.git
+        </div>
+      </section>
+
+      <section class="install" id="install" aria-labelledby="install-title">
+        <div class="shell">
+          <h2 id="install-title">Build it from source</h2>
+          <div class="install-grid">
+            <div>
+              <div class="code-panel">
+                <div class="code-toolbar">
+                  <span>Install for your user</span>
+                  <button class="copy-button" type="button" data-copy-target="install-code" aria-label="Copy installation commands"><span class="copy-label">Copy</span></button>
+                </div>
+                <pre id="install-code" tabindex="0" role="group" aria-label="Installation commands"><code>git clone https://github.com/eduardopin/agentcenter.git
 cd agentcenter
 bash install.sh</code></pre>
-        </div>
-        <p class="install-note">Requires Rust 1.99 or newer, a C linker, <code>pkg-config</code>, GTK 4.22+, and libadwaita 1.9+. On Debian or Ubuntu, <code>bash install.sh --deps</code> can install missing build libraries with <code>sudo</code>. On Ubuntu, GTK 4.22 and libadwaita 1.9 ship only in 26.04; older releases cannot build the GUI.</p>
-      </section>
+              </div>
+              <p>The installer builds the app and the command line, and puts them under <code>~/.local</code> with a desktop entry and icon. <code>bash install.sh --uninstall</code> removes them.</p>
+              <p>You need Rust 1.99, a C linker, <code>pkg-config</code>, GTK 4.20 and libadwaita 1.8, or newer. On Debian and Ubuntu, <code>bash install.sh --deps</code> installs missing build libraries with <code>sudo</code>.</p>
+              <p>No release is published yet. The first will carry a tarball and a <code>.deb</code> with the app, the command line and the Pi integrations.</p>
+            </div>
+            <table class="distros">
+              <caption>Where the desktop app builds</caption>
+              <thead><tr><th scope="col">Distribution</th><th scope="col">Status</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Ubuntu 26.04 LTS</th><td>Supported, built in CI</td></tr>
+                <tr><th scope="row">Fedora 43 and 44</th><td>Versions fit, not in CI</td></tr>
+                <tr><th scope="row">Debian 14</th><td>Versions fit, not in CI</td></tr>
+                <tr><th scope="row">Arch Linux</th><td>Versions fit, not in CI</td></tr>
+                <tr class="no"><th scope="row">Ubuntu 24.04 LTS</th><td>GTK is too old</td></tr>
+                <tr class="no"><th scope="row">Debian 13</th><td>GTK is too old</td></tr>
+                <tr class="no"><th scope="row">Fedora 42</th><td>GTK is too old</td></tr>
+              </tbody>
+            </table>
+          </div>
 
-      <section class="cli section-rule" id="cli" aria-labelledby="cli-title">
-        <div class="shell cli-grid">
-          <div>
-            <p class="section-kicker">Headless by design</p>
-            <h2 id="cli-title">Take a snapshot from any terminal.</h2>
-            <p>The CLI samples twice so CPU and disk rates are deltas. Its default interval is one second, and the same snapshot can be emitted as JSON.</p>
-            <div class="code-panel compact">
+          <div class="cli" id="cli">
+            <div>
+              <h3>No desktop? Use the command line.</h3>
+              <p>It works over SSH and prints the same sessions as a table or JSON. Each snapshot samples twice, one second apart by default, so CPU and disk figures are real rates.</p>
+              <p><a class="text-link" href="https://github.com/eduardopin/agentcenter/blob/main/docs/CLI.md">See every command and flag</a></p>
+            </div>
+            <div class="code-panel">
               <div class="code-toolbar">
                 <span>Examples</span>
-                <button class="copy-button" type="button" data-copy-target="cli-code" aria-label="Copy CLI examples">
-                  <span class="copy-label">Copy</span>
-                </button>
+                <button class="copy-button" type="button" data-copy-target="cli-code" aria-label="Copy command line examples"><span class="copy-label">Copy</span></button>
               </div>
-              <pre id="cli-code" tabindex="0" aria-label="AgentCenter CLI examples"><code>agentcenter-cli snapshot
-agentcenter-cli snapshot --json
-agentcenter-cli snapshot --interval-ms 2000
-
-# Add agents by process name
-AGENTCENTER_EXTRA_AGENTS=my-agent \
-  agentcenter-cli snapshot</code></pre>
+              <pre id="cli-code" tabindex="0" role="group" aria-label="Command line examples"><code>agentcenter-cli snapshot          # one row per session
+agentcenter-cli snapshot --json   # the same, for scripts
+agentcenter-cli watch             # keep it on screen
+agentcenter-cli reclaim           # idle sessions by memory
+agentcenter-cli insights          # findings, from fixed rules</code></pre>
             </div>
-            <p><a class="text-link" href="https://github.com/eduardopin/agentcenter#usage">Read the CLI usage guide <span aria-hidden="true">→</span></a></p>
-          </div>
-          <figure class="shot cli-shot">
-            <div class="shot-frame">
-              <img src="img/cli-snapshot.svg" width="960" height="1388" loading="lazy" alt="agentcenter-cli snapshot output from a real release-build run: 14 sessions (claude 6, codex 2, pi 6), 9 busy, with PID, process count, CPU, PSS, swap, disk rates and stall per session, then a total row and machine memory. Session names and folders are replaced.">
-            </div>
-            <figcaption>Real release-build output from a separate run from the app screenshots above, reformatted for narrow screens. Session NAME and CWD replaced; PIDs and values as printed; machine CPU and PSI omitted.</figcaption>
-          </figure>
-        </div>
-      </section>
-
-      <section class="status shell" aria-labelledby="status-title">
-        <div class="status-card">
-          <div>
-            <p class="section-kicker">Pre-alpha, plainly stated</p>
-            <h2 id="status-title">Useful to try. Not ready to trust blindly.</h2>
-          </div>
-          <div>
-            <p>The D-state performance gate passes with almost no headroom, and the last GUI validation failed. In CI on commit 014a336 the 500-process D-state fixture measured a 4.727 ms median against a budget below 5 ms (1.06x headroom). The last recorded GUI validation measured a 456.4 ms first frame against 300 ms and 12.198% of one core against 2%. Session actions still have incomplete acceptance evidence.</p>
-            <a class="text-link" href="https://github.com/eduardopin/agentcenter/blob/main/docs/KNOWN_LIMITATIONS.md">Read the known limitations and measurements <span aria-hidden="true">→</span></a>
           </div>
         </div>
       </section>
 
-      <section class="contribute section-rule" id="contribute" aria-labelledby="contribute-title">
+      <section class="limits" id="limits" aria-labelledby="limits-title">
         <div class="shell">
-          <div class="section-heading">
-            <p class="section-kicker">Contribute</p>
-            <h2 id="contribute-title">Three commands to a green build.</h2>
-            <p>AgentCenter is Rust in three crates: <code>agentcenter-core</code> (sampler, process trees, adapters), <code>agentcenter-cli</code> and the GTK app <code>agentcenter</code>. Help is wanted on adapters for more agents, tests, accessibility evidence and the performance gates that pass with almost no headroom.</p>
+          <div class="split">
+            <h2 id="limits-title">Where it misses its own budget</h2>
+            <p class="prose">A monitor should cost less than what it watches. These are the budgets the project set and the last recorded measurements. Two pass, one of them barely. Two fail, and the budgets have not been relaxed.</p>
           </div>
-          <div class="contribute-steps">
+          <div class="table-scroll" tabindex="0" role="group" aria-label="Budgets and measurements">
+          <table class="budgets">
+            <caption class="visually-hidden">Performance budgets and last recorded measurements</caption>
+            <thead><tr><th scope="col">What is measured</th><th scope="col">Measured</th><th scope="col">Budget</th><th scope="col">Result</th></tr></thead>
+            <tbody>
+              <tr style="--of:.945"><th scope="row">One sampling pass over 500 processes stuck waiting on disk</th><td>4.727 ms</td><td>5 ms</td><td>Passes, barely</td></tr>
+              <tr style="--of:.626"><th scope="row">Memory held by the desktop app</th><td>50.1 MiB</td><td>80 MiB</td><td>Passes</td></tr>
+              <tr class="over" style="--of:1.521"><th scope="row">Time to the first frame</th><td>456.4 ms</td><td>300 ms</td><td>Fails</td></tr>
+              <tr class="over" style="--of:6.099"><th scope="row">CPU used by the desktop app, of one core</th><td>12.198%</td><td>2%</td><td>Fails, 6 times over</td></tr>
+            </tbody>
+          </table>
+          </div>
+          <p class="note">Bars are drawn to one scale, and the upright mark is the budget. The sampling figure is a CI median on commit 014a336, where 919 workspace tests passed and 9 were ignored. An earlier run of it measured 5.036 ms and failed. <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/KNOWN_LIMITATIONS.md">Read all known limitations</a>.</p>
+        </div>
+      </section>
+
+      <section class="license" aria-labelledby="license-title">
+        <div class="shell split">
+          <h2 id="license-title"><span class="keep">Source-available,</span> free for noncommercial use</h2>
+          <div class="prose">
+            <p>Under the <a href="https://github.com/eduardopin/agentcenter/blob/main/LICENSE">PolyForm Noncommercial License 1.0.0</a> you may use, study, change and share AgentCenter for noncommercial purposes. Commercial use needs <a href="https://github.com/eduardopin/agentcenter/blob/main/COMMERCIAL_LICENSE.md">a separate written license</a>.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="contribute" id="contribute" aria-labelledby="contribute-title">
+        <div class="shell">
+          <div class="split">
+            <h2 id="contribute-title">Star it to follow along. Send a patch to speed it up.</h2>
+            <div class="prose">
+              <p>If sessions are the right way to count, a star helps other people who run agents on Linux find the project. If something here bothers you, such as that 12% CPU, it is a good place to start.</p>
+              <p>An adapter for a new agent is one new file, two lines in the adapter module and a test fixture. The built-in Claude Code adapter is 11 lines of Rust.</p>
+              <div class="actions">
+                <a class="button button-primary" href="https://github.com/eduardopin/agentcenter">Star on GitHub</a>
+                <a class="button button-secondary" href="https://github.com/eduardopin/agentcenter/blob/main/CONTRIBUTING.md#writing-an-adapter">Write an adapter</a>
+              </div>
+            </div>
+          </div>
+          <div class="contribute-grid">
             <div class="code-panel">
               <div class="code-toolbar">
                 <span>Build and test</span>
-                <button class="copy-button" type="button" data-copy-target="contribute-code" aria-label="Copy build and test commands">
-                  <span class="copy-label">Copy</span>
-                </button>
+                <button class="copy-button" type="button" data-copy-target="contribute-code" aria-label="Copy build and test commands"><span class="copy-label">Copy</span></button>
               </div>
-              <pre id="contribute-code" tabindex="0" aria-label="Build and test commands"><code>git clone https://github.com/eduardopin/agentcenter.git && cd agentcenter
-cargo build --release -p agentcenter -p agentcenter-cli
+              <pre id="contribute-code" tabindex="0" role="group" aria-label="Build and test commands"><code>cargo build --release -p agentcenter -p agentcenter-cli
 bash scripts/ci.sh</code></pre>
             </div>
-            <p class="install-note"><code>scripts/ci.sh</code> is the full gate: installer test, <code>cargo fmt</code>, <code>clippy</code> with warnings as errors, the workspace tests and the tick benchmark. GUI tests run on a headless display and need <code>gtk4-broadwayd</code> (package <code>libgtk-4-bin</code>). <a class="text-link" href="https://github.com/eduardopin/agentcenter/blob/main/CONTRIBUTING.md#build-and-test">Build and test details</a>.</p>
+            <ul class="paths">
+              <li><a href="https://github.com/eduardopin/agentcenter/blob/main/CONTRIBUTING.md#your-first-contribution">Make your first contribution</a><span>Where to start, and the rules every change follows.</span></li>
+              <li><a href="https://github.com/eduardopin/agentcenter/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22">Pick a good first issue</a><span>Small and scoped. If none is open, ask for one.</span></li>
+              <li><a href="https://github.com/eduardopin/agentcenter/discussions">Ask in Discussions</a><span>Questions and ideas, before you write code.</span></li>
+              <li><a href="https://github.com/eduardopin/agentcenter/blob/main/PENDENCIAS.md">See what is still unproven</a><span>The open acceptance work.</span></li>
+            </ul>
           </div>
-          <div class="contribute-grid">
-            <a href="https://github.com/eduardopin/agentcenter/blob/main/CONTRIBUTING.md#your-first-contribution">
-              <span>Start here</span>
-              <strong>Your first contribution</strong>
-              <small>Where each area lives, and the rules every change follows</small>
-            </a>
-            <a href="https://github.com/eduardopin/agentcenter/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22">
-              <span>Pick a task</span>
-              <strong>Good first issues</strong>
-              <small>Small, scoped issues. None open? Ask for one in Discussions</small>
-            </a>
-            <a href="https://github.com/eduardopin/agentcenter/discussions">
-              <span>Ask</span>
-              <strong>Discussions</strong>
-              <small>Questions and ideas before you write code</small>
-            </a>
-            <a href="https://github.com/eduardopin/agentcenter/blob/main/PENDENCIAS.md">
-              <span>See the work</span>
-              <strong>Open acceptance work</strong>
-              <small>What is still unproven, listed without promises</small>
-            </a>
-          </div>
-          <p class="license-note">Source-available, free for noncommercial use (PolyForm Noncommercial 1.0.0). <a href="https://github.com/eduardopin/agentcenter/blob/main/LICENSE">See LICENSE</a>.</p>
+          <p class="note">Outside contributions are merged after you accept the <a href="https://github.com/eduardopin/agentcenter/blob/main/CLA.md">contributor license agreement</a> in the pull request. You keep your copyright.</p>
         </div>
       </section>
+
     </main>
 
     <footer class="site-footer">
       <div class="shell footer-grid">
-        <div class="brand footer-brand">
-          <img src="favicon.svg" width="28" height="28" alt="">
-          <span>AgentCenter</span>
-        </div>
-        <p>Source-available, free for noncommercial use, <a href="https://github.com/eduardopin/agentcenter/blob/main/LICENSE">see LICENSE</a>. Built for Linux. Pre-alpha.</p>
+        <p>AgentCenter is built for Linux and is pre-alpha. Source-available, free for noncommercial use: see the <a href="https://github.com/eduardopin/agentcenter/blob/main/LICENSE">license</a>.</p>
         <div class="footer-links">
           <a href="https://github.com/eduardopin/agentcenter">GitHub</a>
           <a href="https://github.com/eduardopin/agentcenter/blob/main/CONTRIBUTING.md">Contributing</a>
           <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/ARCHITECTURE.md">Architecture</a>
+          <a href="https://github.com/eduardopin/agentcenter/blob/main/SECURITY.md">Security</a>
         </div>
       </div>
     </footer>

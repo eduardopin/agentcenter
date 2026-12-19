@@ -2,7 +2,7 @@
 
 These are drafts only. The repository owner should adapt them to each
 community's current rules and post them personally. Do not remove the pre-alpha
-or failing-gates disclosure.
+or missed-budget disclosure.
 
 ## Show HN
 
@@ -15,9 +15,9 @@ activity.
 
 AgentCenter groups the process tree by coding session and samples CPU, PSS plus
 swap, read/write throughput, and I/O stall. It has a GTK4/libadwaita desktop app
-and a Rust CLI that prints a table or JSON. Built-in adapters cover Claude Code,
-Codex, pi, Copilot CLI, Gemini CLI, Kiro CLI, OpenCode, Aider, Goose, and Cursor
-Agent.
+and a Rust CLI that prints a table or JSON. It detects Claude Code, Codex, pi,
+Copilot CLI, Kiro CLI, OpenCode, Aider and Goose by process name. Agents that run
+as plain `node`, usually Gemini CLI and Cursor Agent, are not detected yet.
 
 This is Linux-only and pre-alpha. The D-state performance gate passes in CI with
 almost no headroom (4.727 ms against a budget below 5 ms on commit 014a336); the
@@ -43,8 +43,8 @@ their descendants, and reports CPU deltas, proportional memory and swap, disk
 rate, and I/O stall. The CLI emits the same snapshot as a table or JSON.
 
 It is source-available, free for noncommercial use (PolyForm Noncommercial
-1.0.0), and pre-alpha. The repository documents failing performance
-and GUI gates rather than calling them done: the 500-process D-state median
+1.0.0), and pre-alpha. The repository documents
+tight and missed budgets rather than calling them done: the 500-process D-state median
 was 4.727 ms against a budget below 5 ms in CI on commit 014a336 (1.06x
 headroom), and the last recorded GUI first-frame and CPU measurements miss
 their budgets. I am especially interested in review of
@@ -65,8 +65,8 @@ its MCP servers, shells, builds, and other descendants. The GTK4 app and CLI
 show CPU, PSS plus swap, disk read/write rates, and I/O stall per session.
 Monitoring reads local procfs data and does not modify the sampled processes.
 
-This is source-only, Linux-only, and pre-alpha. The documented performance and
-GUI validation gates currently do not all pass, so it is for testing and
+This is source-only, Linux-only, and pre-alpha. The last recorded GUI
+first-frame and CPU measurements miss their budgets, so it is for testing and
 contribution—not a stable system utility yet.
 
 - Overview and install: https://eduardopin.github.io/agentcenter/
@@ -83,11 +83,12 @@ Claude Code can start MCP servers, shells, or builds. AgentCenter groups that
 whole process tree under the coding session and reports CPU, proportional memory
 and swap, disk throughput, and I/O stall.
 
-Claude Code is one built-in adapter alongside Codex, pi, Copilot CLI, Gemini
-CLI, Kiro CLI, OpenCode, Aider, Goose, and Cursor Agent.
+It also detects Codex, pi, Copilot CLI, Kiro CLI, OpenCode, Aider and Goose by
+process name. Agents that run as plain `node`, usually Gemini CLI and Cursor
+Agent, are not detected yet.
 
-Honest status: Linux-only, source-only, and pre-alpha. Current documented
-performance and GUI gates fail, and control features still have incomplete
+Honest status: Linux-only, source-only, and pre-alpha. The last recorded
+GUI measurements miss their budgets, and control features still have incomplete
 acceptance evidence. Please read the limitations before trying any session
 action.
 
@@ -96,31 +97,38 @@ action.
 
 ## X
 
-I built AgentCenter to show which AI coding session owns the CPU, memory, swap,
-and disk activity hidden in its process tree.
+Your coding agent is not one process. It can be forty.
 
-Rust + GTK4 on Linux, with a table/JSON CLI. Source-available, free for
-noncommercial use, and honestly pre-alpha: current performance and GUI gates still fail.
+AgentCenter gives each AI session one row: CPU, memory, swap, disk and I/O
+stall, with every process it started.
+
+Rust + GTK4 on Linux. Source-available, free for noncommercial use, pre-alpha.
 
 https://eduardopin.github.io/agentcenter/
 
+#Linux #RustLang #GTK #AIagents #ClaudeCode
+
 ## LinkedIn
 
-AI coding sessions do more than run one process. They launch MCP servers,
-shells, builds, and other children—so it can be difficult to tell which session
-is responsible when a Linux workstation starts using CPU, memory, swap, or disk.
+Which of your AI coding sessions is slowing the machine down?
 
-I built AgentCenter to make the session the unit of observation. It groups the
-agent and its process tree, then reports CPU, proportional memory and swap, disk
-throughput, and I/O stall. The project includes a GTK4/libadwaita desktop app
-and a Rust CLI with table and JSON output.
+A process list cannot say. One session starts MCP servers, shells, builds and
+test runners, and each lands on its own row with no owner.
 
-AgentCenter is source-available and free for noncommercial use under the
-PolyForm Noncommercial License 1.0.0, but it is pre-alpha—not a finished release. The repository documents that the current full performance gate and
-the latest GUI first-frame and CPU budgets fail, and that some session-action
-acceptance work remains open. I am looking for contributors interested in
-Linux procfs measurement, Rust, GTK accessibility, testing, agent detection,
-and clear documentation.
+I built AgentCenter to make the session the unit of measurement. It attributes
+every process to the agent that started it and shows CPU, proportional memory,
+swap, disk and I/O stall per session, next to context and token spend. It is a
+GTK4 desktop app and a Rust CLI with JSON output, and monitoring is local.
+
+It is source-available and free for noncommercial use under the PolyForm
+Noncommercial License 1.0.0, and it is pre-alpha: the last recorded GUI
+first-frame and CPU measurements miss their budgets, and some session actions
+still need acceptance work. The repository documents both.
+
+I am looking for contributors interested in Linux procfs, Rust, GTK
+accessibility, testing and agent detection.
 
 - Overview: https://eduardopin.github.io/agentcenter/
 - Source and contribution guide: https://github.com/eduardopin/agentcenter
+
+#Linux #RustLang #AIagents #DeveloperTools #Observability
