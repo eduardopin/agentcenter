@@ -4,29 +4,15 @@ These are drafts for the repository owner to review and post. They are not a
 claim that the work has been accepted or scheduled. Keep each issue small; split
 it if investigation uncovers a second problem.
 
-## Owner TODO: capture a real GTK screenshot
-
-This is not a contributor issue. Capture the real GTK app on a machine with a
-working Wayland or X11 display, because the Broadway backend is limited to
-1024×768 while the requested capture is 1280×800 (`PENDENCIAS.md`, CC7).
-
-- Build and run the real GTK app from the captured commit.
-- Capture at least one populated state at 1280×800; do not use fixture data that
-  could be mistaken for a live session unless the caption says it is a fixture.
-- Remove usernames, private project names, paths, hostnames, session IDs, and
-  prompt content from the frame.
-- Add the image under `site/img/`, show it in the README, and keep the CLI image
-  as the headless example.
-- Record the commit, capture command, desktop backend, and what was redacted.
-
 ## 1. Document every CLI subcommand in the README
 
 **Suggested labels:** `good first issue`, `documentation`, `cli`
 
-`USAGE` and `main` in `crates/agentcenter-cli/src/main.rs` list `snapshot`,
-`cockpit`, `watch`, `signal`, and `reclaim`, while the README currently
-introduces only `snapshot`. Add a short, factual command guide without
-presenting session controls as stable.
+`docs/CLI.md` is generated from the command table and covers all nine commands:
+`snapshot`, `cockpit`, `insights`, `watch`, `signal`, `reclaim`, `slm`,
+`training`, and `harness`. The README gives examples for `snapshot` and
+`insights` only. Add a short, factual command guide without presenting session
+controls as stable.
 
 ### Acceptance criteria
 
@@ -37,20 +23,21 @@ presenting session controls as stable.
 - Link to `agentcenter-cli <command> --help` instead of duplicating every flag.
 - Run the documented commands with `--help` and confirm they exit successfully.
 
-## 2. Clean up the Herdr test directory after a bind failure
+## 2. Test the Herdr fixture cleanup after a bind failure
 
 **Suggested labels:** `good first issue`, `testing`, `rust`
 
 The `fixture` helper in
 `crates/agentcenter-core/src/control/herdr_tests.rs` creates its directory
-before binding the socket. `PENDENCIAS.md` records that a bind failure can leave
-that test directory behind.
+before binding the socket. A `RootGuard` armed right after the directory is
+created now removes it when a later step panics, but no test forces the bind
+failure to prove it.
 
 ### Acceptance criteria
 
 - Add a regression test that forces the bind failure in a temporary directory.
-- Make cleanup deterministic on both the success and failure paths.
 - Assert that no test-owned socket or directory remains afterward.
+- Confirm the test fails when the `RootGuard` is removed.
 - Do not broaden deletion beyond the exact temporary path created by the test.
 
 ## 3. Make `herdr_server` testable with a synthetic environment and proc root
