@@ -31,12 +31,13 @@ flowchart LR
 The sampler reads the process table and asks each **adapter** whether a process
 is an agent. An adapter is one file with a table row: the process and
 executable names an agent uses. Adapters exist for Claude Code, Codex, pi,
-Copilot CLI, Gemini CLI, Kiro CLI, OpenCode, Aider, Goose and Cursor Agent.
+Copilot CLI, Kiro CLI, OpenCode, Aider, Goose, Gemini CLI and Cursor Agent.
 `AGENTCENTER_EXTRA_AGENTS` adds names without a code change.
 
 Detection in the live sampler goes by name. An agent whose process shows up
-only as `node` or `python` is not recognised yet; the rules to read its
-command line exist in the adapters but the sampler does not call them.
+only as `node` or `python` is not recognised yet, and that is how Gemini CLI
+and Cursor Agent usually run. The rules to read a command line exist in the
+adapters but the sampler does not call them.
 
 ## 2. Give every process an owner
 
@@ -70,7 +71,7 @@ per second and avoids work it can prove unnecessary:
 
 - **Memory is expensive to read**, so a quiet session is not reread every tick.
   Quiet means under 1% of a core, no disk or stall movement and nothing in `D`.
-  Memory that has not moved is still reread at least every 300 seconds.
+  Any memory figure is reread at least every 300 seconds.
 - **`stat` and `io` files stay open** between ticks, up to 8,192 of them, so a
   tick does not reopen every file.
 - **The `D` state scan** splits across at most four threads when there is
@@ -87,10 +88,11 @@ and the current results, the failing ones included, in
 CPU and memory do not say whether a session is stuck. **Overlays** read the
 session files that Claude Code, Codex and pi already write on your disk, plus
 pane state from [Herdr](ARCHITECTURE.md#adapters-v01) when it is running. They
-keep metadata only: token counts, context used, tool names, timestamps.
+keep metadata only: token counts, context used, timestamps, and a hash of each
+tool call.
 
-Tool arguments are cut to 400 characters, normalised, hashed and discarded. The
-hash answers one question, "is this the same call again?". Three identical
+Tool arguments are cut to 400 characters, normalised, hashed together with the
+tool name and discarded. The hash answers one question, "is this the same call again?". Three identical
 calls within the last 30 mark a loop. The threat model lists every file read
 and the one opt-in exception, where pane text goes to a local model:
 [THREAT_MODEL.md](THREAT_MODEL.md).
@@ -108,15 +110,17 @@ for the whole machine, most urgent first. It is also rule-based.
 
 ## 7. Act, with guards
 
-- **Suspend, Resume and End** send signals to a session's whole tree. They
-  always ask first. Before sending, the guard checks the pid and its start time
-  again, so a recycled pid is never hit, and refuses pid 1, AgentCenter itself
+- **Suspend, Resume and End** send signals to a session's whole tree. In
+  the app they always ask first; the CLI skips the question only with `--yes`.
+  Right before each signal the guard checks the pid and its start time again, to
+  skip a recycled pid, and refuses pid 1, AgentCenter itself
   and its ancestors, Herdr and other users' processes.
 - **Reclaim** lists idle sessions by memory and swap. You choose what to end;
   nothing ends on its own.
 - **Compact and Handoff** are opt-in controls for pi and for Claude Code inside
-  Herdr. Handoff sends a bounded part of the session's text to the model
-  provider that session uses, and says so before it runs. These controls still
+  Herdr. For pi, Handoff sends a bounded part of the session's text to the
+  provider selected in pi. For Claude Code it types a command into the pane, and
+  AgentCenter does not read the result. These controls still
   lack part of their acceptance evidence.
 
 ## 8. A local model, only if you ask

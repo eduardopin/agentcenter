@@ -98,14 +98,15 @@ leave the machine.
 | **Session detail** | ten-minute timelines, process bars, context, tool calls, live subagents |
 | **Reclaim** | idle sessions by memory and swap; you pick what to end |
 | **`agentcenter-cli`** | `snapshot`, `cockpit`, `insights`, `watch`, `signal`, `reclaim`, `slm`, `training`, `harness` |
-| **JSON everywhere it matters** | `snapshot`, `insights` and `watch` print JSON for scripts and orchestrators |
+| **JSON everywhere it matters** | most commands take `--json`, for scripts and orchestrators |
 
-Adapters cover Claude Code, Codex, pi, Copilot, Kiro, Gemini, OpenCode, Aider,
-Goose and Cursor Agent, matched by process and executable name. An agent that
-shows up only as `node` or `python` is not detected yet.
+Live detection goes by process and executable name: Claude Code, Codex, pi,
+Copilot, Kiro, OpenCode, Aider and Goose. An agent that shows up only as `node`
+or `python` is not detected yet, which is how Gemini CLI and Cursor Agent
+usually run.
 
-Handoff and Compact are separate, opt-in actions. Handoff can send bounded
-session text to the provider that session uses; see
+Handoff and Compact are separate, opt-in actions. In pi, Handoff sends
+bounded session text to the provider you selected there; see
 [session actions](docs/KNOWN_LIMITATIONS.md#session-actions).
 
 ## Supported platforms
