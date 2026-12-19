@@ -155,7 +155,8 @@ fn node_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'a>
         if a == "--" {
             return args.next().map(Target::Script);
         }
-        if NODE_EVAL_FLAGS.contains(&a) {
+        // `-` e o script na entrada padrao: o resto sao argumentos dele.
+        if a == "-" || NODE_EVAL_FLAGS.contains(&a) {
             return None;
         }
         if NODE_VALUE_FLAGS.contains(&a) {

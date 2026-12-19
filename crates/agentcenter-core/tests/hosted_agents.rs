@@ -1,9 +1,11 @@
 //! Agente que roda dentro de `node` ou `python` vira sessao pelo sampler, e as
 //! acoes enxergam a mesma sessao.
 
-use agentcenter_core::actions::{Action, Guard, Refusal, Target, plan};
+use agentcenter_core::actions::{Action, Guard, Plan, Refusal, Target, plan};
+use agentcenter_core::adapters::{Adapter, AgentRole, HostedCmd, builtin};
 use agentcenter_core::fixture::{FakeProc, FakeProcess, TempDir};
-use agentcenter_core::{Registry, Sampler, Snapshot};
+use agentcenter_core::{ProcRoot, Registry, Sampler, Snapshot};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 const GEMINI: &str = "node /usr/local/bin/gemini";
 const CURSOR: &str =
@@ -109,7 +111,7 @@ fn a_relaunched_agent_stays_in_one_session() {
 }
 
 #[test]
-fn the_command_line_of_an_interpreter_is_read_once_or_twice() {
+fn the_command_line_of_an_interpreter_is_read_only_on_full_scans() {
     let dir = TempDir::new("ac-hosted-reads").unwrap();
     let mut mcp = proc_with(51, 50, "node", MCP);
     let fp = fixture(
@@ -132,7 +134,11 @@ fn the_command_line_of_an_interpreter_is_read_once_or_twice() {
             assert_eq!(root.read_count(51, "cmdline"), 1, "antes da 2a varredura");
         }
     }
-    assert_eq!(root.read_count(21, "cmdline"), 1, "agente: uma vez");
+    assert_eq!(
+        root.read_count(21, "cmdline"),
+        4,
+        "agente: varreduras 0, 5, 10 e 15"
+    );
     assert_eq!(root.read_count(51, "cmdline"), 2, "nao agente: duas vezes");
     assert_eq!(root.read_count(60, "cmdline"), 0, "nao e interpretador");
 }
@@ -162,4 +168,268 @@ fn exec_after_the_first_look_and_pid_reuse_are_noticed() {
         sessions(&s.tick(&root).unwrap()),
         vec![(20, "gemini".into(), vec![20])]
     );
+}
+
+/// Roda ate a proxima varredura completa e devolve as sessoes.
+fn after_full_scan(s: &mut Sampler, root: &ProcRoot) -> Vec<(u32, String, Vec<u32>)> {
+    for _ in 0..4 {
+        s.tick(root).unwrap();
+    }
+    sessions(&s.tick(root).unwrap())
+}
+
+#[test]
+fn an_agent_that_execs_something_else_is_noticed() {
+    let dir = TempDir::new("ac-hosted-exec-agent").unwrap();
+    let fp = fixture(
+        &dir,
+        &[
+            proc_with(20, 1, "node", GEMINI),
+            // Fork do gemini, ainda com a cmdline do pai.
+            proc_with(21, 20, "node", GEMINI),
+            proc_with(30, 1, "node", GEMINI),
+        ],
+    );
+    let root = fp.proc_root();
+    let mut s = Sampler::new(Registry::default());
+    assert_eq!(
+        sessions(&s.tick(&root).unwrap()),
+        vec![
+            (20, "gemini".into(), vec![20, 21]),
+            (30, "gemini".into(), vec![30])
+        ]
+    );
+    fp.add(&proc_with(21, 20, "node", CURSOR)).unwrap();
+    fp.add(&proc_with(30, 1, "node", MCP)).unwrap();
+    assert_eq!(
+        after_full_scan(&mut s, &root),
+        vec![
+            (20, "gemini".into(), vec![20]),
+            (21, "cursor-agent".into(), vec![21])
+        ]
+    );
+}
+
+#[test]
+fn an_exiting_agent_keeps_its_session_in_the_sampler() {
+    let dir = TempDir::new("ac-hosted-exiting").unwrap();
+    let fp = fixture(
+        &dir,
+        &[
+            FakeProcess::new(10, 1, "claude"),
+            proc_with(20, 10, "node", GEMINI),
+            proc_with(21, 20, "bash", "bash"),
+        ],
+    );
+    let root = fp.proc_root();
+    let mut s = Sampler::new(Registry::default());
+    let before = sessions(&s.tick(&root).unwrap());
+    assert_eq!(before.len(), 2);
+    // O kernel solta a memoria antes de entregar os filhos: cmdline vazia.
+    fp.add(&proc_with(20, 10, "node", "")).unwrap();
+    assert_eq!(after_full_scan(&mut s, &root), before);
+}
+
+#[test]
+fn a_new_interpreter_or_process_is_looked_at_again() {
+    let dir = TempDir::new("ac-hosted-interp").unwrap();
+    let fp = fixture(
+        &dir,
+        &[proc_with(20, 1, "node", MCP), proc_with(30, 1, "node", MCP)],
+    );
+    let root = fp.proc_root();
+    let mut s = Sampler::new(Registry::default());
+    for _ in 0..2 {
+        assert!(after_full_scan(&mut s, &root).is_empty());
+    }
+    fp.add(&proc_with(20, 1, "python3", "python3 -m aider"))
+        .unwrap();
+    // Mesmo pid e interpretador, outro processo.
+    let mut reused = proc_with(30, 1, "node", GEMINI);
+    reused.starttime = 2000;
+    fp.add(&reused).unwrap();
+    assert_eq!(
+        after_full_scan(&mut s, &root),
+        vec![
+            (20, "aider".into(), vec![20]),
+            (30, "gemini".into(), vec![30])
+        ]
+    );
+}
+
+#[test]
+fn a_process_that_left_is_forgotten() {
+    let dir = TempDir::new("ac-hosted-retain").unwrap();
+    let fp = fixture(&dir, &[proc_with(20, 1, "node", MCP)]);
+    let root = fp.proc_root();
+    let mut s = Sampler::new(Registry::default());
+    for _ in 0..2 {
+        assert!(after_full_scan(&mut s, &root).is_empty());
+    }
+    std::fs::remove_dir_all(fp.root().join("20")).unwrap();
+    assert!(after_full_scan(&mut s, &root).is_empty());
+    // Mesmo pid e starttime: so e relido se o cache foi limpo.
+    fp.add(&proc_with(20, 1, "node", GEMINI)).unwrap();
+    assert_eq!(
+        after_full_scan(&mut s, &root),
+        vec![(20, "gemini".into(), vec![20])]
+    );
+}
+
+#[test]
+fn only_two_interpreters_make_a_relaunch() {
+    let dir = TempDir::new("ac-hosted-sides").unwrap();
+    let fp = fixture(
+        &dir,
+        &[
+            // Binario autonomo abre um gemini em node, e o contrario.
+            FakeProcess::new(20, 1, "gemini"),
+            proc_with(21, 20, "node", GEMINI),
+            proc_with(30, 1, "node", GEMINI),
+            FakeProcess::new(31, 30, "gemini"),
+        ],
+    );
+    let snap = Sampler::new(Registry::default())
+        .tick(&fp.proc_root())
+        .unwrap();
+    let pids: Vec<u32> = sessions(&snap).into_iter().map(|s| s.0).collect();
+    assert_eq!(pids, vec![20, 21, 30, 31]);
+}
+
+#[test]
+fn a_script_from_stdin_is_not_the_next_argument() {
+    let dir = TempDir::new("ac-hosted-stdin").unwrap();
+    let fp = fixture(
+        &dir,
+        &[proc_with(20, 1, "node", "node - /usr/local/bin/gemini")],
+    );
+    let snap = Sampler::new(Registry::default())
+        .tick(&fp.proc_root())
+        .unwrap();
+    assert!(sessions(&snap).is_empty());
+}
+
+fn stop(root: &ProcRoot, reg: &Registry, pid: u32) -> Result<Plan, Refusal> {
+    let guard = Guard::new(root, 1000, 4_000_000);
+    plan(root, reg, &guard, Action::Stop, Target::Session(pid))
+}
+
+#[test]
+fn a_process_that_cannot_be_identified_shields_its_children() {
+    for empty in [false, true] {
+        let dir = TempDir::new("ac-hosted-unreadable").unwrap();
+        let mut zombie = proc_with(12, 10, "node", "");
+        zombie.state = 'Z';
+        let fp = fixture(
+            &dir,
+            &[
+                FakeProcess::new(10, 1, "claude"),
+                proc_with(11, 10, "bash", "bash"),
+                zombie,
+                // Outra sessao, saindo enquanto o plano e montado.
+                proc_with(20, 11, "node", if empty { "" } else { GEMINI }),
+                proc_with(21, 20, "bash", "bash"),
+                // Ilegivel, mas fora da sessao: nao vira aviso.
+                proc_with(70, 1, "node", ""),
+            ],
+        );
+        if !empty {
+            fp.remove_file(20, "cmdline").unwrap();
+        }
+        let root = fp.proc_root();
+        let p = stop(&root, &Registry::default(), 10).unwrap();
+        let mut victims: Vec<u32> = p.victims.iter().map(|v| v.pid).collect();
+        victims.sort_unstable();
+        // O zumbi nao tem filhos: nao protege nada e nao vira aviso.
+        assert_eq!(victims, vec![10, 11, 12], "vazia: {empty}");
+        assert_eq!(p.skipped.len(), 1, "{:?}", p.skipped);
+        assert!(
+            matches!(p.skipped[0], (20, Refusal::Unreadable { pid: 20, .. })),
+            "{:?}",
+            p.skipped
+        );
+    }
+}
+
+/// Nao reconhece nada; na leitura de interpretador de numero `at`, muda o
+/// `/proc` falso. Simula o que acontece entre duas leituras do plano.
+struct ChangeAt<F> {
+    seen: AtomicU32,
+    at: u32,
+    change: F,
+}
+
+impl<F: Fn() + Send + Sync> Adapter for ChangeAt<F> {
+    fn id(&self) -> &str {
+        "change"
+    }
+    fn role(&self) -> AgentRole {
+        AgentRole::Agent
+    }
+    fn matches(&self, _comm: &str, _exe: &mut dyn FnMut() -> Option<String>) -> bool {
+        false
+    }
+    fn matches_hosted(&self, _cmd: &HostedCmd<'_>) -> bool {
+        if self.seen.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
+            (self.change)();
+        }
+        false
+    }
+}
+
+/// Plano da sessao 20, filha de um launcher (19), com o `/proc` mudando para
+/// `later` depois que 20 foi lido pela primeira vez.
+fn plan_while_changing(later: Vec<FakeProcess>) -> Result<Plan, Refusal> {
+    let dir = TempDir::new("ac-hosted-race").unwrap();
+    let fp = fixture(
+        &dir,
+        &[
+            proc_with(18, 1, "node", GEMINI),
+            proc_with(19, 1, "node", "node /srv/launcher.js"),
+            proc_with(20, 19, "node", GEMINI),
+            proc_with(21, 20, "bash", "bash"),
+        ],
+    );
+    let root = fp.proc_root();
+    let mut adapters = builtin();
+    adapters.insert(
+        0,
+        Box::new(ChangeAt {
+            seen: AtomicU32::new(0),
+            at: 1,
+            change: move || later.iter().for_each(|p| fp.add(p).unwrap()),
+        }),
+    );
+    stop(&root, &Registry::new(adapters), 20)
+}
+
+#[test]
+fn the_root_must_still_own_the_session_when_the_tree_is_read() {
+    let p = plan_while_changing(vec![]).unwrap();
+    assert_eq!(
+        p.victims.iter().map(|v| v.pid).collect::<Vec<_>>(),
+        [20, 21]
+    );
+
+    // O launcher virou gemini: 20 passou a ser o relancamento dele.
+    let e = plan_while_changing(vec![proc_with(19, 1, "node", GEMINI)]).unwrap_err();
+    assert!(matches!(e, Refusal::NotASession { pid: 20, .. }), "{e:?}");
+
+    // 20 mudou de pai: vale o pai de agora.
+    let e = plan_while_changing(vec![proc_with(20, 18, "node", GEMINI)]).unwrap_err();
+    assert!(matches!(e, Refusal::NotASession { pid: 20, .. }), "{e:?}");
+
+    // A raiz ficou ilegivel: nada e planejado.
+    let e = plan_while_changing(vec![proc_with(20, 19, "node", "")]).unwrap_err();
+    assert!(matches!(e, Refusal::Unreadable { pid: 20, .. }), "{e:?}");
+
+    // 20 virou um multiplexador, que nunca e alvo.
+    let e = plan_while_changing(vec![FakeProcess::new(20, 19, "herdr")]).unwrap_err();
+    assert!(matches!(e, Refusal::Multiplexer { pid: 20, .. }), "{e:?}");
+
+    // O pid 20 agora e de outro processo.
+    let mut reused = proc_with(20, 19, "node", GEMINI);
+    reused.starttime += 1;
+    let e = plan_while_changing(vec![reused]).unwrap_err();
+    assert!(matches!(e, Refusal::NotFound { pid: 20 }), "{e:?}");
 }

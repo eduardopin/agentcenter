@@ -37,9 +37,10 @@ Copilot CLI, Kiro CLI, OpenCode, Aider, Goose, Gemini CLI and Cursor Agent.
 Some agents, such as Gemini CLI and Cursor Agent, usually show up only as `node`
 or `python`. For those processes the sampler reads the command line and looks at
 the script or module that runs, not at the other arguments, so a process that
-only mentions an agent is not taken for one. It reads each one once, and once
-more on a later full scan if it was not an agent. An agent that starts itself
-again as a direct child stays in the same session.
+only mentions an agent is not taken for one. It reads each one when it appears
+and again on full scans, every 5 seconds, because a process can change what it
+runs. One that is not an agent is read twice and then left alone. An agent that
+starts itself again as a direct child stays in the same session.
 
 ## 2. Give every process an owner
 

@@ -331,34 +331,33 @@ fn exe_basename(root: &ProcRoot, pid: u32) -> Option<String> {
 }
 
 /// Agente do processo pela mesma deteccao do sampler: `comm`, depois `exe` e,
-/// num interpretador, a `cmdline`.
-fn detect(registry: &Registry, root: &ProcRoot, st: &Stat, buf: &mut String) -> Option<Detected> {
-    if let Some(a) = registry.detect(&st.comm, &mut || exe_basename(root, st.pid)) {
-        return Some(Detected::new(a, false));
-    }
-    let interp = interpreter(&st.comm)?;
-    root.read_pid(st.pid, "cmdline", buf).ok()?;
-    registry
-        .detect_hosted(interp, buf)
-        .map(|a| Detected::new(a, true))
-}
-
-/// O mesmo para um processo so, sem a arvore: o relancamento de um agente
-/// ([`Detected::relaunched_by`]) nao e dono de sessao.
-fn session_role(
+/// num interpretador, a `cmdline`. `Err` se ela nao pode ser lida: o processo
+/// pode ser um agente. Vazia conta como ilegivel, porque quem esta saindo solta a
+/// memoria antes de entregar os filhos. O zumbi ja os entregou: nao e agente.
+fn detect(
     registry: &Registry,
     root: &ProcRoot,
     st: &Stat,
     buf: &mut String,
-) -> Option<(String, AgentRole)> {
-    let found = detect(registry, root, st, buf)?;
-    if found.hosted {
-        let parent = read_stat(root, st.ppid, buf).and_then(|p| detect(registry, root, &p, buf));
-        if found.relaunched_by(parent.as_ref()) {
-            return None;
-        }
+) -> Result<Option<Detected>, Refusal> {
+    if let Some(a) = registry.detect(&st.comm, &mut || exe_basename(root, st.pid)) {
+        return Ok(Some(Detected::new(a, false)));
     }
-    Some((found.id, found.role))
+    let Some(interp) = interpreter(&st.comm) else {
+        return Ok(None);
+    };
+    if st.state == 'Z' {
+        return Ok(None);
+    }
+    let unreadable = |error: String| Refusal::Unreadable { pid: st.pid, error };
+    root.read_pid(st.pid, "cmdline", buf)
+        .map_err(|e| unreadable(e.to_string()))?;
+    if buf.trim_end_matches('\0').is_empty() {
+        return Err(unreadable("empty command line".to_string()));
+    }
+    Ok(registry
+        .detect_hosted(interp, buf)
+        .map(|a| Detected::new(a, true)))
 }
 
 fn victim(root: &ProcRoot, st: &Stat, buf: &mut String) -> Victim {
@@ -406,20 +405,21 @@ pub fn plan(
     }
     let mut buf = String::new();
     let head = read_stat(root, pid, &mut buf).ok_or(Refusal::NotFound { pid })?;
-    let head_role = session_role(registry, root, &head, &mut buf);
+    let head_role = detect(registry, root, &head, &mut buf).ok().flatten();
     let head_uid = read_uid(root, pid, &mut buf)?;
     guard.check(
         &head,
         head_uid,
-        head_role.as_ref().map(|(a, r)| (a.as_str(), *r)),
+        head_role.as_ref().map(|d| (d.id.as_str(), d.role)),
     )?;
     let mut plan = Plan {
         action,
         target,
-        victims: vec![victim(root, &head, &mut buf)],
+        victims: Vec::new(),
         skipped: Vec::new(),
     };
     if let Target::Process(_) = target {
+        plan.victims.push(victim(root, &head, &mut buf));
         return Ok(plan);
     }
     if head_role.is_none() {
@@ -440,17 +440,33 @@ pub fn plan(
             stats.insert(p, st);
         }
     }
-    // A raiz ja foi lida e validada; a leitura de agora vale para a arvore.
-    stats.insert(pid, head);
+    // Entre a primeira leitura da raiz e esta ela pode ter saido.
+    if stats.get(&pid).map(|st| st.starttime) != Some(head.starttime) {
+        return Err(Refusal::NotFound { pid });
+    }
     let parents: HashMap<u32, u32> = stats.iter().map(|(&p, s)| (p, s.ppid)).collect();
     let mut roles: HashMap<u32, (String, AgentRole)> = HashMap::new();
     let mut detected: HashMap<u32, Detected> = HashMap::new();
+    let mut unknown: HashMap<u32, Refusal> = HashMap::new();
     for (&p, st) in &stats {
-        if let Some(d) = detect(registry, root, st, &mut buf) {
-            detected.insert(p, d);
+        match detect(registry, root, st, &mut buf) {
+            Ok(Some(d)) => {
+                detected.insert(p, d);
+            }
+            Ok(None) => {}
+            Err(why) => {
+                unknown.insert(p, why);
+            }
         }
     }
+    if let Some(why) = unknown.remove(&pid) {
+        return Err(why);
+    }
     let attribution = Attribution::build(&parents, |p| {
+        // Pode ser um agente: os filhos dele nao entram na sessao de cima.
+        if unknown.contains_key(&p) {
+            return true;
+        }
         let Some(d) = detected.get(&p) else {
             return false;
         };
@@ -460,6 +476,16 @@ pub fn plan(
         roles.insert(p, (d.id.clone(), d.role));
         true
     });
+    // A arvore pode ter mudado desde a primeira leitura da raiz: vale a de agora.
+    let head = &stats[&pid];
+    let Some((agent, role)) = roles.get(&pid) else {
+        return Err(Refusal::NotASession {
+            pid,
+            comm: head.comm.clone(),
+        });
+    };
+    guard.check(head, head_uid, Some((agent, *role)))?;
+    plan.victims.push(victim(root, head, &mut buf));
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for (&p, &owner) in &attribution.owner {
         if owner == pid && p != pid {
@@ -490,6 +516,12 @@ pub fn plan(
         }
         frontier = next;
     }
+    let mut unknown: Vec<(u32, Refusal)> = unknown
+        .into_iter()
+        .filter(|(p, _)| attribution.owner.get(&parents[p]) == Some(&pid))
+        .collect();
+    unknown.sort_unstable_by_key(|(p, _)| *p);
+    plan.skipped.extend(unknown);
     Ok(plan)
 }
 

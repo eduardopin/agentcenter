@@ -36,9 +36,10 @@
 //!
 //! A `cmdline` de um interpretador (`node`, `python`) que nenhum adapter
 //! reconhece pelo `comm` diz se ele hospeda um agente. O resultado fica guardado
-//! por pid, `starttime` e interpretador. Quem nao e agente tem a `cmdline` lida
-//! mais uma vez, numa varredura completa seguinte: o processo visto entre o fork
-//! e o exec ainda mostra a do pai.
+//! por pid, `starttime` e interpretador, porque um exec muda a `cmdline` sem
+//! mudar o resto: o processo visto entre o fork e o exec ainda mostra a do pai.
+//! Por isso a do agente e relida em toda varredura completa, e a de quem nao e
+//! agente so mais uma vez, na varredura completa seguinte.
 //!
 //! O `status` (uid, `VmSwap`, ctx switches) e lido na varredura completa, no
 //! processo novo (ou pid reusado) e todo tick na sessao selecionada; nas demais
@@ -194,7 +195,7 @@ struct Hosted {
     starttime: u64,
     interpreter: Interpreter,
     found: Option<Detected>,
-    /// Nao sera relida: e agente, ou ja foi lida duas vezes.
+    /// Nao sera relida: nao e agente e ja foi lida duas vezes.
     settled: bool,
 }
 
@@ -623,17 +624,22 @@ impl Sampler {
             return h.found.clone();
         }
         let second = known.is_some();
-        let found = root
-            .read_pid(pid, "cmdline", &mut self.buf)
-            .ok()
-            .and_then(|()| self.registry.detect_hosted(interpreter, &self.buf))
+        let readable = root.read_pid(pid, "cmdline", &mut self.buf).is_ok()
+            && !self.buf.trim_end_matches('\0').is_empty();
+        // Agente saindo: vale o que ele era ate sumir da listagem.
+        if !readable && let Some(d) = known.and_then(|h| h.found.as_ref()) {
+            return Some(d.clone());
+        }
+        let found = readable
+            .then(|| self.registry.detect_hosted(interpreter, &self.buf))
+            .flatten()
             .map(|a| Detected::new(a, true));
         self.hosted.insert(
             pid,
             Hosted {
                 starttime: st.starttime,
                 interpreter,
-                settled: second || found.is_some(),
+                settled: second && found.is_none(),
                 found: found.clone(),
             },
         );
