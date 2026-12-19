@@ -58,10 +58,10 @@ memorymap > tile.dim {
 
 /* Swapped-out share: stripes in the on-fill text colour, see-through. */
 memorymap > tile > hatch {
-  opacity: var(--ac-hatch-opacity);
+  color: alpha(currentColor, var(--ac-hatch-opacity));
 }
 memorymap > tile.dim > hatch {
-  opacity: 0;
+  color: transparent;
 }
 
 /* Keyboard focus: the focus mark just outside the tile. */
