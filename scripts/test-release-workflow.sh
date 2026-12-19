@@ -159,6 +159,8 @@ dpkg-deb -f "$deb" Package | grep -qx agentcenter || fail ".deb Package field is
 dpkg-deb -f "$deb" Depends | grep -q 'libgtk-4-1' || fail ".deb does not depend on libgtk-4-1"
 dpkg-deb -f "$deb" Depends | grep -q 'libgtk-4-1 (>= 4.22)' || fail ".deb lacks the libgtk-4-1 (>= 4.22) bound"
 dpkg-deb -f "$deb" Depends | grep -q 'libadwaita-1-0 (>= 1.9)' || fail ".deb lacks the libadwaita-1-0 (>= 1.9) bound"
+dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/share/doc/agentcenter/copyright \
+    | grep -qx 'License: PolyForm-Noncommercial-1.0.0' || fail ".deb copyright does not name PolyForm-Noncommercial-1.0.0"
 mkdir "$work/debx"
 dpkg-deb -x "$deb" "$work/debx"
 [ "$(od -An -tx1 -j4 -N4 "$work/debx/usr/share/man/man1/agentcenter-cli.1.gz" | tr -d ' \n')" = "00000000" ] \
@@ -184,6 +186,37 @@ if ! RELEASE_SKIP_BUILD=1 RELEASE_DIST="$dist" CARGO_TARGET_DIR="$work/none" \
     cat "$work/paths.log"; fail "test-release-paths.sh fails on a clean dist"
 fi
 grep -q 'strings on the .deb' "$work/paths.log" || fail "test-release-paths.sh does not look inside the .deb"
+
+echo "release workflow: a missing integration or a stray test file fails the check"
+name="$(basename "$tarball" .tar.gz)"
+# broken_dist DIR EDIT...: the dist with EDIT run inside the unpacked tarball.
+broken_dist() {
+    local out=$1
+    shift
+    mkdir -p "$out/x"
+    tar -xzf "$tarball" -C "$out/x"
+    (cd "$out/x/$name" && "$@")
+    tar -C "$out/x" -czf "$out/$name.tar.gz" "$name"
+    RELEASE_DIST="$out" bash scripts/release-deb.sh "$out/$name.tar.gz" >/dev/null
+}
+expect_contents_failure() {
+    local out=$1 want
+    shift
+    if RELEASE_SKIP_BUILD=1 RELEASE_DIST="$out" CARGO_TARGET_DIR="$work/none" \
+        bash scripts/test-release-paths.sh >"$out/check.log" 2>&1; then
+        fail "test-release-paths.sh accepts $(basename "$out")"
+    fi
+    for want in "$@"; do
+        grep -qF -- "$want" "$out/check.log" || fail "$(basename "$out"): the check does not report '$want'"
+    done
+}
+for dir in extensions/pi-control integrations/pi-guarded-compaction; do
+    out="$work/without-$(basename "$dir")"
+    broken_dist "$out" rm -r "$dir"
+    expect_contents_failure "$out" "tarball: missing $dir/README.md" ".deb: missing $dir/README.md"
+done
+broken_dist "$work/with-test-file" touch extensions/pi-control/stray.test.mjs
+expect_contents_failure "$work/with-test-file" "tarball: unexpected extensions/pi-control/stray.test.mjs"
 
 echo "release workflow: stale dist files and invalid tarball names"
 mkdir -p "$work/dist-stale"

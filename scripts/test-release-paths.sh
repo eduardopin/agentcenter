@@ -3,7 +3,9 @@
 #   1. the release config exists (remap flags, cargo-about config, workflow);
 #   2. the release binaries carry no /home or /root path (`strings`);
 #   3. the tarball ships THIRD_PARTY_LICENSES.html and packs byte-for-byte
-#      the same twice.
+#      the same twice;
+#   4. the tarball and the .deb carry the whole product: app, CLI, data files,
+#      man page and exactly the integration files listed below.
 # `--compare A.tar.gz B.tar.gz` checks two builds of one commit (made in
 # different checkout paths) hold byte-identical binaries; release.yml uses it.
 # `--static` stops after step 1 (fast, no build; what scripts/ci.sh runs).
@@ -35,6 +37,56 @@ if [ "${1:-}" = "--compare" ]; then
     [ "$status" -eq 0 ] && echo "ok: both builds hold identical binaries"
     exit "$status"
 fi
+
+APP_ID=io.github.eduardopin.AgentCenter
+# The integration pack, written out by hand: the packer picks its files from
+# git, so this list is what notices one that went missing or slipped in.
+integration_files=(
+    docs/INSTALL_RELEASE.md
+    docs/pi-guarded-compaction.md
+    docs/slm/model.md
+    extensions/pi-control/README.md
+    extensions/pi-control/git-snapshot.mjs
+    extensions/pi-control/index.ts
+    extensions/pi-control/operations.mjs
+    extensions/pi-control/transport.mjs
+    integrations/pi-guarded-compaction/LICENSE.pi
+    integrations/pi-guarded-compaction/NOTICE
+    integrations/pi-guarded-compaction/README.md
+    integrations/pi-guarded-compaction/guarded-source.mjs
+    integrations/pi-guarded-compaction/manifest.json
+    integrations/pi-guarded-compaction/package-lock.json
+    integrations/pi-guarded-compaction/package.json
+    integrations/pi-guarded-compaction/prepare.mjs
+    tools/slm/train/verify_model.sh
+)
+icon_files=("icons/hicolor/scalable/apps/$APP_ID.svg")
+for size in 16 32 48 128 256; do
+    icon_files+=("icons/hicolor/${size}x${size}/apps/$APP_ID.png")
+done
+
+# check_contents LABEL DIR FILE...: every FILE is a non-empty file under DIR.
+check_contents() {
+    local label=$1 dir=$2 f
+    shift 2
+    for f in "$@"; do
+        [ -s "$dir/$f" ] || fail "$label: missing $f"
+    done
+}
+
+# check_integrations LABEL DIR: the integration directories under DIR hold the
+# listed files and nothing else (no tests, .gitignore or node_modules).
+check_integrations() {
+    local label=$1 dir=$2 line
+    while IFS= read -r line; do
+        case "$line" in
+            '<'*) fail "$label: missing ${line#< }" ;;
+            '>'*) fail "$label: unexpected ${line#> }" ;;
+        esac
+    done < <(diff <(printf '%s\n' "${integration_files[@]}" | LC_ALL=C sort) \
+        <(cd "$dir" 2>/dev/null && find docs extensions integrations tools ! -type d 2>/dev/null | LC_ALL=C sort))
+    [ -x "$dir/tools/slm/train/verify_model.sh" ] || fail "$label: verify_model.sh is not executable"
+}
 
 fails=0
 fail() { echo " - $*"; fails=$((fails + 1)); }
@@ -98,6 +150,15 @@ echo "release: licences in $tarball"
 [ -n "$(find "$work" -name THIRD_PARTY_LICENSES.html -size +1k)" ] \
     || fail "tarball has no THIRD_PARTY_LICENSES.html (or it is empty)"
 
+echo "release: tarball contents"
+top="$work/$(basename "$tarball" .tar.gz)"
+licence_files=(LICENSE NOTICE THIRD_PARTY_LICENSES.html)
+[ ! -f COMMERCIAL_LICENSE.md ] || licence_files+=(COMMERCIAL_LICENSE.md)
+check_contents tarball "$top" agentcenter agentcenter-cli install.sh "${licence_files[@]}" \
+    man/agentcenter-cli.1 "data/$APP_ID.desktop" "data/$APP_ID.gschema.xml" "data/$APP_ID.metainfo.xml" \
+    "${icon_files[@]/#/data/}"
+check_integrations tarball "$top"
+
 echo "release: strings on the binaries"
 bins=0
 for name in agentcenter agentcenter-cli; do
@@ -113,6 +174,12 @@ if [ -n "$deb" ]; then
     echo "release: strings on the .deb binaries (same check as the tarball)"
     mkdir "$work/deb"
     dpkg-deb -x "$deb" "$work/deb"
+    check_contents .deb "$work/deb/usr" bin/agentcenter bin/agentcenter-cli \
+        "${licence_files[@]/#/share/doc/agentcenter/}" share/doc/agentcenter/copyright \
+        share/man/man1/agentcenter-cli.1.gz "share/applications/$APP_ID.desktop" \
+        "share/glib-2.0/schemas/$APP_ID.gschema.xml" "share/metainfo/$APP_ID.metainfo.xml" \
+        "${icon_files[@]/#/share/}"
+    check_integrations .deb "$work/deb/usr/share/agentcenter"
     for name in agentcenter agentcenter-cli; do
         bin="$work/deb/usr/bin/$name"
         [ -f "$bin" ] || { fail ".deb has no $name binary"; continue; }
@@ -138,4 +205,4 @@ if [ "$fails" -ne 0 ]; then
     echo "FAIL ($fails)"
     exit 1
 fi
-echo "ok: release binaries are path-free and ship licences"
+echo "ok: release binaries are path-free, ship licences and carry the integrations"

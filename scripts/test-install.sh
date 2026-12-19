@@ -10,7 +10,8 @@
 # faltar), --uninstall deixa o prefixo vazio e repetido nao falha; num prefixo
 # com arquivos de outros programas, o --uninstall so tira os seus; manifesto
 # com caminho fora do prefixo e recusado; --no-build sem binario sai 2 sem
-# escrever nada. Chamado pelo scripts/ci.sh.
+# escrever nada; no layout do tarball instala os binarios do lado, sem cargo.
+# Chamado pelo scripts/ci.sh.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -153,6 +154,56 @@ set -e
 [[ ! -e $nobin ]] || fail "--no-build without binaries wrote into the prefix"
 [[ $bogus == 2 ]] || fail "unknown option exited $bogus, want 2"
 ok "--no-build without binaries and an unknown option exit 2"
+
+# --- 4b. tarball do release: binarios ao lado do install.sh, sem Cargo.toml -------------------
+bundle="$root/bundle"
+mkdir -p "$bundle" "$root/no-cargo"
+cp -r install.sh data man "$bundle/"
+cp "$stub/release/agentcenter" "$stub/release/agentcenter-cli" "$bundle/"
+printf '#!/bin/sh\necho "cargo ran" >&2\nexit 99\n' >"$root/no-cargo/cargo"
+chmod 755 "$root/no-cargo/cargo"
+bundle_prefix="$root/bundle-prefix"
+(cd / && PATH="$root/no-cargo:$PATH" CARGO_TARGET_DIR="$empty" bash "$bundle/install.sh" --prefix "$bundle_prefix") \
+    >"$root/last.log" 2>&1 || { cat "$root/last.log" >&2; fail "install from a release tarball exited non-zero"; }
+for f in "${expected[@]}"; do
+    [[ -f $bundle_prefix/$f ]] || fail "install from a release tarball: missing $f"
+done
+for b in agentcenter agentcenter-cli; do
+    cmp -s "$bundle/$b" "$bundle_prefix/bin/$b" || fail "bin/$b differs from the tarball's"
+done
+bash "$bundle/install.sh" --uninstall --prefix "$bundle_prefix" >/dev/null || fail "uninstall from a release tarball"
+[[ -z $(find "$bundle_prefix" -mindepth 1 -print -quit) ]] || fail "uninstall from a release tarball left files"
+ok "a release tarball installs its own binaries without cargo"
+
+# Por link simbolico: valem os arquivos do tarball, nao os homonimos ao lado do link.
+decoy="$root/decoy"
+mkdir -p "$decoy"
+printf 'decoy\n' | tee "$decoy/agentcenter" >"$decoy/agentcenter-cli"
+ln -s "$bundle/install.sh" "$decoy/install.sh"
+bash "$decoy/install.sh" --prefix "$root/link-prefix" >"$root/last.log" 2>&1 \
+    || { cat "$root/last.log" >&2; fail "install through a symlink exited non-zero"; }
+cmp -s "$bundle/agentcenter" "$root/link-prefix/bin/agentcenter" || fail "a symlink installed the binary beside the link"
+ok "through a symlink, the binaries beside the real install.sh are used"
+
+# Num checkout (com Cargo.toml), binario solto na raiz nao substitui o compilado.
+loose="$root/loose"
+mkdir -p "$loose"
+cp -r "$bundle/." "$loose/"
+cp Cargo.toml "$loose/"
+set +e
+CARGO_TARGET_DIR="$empty" bash "$loose/install.sh" --no-build --prefix "$root/loose-prefix" >"$root/last.log" 2>&1
+loose_code=$?
+set -e
+[[ $loose_code == 2 && ! -e $root/loose-prefix ]] || fail "a checkout installed loose binaries (exit $loose_code)"
+ok "in a checkout, loose binaries are ignored"
+
+# Tarball incompleto: recusa antes de escrever.
+rm "$bundle/man/agentcenter-cli.1"
+if bash "$bundle/install.sh" --prefix "$root/partial-prefix" >"$root/last.log" 2>&1; then
+    fail "an incomplete tarball was installed"
+fi
+[[ ! -e $root/partial-prefix ]] || fail "an incomplete tarball left files behind"
+ok "an incomplete tarball is refused before any write"
 
 # --- 5. regressao: manifesto nao autoriza exclusao arbitraria nem via symlink ---
 # Snapshot inclui caches e destinos dos links, sem seguir links externos.
