@@ -42,7 +42,8 @@ the unit. The sampler walks `/proc`, identifies known agent processes, attaches
 their descendants, and reports CPU deltas, proportional memory and swap, disk
 rate, and I/O stall. The CLI emits the same snapshot as a table or JSON.
 
-It is AGPL-3.0 licensed and pre-alpha. The repository documents failing performance
+It is source-available, free for noncommercial use (PolyForm Noncommercial
+1.0.0), and pre-alpha. The repository documents failing performance
 and GUI gates rather than calling them done: the 500-process D-state median
 was 4.727 ms against a budget below 5 ms in CI on commit 014a336 (1.06x
 headroom), and the last recorded GUI first-frame and CPU measurements miss
@@ -98,8 +99,8 @@ action.
 I built AgentCenter to show which AI coding session owns the CPU, memory, swap,
 and disk activity hidden in its process tree.
 
-Rust + GTK4 on Linux, with a table/JSON CLI. AGPL-3.0 licensed and honestly
-pre-alpha: current performance and GUI gates still fail.
+Rust + GTK4 on Linux, with a table/JSON CLI. Source-available, free for
+noncommercial use, and honestly pre-alpha: current performance and GUI gates still fail.
 
 https://eduardopin.github.io/agentcenter/
 
@@ -114,8 +115,8 @@ agent and its process tree, then reports CPU, proportional memory and swap, disk
 throughput, and I/O stall. The project includes a GTK4/libadwaita desktop app
 and a Rust CLI with table and JSON output.
 
-AgentCenter is public under the AGPL-3.0 license, but it is pre-alpha—not a finished
-release. The repository documents that the current full performance gate and
+AgentCenter is source-available and free for noncommercial use under the
+PolyForm Noncommercial License 1.0.0, but it is pre-alpha—not a finished release. The repository documents that the current full performance gate and
 the latest GUI first-frame and CPU budgets fail, and that some session-action
 acceptance work remains open. I am looking for contributors interested in
 Linux procfs measurement, Rust, GTK accessibility, testing, agent detection,

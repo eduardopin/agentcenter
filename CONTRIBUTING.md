@@ -5,8 +5,10 @@ coding session; [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the
 model, the performance budget and the decisions behind it. Read it before a
 large change.
 
-Contributions are accepted under the project's license, AGPL-3.0-or-later
-(see [License](#license)). Third-party licenses and notices must be preserved.
+AgentCenter is source-available and free for noncommercial use
+(`PolyForm-Noncommercial-1.0.0`). Outside contributions need the
+[Contributor License Agreement](CLA.md); see [License](#license). Third-party
+licenses and notices must be preserved.
 
 ## Your first contribution
 
@@ -537,7 +539,9 @@ that on-disk or on-socket interface.
   file it goes into; say so in the change.
 - Code from any other project needs license compatibility review and a
   NOTICE entry. Preserve its copyright and license; the project's license
-  does not relicense third-party code. When in doubt, write it yourself.
+  does not relicense third-party code. Code under the GPL, the AGPL or
+  another license that forbids noncommercial or proprietary terms cannot go
+  in. When in doubt, write it yourself.
 
 ## Commits and changes
 
@@ -548,10 +552,18 @@ that on-disk or on-socket interface.
 
 ## License
 
-AgentCenter is licensed under the [GNU AGPL v3.0 or later](LICENSE).
-Contributions are accepted under the same license. Third-party code retains
-its original license and notices. The AgentCenter name and icon are covered
-by [TRADEMARKS.md](TRADEMARKS.md), not by the license.
+AgentCenter is licensed under the
+[PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use needs a written
+license from Eduardo José Pin; see
+[COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md). The AgentCenter name and icon
+are covered by [TRADEMARKS.md](TRADEMARKS.md), not by the license.
 
-Revisions published before 2026-11-11 keep the MIT (and earlier
-`MIT OR Apache-2.0`) grants they were offered under.
+Before an outside contribution is merged, its author accepts the
+[Contributor License Agreement](CLA.md) by ticking the box in the pull request.
+You keep the copyright in your work, and Eduardo José Pin may relicense, sell
+and transfer it with the project. If your employer has rights in what you
+write, get their written permission first.
+
+Third-party code retains its original license and notices. Revisions already
+published keep the license they were published under; [NOTICE](NOTICE) lists
+them.
