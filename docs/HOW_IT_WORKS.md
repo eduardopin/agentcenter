@@ -120,8 +120,8 @@ for the whole machine, most urgent first. It is also rule-based.
 - **Compact and Handoff** are opt-in controls for pi and for Claude Code inside
   Herdr. For pi, Handoff sends a bounded part of the session's text to the
   provider selected in pi. For Claude Code it types a command into the pane, and
-  AgentCenter does not read the result. These controls still
-  lack part of their acceptance evidence.
+  AgentCenter keeps only the path, size and hash of the file that results. These
+  controls still lack part of their acceptance evidence.
 
 ## 8. A local model, only if you ask
 
