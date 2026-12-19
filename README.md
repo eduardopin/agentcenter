@@ -196,11 +196,11 @@ how to add an adapter or an overlay, and the privacy rules.
 AgentCenter is source-available and free for noncommercial use under the
 [PolyForm Noncommercial License 1.0.0](LICENSE)
 (SPDX: `PolyForm-Noncommercial-1.0.0`). You may use, study, change and share it
-for noncommercial purposes. If you share it, pass on the license terms and the
-"Required Notice:" lines in [NOTICE](NOTICE).
+for noncommercial purposes. If you share it, pass on the license terms or
+their URL, and the "Required Notice:" lines in [NOTICE](NOTICE).
 
-Commercial use, including use inside a for-profit company, needs a written
-license from Eduardo José Pin. See
+Commercial use, such as use in the business of a for-profit company, needs a
+written license from Eduardo José Pin. See
 [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md).
 
 The license grants no trademark rights: a fork ships under another name and
@@ -211,5 +211,5 @@ Third-party code retains its own notices and license; see [NOTICE](NOTICE) and
 the Pi integration's [license](integrations/pi-guarded-compaction/LICENSE.pi).
 
 Revisions already published keep the license they were published under:
-`AGPL-3.0-or-later` from 2026-11-11 until this license was introduced, and
+`AGPL-3.0-or-later` from commit `7bdb858` (2026-11-12) until this license was introduced, and
 `MIT` (earlier `MIT OR Apache-2.0`) before that.

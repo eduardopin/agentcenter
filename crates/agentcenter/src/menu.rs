@@ -324,11 +324,16 @@ mod tests {
             // The dialog reads the licence as Pango markup: broken markup shows nothing.
             let (_, shown, _) = gtk::pango::parse_markup(&d.license(), '\0')
                 .expect("the licence text is valid Pango markup");
-            assert!(shown.contains("PolyForm-Noncommercial-1.0.0"), "{shown}");
-            assert!(
-                shown.contains("Commercial use needs a written license"),
-                "{shown}"
-            );
+            // Written out, not read from the sources the dialog uses.
+            for line in [
+                "Source-available and free for noncommercial use (PolyForm-Noncommercial-1.0.0).",
+                "Commercial use needs a written license from Eduardo José Pin:",
+                "https://github.com/eduardopin/agentcenter/blob/main/COMMERCIAL_LICENSE.md",
+                "# PolyForm Noncommercial License 1.0.0",
+                "<https://polyformproject.org/licenses/noncommercial/1.0.0>",
+            ] {
+                assert!(shown.contains(line), "no {line:?} in {shown}");
+            }
             assert!(
                 shown.contains(include_str!("../../../LICENSE").trim_end()),
                 "the whole LICENSE file is shown: {shown}"

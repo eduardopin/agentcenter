@@ -14,12 +14,16 @@ This page is a summary, not a license, and it grants no rights. The
 | Use | Covered by LICENSE | Commercial license needed |
 |---|---|---|
 | Personal study, hobby projects, private use with no commercial application expected | Yes | No |
-| Charities, schools and universities, public research, public safety or health, environmental and government institutions | Yes | No |
-| Sharing copies or modified versions for a noncommercial purpose, with the terms and notices kept | Yes | No |
-| Use inside a for-profit company, on employee machines, servers or CI | No | Yes |
-| Use in paid work, such as freelancing, consulting or client delivery | No | Yes |
+| Use by a charity, an educational institution, a public research, public safety or health, or environmental protection organization, or a government institution, whatever its funding | Yes | No |
+| Sharing copies or modified versions for a noncommercial purpose, with the terms (or their URL) and the required notices | Yes | No |
+| Use in the business of a for-profit company, on employee machines, servers or CI | No | Yes |
+| Use to deliver paid work to clients, such as freelancing or consulting | No | Yes |
 | Selling AgentCenter, a modified version or a work based on it | No | Yes |
 | Bundling it in a commercial product, or offering it as a paid or hosted service | No | Yes |
+
+The first rows win: a use that [LICENSE](LICENSE) permits needs no commercial
+license, even when a later row also seems to describe it. A private school, for
+example, is an educational institution.
 
 If your case is not listed or you are unsure, ask before you use it.
 

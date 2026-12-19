@@ -51,7 +51,7 @@ pre-alpha.
   1.0.0: free for noncommercial use, with commercial use only under a written
   license (COMMERCIAL_LICENSE.md). Outside contributions need the agreement in
   CLA.md. TRADEMARKS.md covers the name, app id and icon. Revisions already
-  published keep their license: AGPL-3.0-or-later from 2026-11-11 until this
+  published keep their license: AGPL-3.0-or-later from 7bdb858 (2026-11-12) until this
   change, and MIT (earlier MIT OR Apache-2.0) before that.
 
 - The interface was redesigned: the dashboard, machine header and counter

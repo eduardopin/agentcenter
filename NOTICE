@@ -24,10 +24,13 @@ Earlier revisions
 Revisions already published keep the license they were published under, and
 nothing here withdraws those grants:
 
-- before 2026-11-11: MIT (and earlier MIT OR Apache-2.0);
-- from 2026-11-11 until the commit that introduced the PolyForm Noncommercial
-  license: AGPL-3.0-or-later, with the section 7 terms in the NOTICE file of
-  those revisions.
+- on the main branch up to commit 73c9bd3 (2026-11-11): MIT (and earlier
+  MIT OR Apache-2.0);
+- from commit 7bdb858 (2026-11-12) until the commit that introduced the
+  PolyForm Noncommercial license: AGPL-3.0-or-later, with the section 7 terms in
+  the NOTICE file of those revisions.
+
+The license files inside a revision decide which license that revision has.
 
 Third-party notices and licenses remain applicable to their respective code.
 

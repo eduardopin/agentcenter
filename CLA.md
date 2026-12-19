@@ -1,5 +1,7 @@
 # AgentCenter Contributor License Agreement
 
+Version 1.0, 2026-12-19
+
 AgentCenter is free for noncommercial use under the [LICENSE](LICENSE), and
 its commercial rights are reserved ([COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md)).
 This agreement lets the Owner keep offering both, and sell or transfer the
@@ -11,8 +13,8 @@ earns money from the project.
 
 ## 1. Definitions
 
-- **Owner**: Eduardo José Pin, and anyone who later receives his rights in the
-  Project under section 4.
+- **Owner**: Eduardo José Pin, and anyone who later receives those rights in
+  the Project under section 4.
 - **Project**: AgentCenter, <https://github.com/eduardopin/agentcenter>, in
   every past, present and future version, under this or any other name.
 - **You**: the person who submits a Contribution and, when that person submits
@@ -90,9 +92,9 @@ any kind. The Owner may accept, change, reject or remove it.
 ## 8. How to accept
 
 You accept this agreement when you tick the CLA box in your pull request, or
-write "I have read and agree to CLA.md" in it. Your acceptance covers that
-Contribution and those you submit later, under the version of this file in the
-repository when you submit each one. No outside Contribution is merged without
+write "I have read and agree to CLA.md version 1.0" in it. Your acceptance covers
+that Contribution and those you submit later under the same version. When the
+version number changes, you accept again before the next merge. No outside Contribution is merged without
 it.
 
 If a court finds part of this agreement invalid, the rest stays in force. The
