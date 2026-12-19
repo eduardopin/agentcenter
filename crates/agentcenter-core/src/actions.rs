@@ -361,9 +361,14 @@ fn detect(
     if buf.trim_end_matches('\0').is_empty() {
         return Err(unreadable("empty command line".to_string()));
     }
-    Ok(registry
+    let found = registry
         .detect_hosted(interp, buf)
-        .map(|a| Detected::new(a, true)))
+        .map(|a| Detected::new(a, true));
+    // Um exec entre as duas leituras: `stat` e `cmdline` de programas diferentes.
+    if read_stat(root, st.pid, buf).is_none_or(|now| now.comm != st.comm) {
+        return Err(unreadable("changed while it was read".to_string()));
+    }
+    Ok(found)
 }
 
 fn victim(root: &ProcRoot, st: &Stat, buf: &mut String) -> Victim {
@@ -414,19 +419,23 @@ impl Tree {
         target: u32,
         buf: &mut String,
     ) -> Result<Self, Refusal> {
-        let pids = root.pids().map_err(|e| Refusal::Unreadable {
+        let mut pids = root.pids().map_err(|e| Refusal::Unreadable {
             pid: target,
             error: e.to_string(),
         })?;
+        pids.sort_unstable();
         let mut stats: HashMap<u32, Stat> = HashMap::with_capacity(pids.len());
-        for p in pids {
+        for &p in &pids {
             if let Some(st) = read_stat(root, p, buf) {
                 stats.insert(p, st);
             }
         }
         let mut detected: HashMap<u32, Detected> = HashMap::new();
         let mut unknown: HashMap<u32, Refusal> = HashMap::new();
-        for (&p, st) in &stats {
+        for p in pids {
+            let Some(st) = stats.get(&p) else {
+                continue;
+            };
             match detect(registry, root, st, buf) {
                 Ok(Some(d)) => {
                     detected.insert(p, d);
@@ -435,6 +444,14 @@ impl Tree {
                 Err(why) => {
                     unknown.insert(p, why);
                 }
+            }
+        }
+        // Se o pai e desconhecido, pode ser o mesmo agente, que se relancou.
+        for (&p, d) in &detected {
+            if d.hosted
+                && let Some(why) = unknown.get(&stats[&p].ppid).cloned()
+            {
+                unknown.insert(p, why);
             }
         }
         let parents: HashMap<u32, u32> = stats.iter().map(|(&p, s)| (p, s.ppid)).collect();
@@ -500,12 +517,16 @@ pub fn plan(
     }
     let mut buf = String::new();
     let head = read_stat(root, pid, &mut buf).ok_or(Refusal::NotFound { pid })?;
-    let head_role = detect(registry, root, &head, &mut buf).ok().flatten();
+    let head_role = detect(registry, root, &head, &mut buf);
     let head_uid = read_uid(root, pid, &mut buf)?;
     guard.check(
         &head,
         head_uid,
-        head_role.as_ref().map(|d| (d.id.as_str(), d.role)),
+        head_role
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(|d| (d.id.as_str(), d.role)),
     )?;
     let mut plan = Plan {
         action,
@@ -517,7 +538,7 @@ pub fn plan(
         plan.victims.push(victim(root, &head, &mut buf));
         return Ok(plan);
     }
-    if head_role.is_none() {
+    if head_role?.is_none() {
         return Err(Refusal::NotASession {
             pid,
             comm: head.comm,
@@ -557,6 +578,9 @@ pub fn plan(
                 next.push(child);
                 let st = &stats[&child];
                 if !before.owns(pid, st) {
+                    if let Some(why) = before.unknown.get(&child) {
+                        plan.skipped.push((child, why.clone()));
+                    }
                     continue;
                 }
                 let role = roles.get(&child).map(|(a, r)| (a.as_str(), *r));

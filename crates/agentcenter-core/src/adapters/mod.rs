@@ -91,7 +91,8 @@ pub struct HostedCmd<'a> {
     pub target: Option<Target<'a>>,
 }
 
-/// Opcoes do node que consomem o argumento seguinte.
+/// Opcoes do node que consomem o argumento seguinte (`node --help` da 22, as de
+/// `=...`). As de valor opcional, como `--inspect`, e as do V8 so aceitam `=`.
 const NODE_VALUE_FLAGS: &[&str] = &[
     "-r",
     "--require",
@@ -101,10 +102,72 @@ const NODE_VALUE_FLAGS: &[&str] = &[
     "-C",
     "--conditions",
     "--env-file",
+    "--env-file-if-exists",
+    "--allow-fs-read",
+    "--allow-fs-write",
+    "--build-snapshot-config",
+    "--cpu-prof-dir",
+    "--cpu-prof-interval",
+    "--cpu-prof-name",
+    "--diagnostic-dir",
+    "--disable-proto",
+    "--disable-warning",
+    "--dns-result-order",
+    "--experimental-config-file",
+    "--experimental-default-type",
+    "--experimental-sea-config",
+    "--experimental-test-isolation",
+    "--heap-prof-dir",
+    "--heap-prof-interval",
+    "--heap-prof-name",
+    "--heapsnapshot-near-heap-limit",
+    "--heapsnapshot-signal",
+    "--icu-data-dir",
+    "--input-type",
+    "--inspect-port",
+    "--inspect-publish-uid",
+    "--localstorage-file",
+    "--max-http-header-size",
+    "--max-old-space-size-percentage",
+    "--network-family-autoselection-attempt-timeout",
+    "--openssl-config",
+    "--redirect-warnings",
+    "--report-dir",
+    "--report-directory",
+    "--report-filename",
+    "--report-signal",
+    "--secure-heap",
+    "--secure-heap-min",
+    "--snapshot-blob",
+    "--test-concurrency",
+    "--test-coverage-branches",
+    "--test-coverage-exclude",
+    "--test-coverage-functions",
+    "--test-coverage-include",
+    "--test-coverage-lines",
+    "--test-name-pattern",
+    "--test-reporter",
+    "--test-reporter-destination",
+    "--test-shard",
+    "--test-skip-pattern",
+    "--test-timeout",
+    "--title",
+    "--tls-cipher-list",
+    "--tls-keylog",
+    "--trace-event-categories",
+    "--trace-event-file-pattern",
+    "--trace-require-module",
+    "--unhandled-rejections",
+    "--use-largepages",
+    "--v8-pool-size",
+    "--watch-kill-signal",
+    "--watch-path",
 ];
-/// Opcoes do node cujo codigo vem na linha (tambem como `--eval=<codigo>`): nao
-/// ha script.
-const NODE_EVAL_FLAGS: &[&str] = &["-e", "--eval", "-p", "-pe", "--print"];
+/// Opcoes do node sem script: o codigo vem na linha (tambem como
+/// `--eval=<codigo>`) ou e um comando do `package.json`.
+const NODE_EVAL_FLAGS: &[&str] = &["-e", "--eval", "-p", "-pe", "--print", "--run"];
+/// Opcao longa do python que consome o argumento seguinte (nao aceita `=`).
+const PYTHON_VALUE_FLAG: &str = "--check-hash-based-pycs";
 
 impl<'a> HostedCmd<'a> {
     /// `raw` e o conteudo de `/proc/<pid>/cmdline`: argumentos separados por NUL.
@@ -179,6 +242,9 @@ fn python_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'
             return None; // script na entrada padrao
         }
         if flags.starts_with('-') {
+            if a == PYTHON_VALUE_FLAG {
+                args.next();
+            }
             continue;
         }
         // Letras juntas (`-Im`, `-Bc`): a primeira que pede valor leva o resto
