@@ -62,12 +62,23 @@ whitespace collapsed):
 
 ## How to start a model
 
-Any OpenAI-compatible server on loopback works. With llama.cpp:
+The server must listen on loopback and answer `POST /v1/chat/completions` in the OpenAI format. The recommended
+engine is [WarpGrid](https://github.com/cglab-public/warpgrid), by CG/lab (Apache-2.0). With its CPU build:
 
 ```sh
-llama-server -m <file.gguf> --host 127.0.0.1 --port 8080
+./warpgrid-nocuda --model /path/to/model.gguf --host 127.0.0.1 --port 8080
 agentcenter-cli insights --llm http://127.0.0.1:8080
 ```
+
+With llama.cpp:
+
+```sh
+llama-server -m /path/to/model.gguf --host 127.0.0.1 --port 8080
+agentcenter-cli insights --llm http://127.0.0.1:8080
+```
+
+[Integrations](../INTEGRATIONS.md#local-model-engine) has the build steps, what was tested with each engine and
+the limits. The engine does not change the guard: a model that leaves out a key fact is refused on both.
 
 The address can also come from `AGENTCENTER_LLM`. The client posts to `/v1/chat/completions` with temperature 0
 and at most 120 tokens.
