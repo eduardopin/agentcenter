@@ -462,8 +462,8 @@ mod hatch_imp {
             (0, 0, -1, -1)
         }
 
-        /// Diagonal stripes ("/") in the node's colour; the CSS opacity
-        /// (`--ac-hatch-opacity`) makes them a hatch over the fill.
+        /// Diagonal stripes ("/") in the node's colour; the CSS gives that
+        /// colour the `--ac-hatch-opacity` alpha, so they read as a hatch over the fill.
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = self.obj();
             let (w, h) = (obj.width() as f32, obj.height() as f32);
