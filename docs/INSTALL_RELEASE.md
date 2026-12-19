@@ -1,7 +1,9 @@
 # Install a release
 
-Each release on the [releases page](https://github.com/eduardopin/agentcenter/releases)
-has three files:
+This page covers releases that carry the integrations. If the
+[releases page](https://github.com/eduardopin/agentcenter/releases) is empty,
+none is published yet: [build from source](../README.md#quick-install). A
+release has three files:
 
 | File | What it is |
 | --- | --- |
@@ -88,7 +90,7 @@ Preparing the Pi runtime writes files next to the integration, and
 from a copy:
 
 ```sh
-cp -r /usr/share/agentcenter ~/agentcenter-integrations
+cp -rT /usr/share/agentcenter ~/agentcenter-integrations
 cd ~/agentcenter-integrations
 ```
 

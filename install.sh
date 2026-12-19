@@ -76,7 +76,10 @@ case $prefix in
     *[\"\`\$\\%]* | *$'\n'*) die "prefix has a character the .desktop Exec cannot hold: $prefix" ;;
 esac
 
-repo="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Por um link simbolico, a raiz e a do install.sh de verdade, nao a do link: os
+# binarios ao lado do link podem ser de outro programa.
+self="$(realpath -e -- "${BASH_SOURCE[0]}")"
+repo="$(dirname -- "$self")"
 cd "$repo"
 
 bindir="$prefix/bin"
@@ -353,6 +356,16 @@ desktop_entry() {
         fi
     done <"data/$APP_ID.desktop"
 }
+
+# Confere todas as fontes antes da primeira escrita: instalacao pela metade fica
+# sem manifesto, e o --uninstall nao a desfaz.
+sources=("data/$APP_ID.desktop" "data/$APP_ID.metainfo.xml" "data/$APP_ID.gschema.xml"
+    "data/icons/hicolor/scalable/apps/$APP_ID.svg" man/agentcenter-cli.1)
+for b in "${BINS[@]}"; do sources+=("$bin_src/$b"); done
+for size in "${png_sizes[@]}"; do sources+=("data/icons/hicolor/${size}x${size}/apps/$APP_ID.png"); done
+for f in "${sources[@]}"; do
+    [[ -f $f && -r $f ]] || die "missing file, nothing was installed: $f"
+done
 
 mkdir -p -- "$prefix"
 

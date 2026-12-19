@@ -71,7 +71,9 @@ install -d "$pkg/usr/share/agentcenter"
 cp -r "$src/docs" "$src/extensions" "$src/integrations" "$src/tools" "$pkg/usr/share/agentcenter/"
 chmod -R u=rwX,go=rX "$pkg"
 
-size_kb="$(du -sk --exclude=DEBIAN "$pkg" | cut -f1)"
+# From the file sizes, not du: allocated blocks depend on the build filesystem.
+size_kb="$(find "$pkg" -path "$pkg/DEBIAN" -prune -o -type f -printf '%s\n' \
+    | awk '{ kb += int(($1 + 1023) / 1024) } END { print kb + 0 }')"
 cat > "$pkg/DEBIAN/control" <<CONTROL
 Package: agentcenter
 Version: $deb_version

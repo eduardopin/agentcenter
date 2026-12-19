@@ -53,11 +53,10 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/$name"
 cp "$target_dir/release/agentcenter" "$target_dir/release/agentcenter-cli" "$stage/$name/"
 cp "$target_dir/THIRD_PARTY_LICENSES.html" LICENSE NOTICE "$stage/$name/"
-[ ! -f COMMERCIAL_LICENSE.md ] || cp COMMERCIAL_LICENSE.md "$stage/$name/"
 
 # Tracked files only: node_modules, session data or anything else lying in the
 # checkout cannot get in. Tests and their helpers stay in the repository.
-git ls-files -z -- install.sh data man/agentcenter-cli.1 \
+git ls-files -z -- COMMERCIAL_LICENSE.md install.sh data man/agentcenter-cli.1 \
     extensions/pi-control integrations/pi-guarded-compaction tools/slm/train/verify_model.sh \
     docs/INSTALL_RELEASE.md docs/pi-guarded-compaction.md docs/slm/model.md \
     ':(exclude)*.test.mjs' ':(exclude)*/test-support.mjs' ':(exclude)*/tests/*' ':(exclude)*.gitignore' \

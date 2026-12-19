@@ -175,6 +175,36 @@ bash "$bundle/install.sh" --uninstall --prefix "$bundle_prefix" >/dev/null || fa
 [[ -z $(find "$bundle_prefix" -mindepth 1 -print -quit) ]] || fail "uninstall from a release tarball left files"
 ok "a release tarball installs its own binaries without cargo"
 
+# Por link simbolico: valem os arquivos do tarball, nao os homonimos ao lado do link.
+decoy="$root/decoy"
+mkdir -p "$decoy"
+printf 'decoy\n' | tee "$decoy/agentcenter" >"$decoy/agentcenter-cli"
+ln -s "$bundle/install.sh" "$decoy/install.sh"
+bash "$decoy/install.sh" --prefix "$root/link-prefix" >"$root/last.log" 2>&1 \
+    || { cat "$root/last.log" >&2; fail "install through a symlink exited non-zero"; }
+cmp -s "$bundle/agentcenter" "$root/link-prefix/bin/agentcenter" || fail "a symlink installed the binary beside the link"
+ok "through a symlink, the binaries beside the real install.sh are used"
+
+# Num checkout (com Cargo.toml), binario solto na raiz nao substitui o compilado.
+loose="$root/loose"
+mkdir -p "$loose"
+cp -r "$bundle/." "$loose/"
+cp Cargo.toml "$loose/"
+set +e
+CARGO_TARGET_DIR="$empty" bash "$loose/install.sh" --no-build --prefix "$root/loose-prefix" >"$root/last.log" 2>&1
+loose_code=$?
+set -e
+[[ $loose_code == 2 && ! -e $root/loose-prefix ]] || fail "a checkout installed loose binaries (exit $loose_code)"
+ok "in a checkout, loose binaries are ignored"
+
+# Tarball incompleto: recusa antes de escrever.
+rm "$bundle/man/agentcenter-cli.1"
+if bash "$bundle/install.sh" --prefix "$root/partial-prefix" >"$root/last.log" 2>&1; then
+    fail "an incomplete tarball was installed"
+fi
+[[ ! -e $root/partial-prefix ]] || fail "an incomplete tarball left files behind"
+ok "an incomplete tarball is refused before any write"
+
 # --- 5. regressao: manifesto nao autoriza exclusao arbitraria nem via symlink ---
 # Snapshot inclui caches e destinos dos links, sem seguir links externos.
 # Cada recusa deve preceder QUALQUER escrita/exclusao, inclusive arquivos geridos.
