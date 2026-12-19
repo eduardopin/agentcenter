@@ -102,10 +102,9 @@ const NODE_VALUE_FLAGS: &[&str] = &[
     "--conditions",
     "--env-file",
 ];
-/// Opcoes do node cujo codigo vem na linha: nao ha script.
-const NODE_EVAL_FLAGS: &[&str] = &["-e", "--eval", "-p", "--print"];
-/// Opcoes do python que consomem o argumento seguinte.
-const PYTHON_VALUE_FLAGS: &[&str] = &["-W", "-X"];
+/// Opcoes do node cujo codigo vem na linha (tambem como `--eval=<codigo>`): nao
+/// ha script.
+const NODE_EVAL_FLAGS: &[&str] = &["-e", "--eval", "-p", "-pe", "--print"];
 
 impl<'a> HostedCmd<'a> {
     /// `raw` e o conteudo de `/proc/<pid>/cmdline`: argumentos separados por NUL.
@@ -156,7 +155,7 @@ fn node_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'a>
             return args.next().map(Target::Script);
         }
         // `-` e o script na entrada padrao: o resto sao argumentos dele.
-        if a == "-" || NODE_EVAL_FLAGS.contains(&a) {
+        if a == "-" || NODE_EVAL_FLAGS.contains(&a.split('=').next().unwrap_or(a)) {
             return None;
         }
         if NODE_VALUE_FLAGS.contains(&a) {
@@ -173,23 +172,30 @@ fn node_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'a>
 
 fn python_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'a>> {
     while let Some(a) = args.next() {
-        if a == "-m" {
-            return args.next().map(Target::Module);
+        let Some(flags) = a.strip_prefix('-') else {
+            return Some(Target::Script(a));
+        };
+        if flags.is_empty() {
+            return None; // script na entrada padrao
         }
-        if let Some(m) = a.strip_prefix("-m") {
-            return Some(Target::Module(m));
-        }
-        if a.starts_with("-c") || a == "-" {
-            return None;
-        }
-        if PYTHON_VALUE_FLAGS.contains(&a) {
-            args.next();
+        if flags.starts_with('-') {
             continue;
         }
-        if a.starts_with('-') {
+        // Letras juntas (`-Im`, `-Bc`): a primeira que pede valor leva o resto
+        // do argumento ou, se nao sobrou nada, o argumento seguinte.
+        let Some(i) = flags.find(['c', 'm', 'W', 'X']) else {
             continue;
+        };
+        let rest = &flags[i + 1..];
+        match flags.as_bytes()[i] {
+            b'c' => return None,
+            b'm' if rest.is_empty() => return args.next().map(Target::Module),
+            b'm' => return Some(Target::Module(rest)),
+            _ if rest.is_empty() => {
+                args.next();
+            }
+            _ => {}
         }
-        return Some(Target::Script(a));
     }
     None
 }

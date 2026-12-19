@@ -297,16 +297,41 @@ fn only_two_interpreters_make_a_relaunch() {
 }
 
 #[test]
-fn a_script_from_stdin_is_not_the_next_argument() {
-    let dir = TempDir::new("ac-hosted-stdin").unwrap();
-    let fp = fixture(
-        &dir,
-        &[proc_with(20, 1, "node", "node - /usr/local/bin/gemini")],
-    );
+fn an_argument_of_inline_code_is_not_the_script() {
+    let dir = TempDir::new("ac-hosted-inline").unwrap();
+    let none = [
+        ("node", "node - /usr/local/bin/gemini"),
+        ("node", "node --eval=1 /usr/local/bin/gemini"),
+        ("node", "node --print=1 /usr/local/bin/gemini"),
+        ("node", "node -pe /usr/local/bin/gemini"),
+        ("python3", "python3 - /usr/local/bin/aider"),
+        ("python3", "python3 -Bcpass /usr/local/bin/aider"),
+        ("python3", "python3 -Bc pass /usr/local/bin/aider"),
+        // Aqui `m` e o valor do -W: o script e o argumento seguinte.
+        ("python3", "python3 -Wm /srv/x.py aider"),
+    ];
+    let aider = [
+        "python3 -Im aider",
+        "python3 -maider.main",
+        "python3 -Wignore::c -Xdev /usr/local/bin/aider",
+        "python3 -BW ignore -m aider",
+        "python3 -X dev /usr/local/bin/aider",
+        "python3 --check-hash-based-pycs=never -u /usr/local/bin/aider",
+    ];
+    let mut procs = Vec::new();
+    for (i, (comm, cmd)) in none.iter().enumerate() {
+        procs.push(proc_with(20 + i as u32, 1, comm, cmd));
+    }
+    for (i, cmd) in aider.iter().enumerate() {
+        procs.push(proc_with(50 + i as u32, 1, "python3", cmd));
+    }
+    let fp = fixture(&dir, &procs);
     let snap = Sampler::new(Registry::default())
         .tick(&fp.proc_root())
         .unwrap();
-    assert!(sessions(&snap).is_empty());
+    let got: Vec<_> = sessions(&snap).into_iter().map(|s| (s.0, s.1)).collect();
+    let want: Vec<_> = (50..56).map(|p| (p, "aider".to_string())).collect();
+    assert_eq!(got, want);
 }
 
 fn stop(root: &ProcRoot, reg: &Registry, pid: u32) -> Result<Plan, Refusal> {
@@ -318,6 +343,7 @@ fn stop(root: &ProcRoot, reg: &Registry, pid: u32) -> Result<Plan, Refusal> {
 fn a_process_that_cannot_be_identified_shields_its_children() {
     for empty in [false, true] {
         let dir = TempDir::new("ac-hosted-unreadable").unwrap();
+        // Saiu depois que o `stat` do filho foi lido: 13 ainda aponta para ele.
         let mut zombie = proc_with(12, 10, "node", "");
         zombie.state = 'Z';
         let fp = fixture(
@@ -326,6 +352,7 @@ fn a_process_that_cannot_be_identified_shields_its_children() {
                 FakeProcess::new(10, 1, "claude"),
                 proc_with(11, 10, "bash", "bash"),
                 zombie,
+                proc_with(13, 12, "bash", "bash"),
                 // Outra sessao, saindo enquanto o plano e montado.
                 proc_with(20, 11, "node", if empty { "" } else { GEMINI }),
                 proc_with(21, 20, "bash", "bash"),
@@ -340,8 +367,8 @@ fn a_process_that_cannot_be_identified_shields_its_children() {
         let p = stop(&root, &Registry::default(), 10).unwrap();
         let mut victims: Vec<u32> = p.victims.iter().map(|v| v.pid).collect();
         victims.sort_unstable();
-        // O zumbi nao tem filhos: nao protege nada e nao vira aviso.
-        assert_eq!(victims, vec![10, 11, 12], "vazia: {empty}");
+        // O zumbi protege o filho, mas nao ha o que avisar sobre ele.
+        assert_eq!(victims, vec![10, 11], "vazia: {empty}");
         assert_eq!(p.skipped.len(), 1, "{:?}", p.skipped);
         assert!(
             matches!(p.skipped[0], (20, Refusal::Unreadable { pid: 20, .. })),
@@ -378,8 +405,14 @@ impl<F: Fn() + Send + Sync> Adapter for ChangeAt<F> {
 }
 
 /// Plano da sessao 20, filha de um launcher (19), com o `/proc` mudando para
-/// `later` depois que 20 foi lido pela primeira vez.
-fn plan_while_changing(later: Vec<FakeProcess>) -> Result<Plan, Refusal> {
+/// `later` depois de `at` leituras de interpretador. A primeira e a da raiz; as
+/// tres seguintes (18, 19 e 20) sao a primeira leitura da arvore.
+fn plan_while_changing(at: u32, later: Vec<FakeProcess>) -> Result<Plan, Refusal> {
+    plan_from(&[], at, later)
+}
+
+/// O mesmo, com os processos de `first` no lugar dos iniciais.
+fn plan_from(first: &[FakeProcess], at: u32, later: Vec<FakeProcess>) -> Result<Plan, Refusal> {
     let dir = TempDir::new("ac-hosted-race").unwrap();
     let fp = fixture(
         &dir,
@@ -388,48 +421,91 @@ fn plan_while_changing(later: Vec<FakeProcess>) -> Result<Plan, Refusal> {
             proc_with(19, 1, "node", "node /srv/launcher.js"),
             proc_with(20, 19, "node", GEMINI),
             proc_with(21, 20, "bash", "bash"),
+            proc_with(22, 21, "bash", "bash"),
         ],
     );
+    first.iter().for_each(|p| fp.add(p).unwrap());
     let root = fp.proc_root();
     let mut adapters = builtin();
     adapters.insert(
         0,
         Box::new(ChangeAt {
             seen: AtomicU32::new(0),
-            at: 1,
+            at,
             change: move || later.iter().for_each(|p| fp.add(p).unwrap()),
         }),
     );
     stop(&root, &Registry::new(adapters), 20)
 }
 
+fn pids(p: &Plan) -> Vec<u32> {
+    p.victims.iter().map(|v| v.pid).collect()
+}
+
 #[test]
 fn the_root_must_still_own_the_session_when_the_tree_is_read() {
-    let p = plan_while_changing(vec![]).unwrap();
-    assert_eq!(
-        p.victims.iter().map(|v| v.pid).collect::<Vec<_>>(),
-        [20, 21]
-    );
+    // Antes da primeira leitura da arvore e entre as duas.
+    for at in [1, 4] {
+        let p = plan_while_changing(at, vec![]).unwrap();
+        assert_eq!(pids(&p), [20, 21, 22]);
 
-    // O launcher virou gemini: 20 passou a ser o relancamento dele.
-    let e = plan_while_changing(vec![proc_with(19, 1, "node", GEMINI)]).unwrap_err();
+        // O launcher virou gemini: 20 passou a ser o relancamento dele.
+        let e = plan_while_changing(at, vec![proc_with(19, 1, "node", GEMINI)]).unwrap_err();
+        assert!(matches!(e, Refusal::NotASession { pid: 20, .. }), "{e:?}");
+
+        // 20 mudou de pai (o launcher saiu): vale o pai de agora.
+        let e = plan_while_changing(at, vec![proc_with(20, 18, "node", GEMINI)]).unwrap_err();
+        assert!(matches!(e, Refusal::NotASession { pid: 20, .. }), "{e:?}");
+
+        // A raiz ficou ilegivel: nada e planejado.
+        let e = plan_while_changing(at, vec![proc_with(20, 19, "node", "")]).unwrap_err();
+        assert!(matches!(e, Refusal::Unreadable { pid: 20, .. }), "{e:?}");
+
+        // 20 virou um multiplexador, que nunca e alvo.
+        let e = plan_while_changing(at, vec![FakeProcess::new(20, 19, "herdr")]).unwrap_err();
+        assert!(matches!(e, Refusal::Multiplexer { pid: 20, .. }), "{e:?}");
+
+        // O pid 20 agora e de outro processo.
+        let mut reused = proc_with(20, 19, "node", GEMINI);
+        reused.starttime += 1;
+        let e = plan_while_changing(at, vec![reused]).unwrap_err();
+        assert!(matches!(e, Refusal::NotFound { pid: 20 }), "{e:?}");
+    }
+}
+
+#[test]
+fn only_what_both_readings_put_in_the_session_is_planned() {
+    // Dono da sessao so na segunda leitura: antes era relancamento de 19.
+    let launcher = proc_with(19, 1, "node", "node /srv/launcher.js");
+    let e = plan_from(&[proc_with(19, 1, "node", GEMINI)], 4, vec![launcher]).unwrap_err();
     assert!(matches!(e, Refusal::NotASession { pid: 20, .. }), "{e:?}");
 
-    // 20 mudou de pai: vale o pai de agora.
-    let e = plan_while_changing(vec![proc_with(20, 18, "node", GEMINI)]).unwrap_err();
-    assert!(matches!(e, Refusal::NotASession { pid: 20, .. }), "{e:?}");
+    // Na primeira leitura 21 era outra sessao (a quinta de interpretador).
+    let aider = proc_with(21, 20, "python3", "python3 -m aider");
+    let p = plan_from(&[aider], 5, vec![FakeProcess::new(21, 20, "bash")]).unwrap();
+    assert_eq!(pids(&p), [20]);
 
-    // A raiz ficou ilegivel: nada e planejado.
-    let e = plan_while_changing(vec![proc_with(20, 19, "node", "")]).unwrap_err();
-    assert!(matches!(e, Refusal::Unreadable { pid: 20, .. }), "{e:?}");
+    // Um filho fez exec de outro agente: ele e os filhos dele saem.
+    let p = plan_while_changing(4, vec![proc_with(21, 20, "python3", "python3 -m aider")]).unwrap();
+    assert_eq!(pids(&p), [20]);
+    assert!(p.skipped.is_empty(), "{:?}", p.skipped);
 
-    // 20 virou um multiplexador, que nunca e alvo.
-    let e = plan_while_changing(vec![FakeProcess::new(20, 19, "herdr")]).unwrap_err();
-    assert!(matches!(e, Refusal::Multiplexer { pid: 20, .. }), "{e:?}");
+    // Entrou na sessao entre as leituras: so a segunda o viu como membro.
+    let p = plan_while_changing(4, vec![proc_with(19, 21, "bash", "bash")]).unwrap();
+    assert_eq!(pids(&p), [20, 21, 22]);
 
-    // O pid 20 agora e de outro processo.
-    let mut reused = proc_with(20, 19, "node", GEMINI);
+    // Pid reusado dentro da sessao entre as leituras.
+    let mut reused = FakeProcess::new(22, 21, "bash");
     reused.starttime += 1;
-    let e = plan_while_changing(vec![reused]).unwrap_err();
-    assert!(matches!(e, Refusal::NotFound { pid: 20 }), "{e:?}");
+    let p = plan_while_changing(4, vec![reused]).unwrap();
+    assert_eq!(pids(&p), [20, 21]);
+
+    // Um filho que deixou de ser legivel: fica de fora com o motivo.
+    let p = plan_while_changing(4, vec![proc_with(21, 20, "node", "")]).unwrap();
+    assert_eq!(pids(&p), [20]);
+    assert!(
+        matches!(p.skipped[..], [(21, Refusal::Unreadable { .. })]),
+        "{:?}",
+        p.skipped
+    );
 }

@@ -332,8 +332,8 @@ fn exe_basename(root: &ProcRoot, pid: u32) -> Option<String> {
 
 /// Agente do processo pela mesma deteccao do sampler: `comm`, depois `exe` e,
 /// num interpretador, a `cmdline`. `Err` se ela nao pode ser lida: o processo
-/// pode ser um agente. Vazia conta como ilegivel, porque quem esta saindo solta a
-/// memoria antes de entregar os filhos. O zumbi ja os entregou: nao e agente.
+/// pode ser um agente. Vazia conta como ilegivel: quem esta saindo solta a memoria
+/// antes de entregar os filhos.
 fn detect(
     registry: &Registry,
     root: &ProcRoot,
@@ -346,9 +346,6 @@ fn detect(
     let Some(interp) = interpreter(&st.comm) else {
         return Ok(None);
     };
-    if st.state == 'Z' {
-        return Ok(None);
-    }
     let unreadable = |error: String| Refusal::Unreadable { pid: st.pid, error };
     root.read_pid(st.pid, "cmdline", buf)
         .map_err(|e| unreadable(e.to_string()))?;
@@ -386,6 +383,95 @@ fn read_uid(root: &ProcRoot, pid: u32, buf: &mut String) -> Result<u32, Refusal>
             pid,
             error: e.to_string(),
         }),
+    }
+}
+
+/// Uma leitura de todos os processos, com a mesma atribuicao do sampler.
+struct Tree {
+    stats: HashMap<u32, Stat>,
+    /// Agente de cada dono de sessao.
+    roles: HashMap<u32, (String, AgentRole)>,
+    /// pid -> pid do dono da sessao ([`Attribution::owner`]).
+    owner: HashMap<u32, u32>,
+    /// Podem ser agentes, mas nao deu para ler: donos de si mesmos, para que os
+    /// filhos nao entrem na sessao de cima.
+    unknown: HashMap<u32, Refusal>,
+}
+
+impl Tree {
+    fn read(
+        root: &ProcRoot,
+        registry: &Registry,
+        target: u32,
+        buf: &mut String,
+    ) -> Result<Self, Refusal> {
+        let pids = root.pids().map_err(|e| Refusal::Unreadable {
+            pid: target,
+            error: e.to_string(),
+        })?;
+        let mut stats: HashMap<u32, Stat> = HashMap::with_capacity(pids.len());
+        for p in pids {
+            if let Some(st) = read_stat(root, p, buf) {
+                stats.insert(p, st);
+            }
+        }
+        let mut detected: HashMap<u32, Detected> = HashMap::new();
+        let mut unknown: HashMap<u32, Refusal> = HashMap::new();
+        for (&p, st) in &stats {
+            match detect(registry, root, st, buf) {
+                Ok(Some(d)) => {
+                    detected.insert(p, d);
+                }
+                Ok(None) => {}
+                Err(why) => {
+                    unknown.insert(p, why);
+                }
+            }
+        }
+        let parents: HashMap<u32, u32> = stats.iter().map(|(&p, s)| (p, s.ppid)).collect();
+        let mut roles: HashMap<u32, (String, AgentRole)> = HashMap::new();
+        let owner = Attribution::build(&parents, |p| {
+            if unknown.contains_key(&p) {
+                return true;
+            }
+            let Some(d) = detected.get(&p) else {
+                return false;
+            };
+            if d.relaunched_by(detected.get(&parents[&p])) {
+                return false;
+            }
+            roles.insert(p, (d.id.clone(), d.role));
+            true
+        })
+        .owner;
+        Ok(Self {
+            stats,
+            roles,
+            owner,
+            unknown,
+        })
+    }
+
+    /// A raiz da sessao, se `pid` ainda for o mesmo processo e dono dela.
+    fn root(&self, pid: u32, starttime: u64) -> Result<(&Stat, &str, AgentRole), Refusal> {
+        let st = self
+            .stats
+            .get(&pid)
+            .filter(|st| st.starttime == starttime)
+            .ok_or(Refusal::NotFound { pid })?;
+        if let Some(why) = self.unknown.get(&pid) {
+            return Err(why.clone());
+        }
+        let (agent, role) = self.roles.get(&pid).ok_or_else(|| Refusal::NotASession {
+            pid,
+            comm: st.comm.clone(),
+        })?;
+        Ok((st, agent, *role))
+    }
+
+    /// Se o processo de `st` estava na sessao de `session` nesta leitura.
+    fn owns(&self, session: u32, st: &Stat) -> bool {
+        self.owner.get(&st.pid) == Some(&session) && self.stats[&st.pid].starttime == st.starttime
     }
 }
 
@@ -429,65 +515,23 @@ pub fn plan(
         });
     }
 
-    // Sessao: a mesma atribuicao do sampler sobre uma leitura completa.
-    let pids = root.pids().map_err(|e| Refusal::Unreadable {
-        pid,
-        error: e.to_string(),
-    })?;
-    let mut stats: HashMap<u32, Stat> = HashMap::with_capacity(pids.len());
-    for p in pids {
-        if let Some(st) = read_stat(root, p, &mut buf) {
-            stats.insert(p, st);
-        }
+    // Sessao: os processos sao lidos um a um e mudam durante a leitura. Quem
+    // esta na sessao em duas leituras seguidas estava nela entre as duas.
+    let before = Tree::read(root, registry, pid, &mut buf)?;
+    let now = Tree::read(root, registry, pid, &mut buf)?;
+    for tree in [&before, &now] {
+        let (st, agent, role) = tree.root(pid, head.starttime)?;
+        guard.check(st, head_uid, Some((agent, role)))?;
     }
-    // Entre a primeira leitura da raiz e esta ela pode ter saido.
-    if stats.get(&pid).map(|st| st.starttime) != Some(head.starttime) {
-        return Err(Refusal::NotFound { pid });
-    }
-    let parents: HashMap<u32, u32> = stats.iter().map(|(&p, s)| (p, s.ppid)).collect();
-    let mut roles: HashMap<u32, (String, AgentRole)> = HashMap::new();
-    let mut detected: HashMap<u32, Detected> = HashMap::new();
-    let mut unknown: HashMap<u32, Refusal> = HashMap::new();
-    for (&p, st) in &stats {
-        match detect(registry, root, st, &mut buf) {
-            Ok(Some(d)) => {
-                detected.insert(p, d);
-            }
-            Ok(None) => {}
-            Err(why) => {
-                unknown.insert(p, why);
-            }
-        }
-    }
-    if let Some(why) = unknown.remove(&pid) {
-        return Err(why);
-    }
-    let attribution = Attribution::build(&parents, |p| {
-        // Pode ser um agente: os filhos dele nao entram na sessao de cima.
-        if unknown.contains_key(&p) {
-            return true;
-        }
-        let Some(d) = detected.get(&p) else {
-            return false;
-        };
-        if d.relaunched_by(detected.get(&parents[&p])) {
-            return false;
-        }
-        roles.insert(p, (d.id.clone(), d.role));
-        true
-    });
-    // A arvore pode ter mudado desde a primeira leitura da raiz: vale a de agora.
-    let head = &stats[&pid];
-    let Some((agent, role)) = roles.get(&pid) else {
-        return Err(Refusal::NotASession {
-            pid,
-            comm: head.comm.clone(),
-        });
-    };
-    guard.check(head, head_uid, Some((agent, *role)))?;
-    plan.victims.push(victim(root, head, &mut buf));
+    plan.victims.push(victim(root, &now.stats[&pid], &mut buf));
+    let Tree {
+        stats,
+        roles,
+        owner,
+        unknown,
+    } = &now;
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for (&p, &owner) in &attribution.owner {
+    for (&p, &owner) in owner {
         if owner == pid && p != pid {
             children.entry(stats[&p].ppid).or_default().push(p);
         }
@@ -503,6 +547,9 @@ pub fn plan(
             for &child in children.get(&parent).into_iter().flatten() {
                 next.push(child);
                 let st = &stats[&child];
+                if !before.owns(pid, st) {
+                    continue;
+                }
                 let role = roles.get(&child).map(|(a, r)| (a.as_str(), *r));
                 let checked =
                     read_uid(root, child, &mut buf).and_then(|uid| guard.check(st, uid, role));
@@ -516,9 +563,11 @@ pub fn plan(
         }
         frontier = next;
     }
+    // O zumbi tambem e ilegivel, mas nao ha o que sinalizar nele.
     let mut unknown: Vec<(u32, Refusal)> = unknown
-        .into_iter()
-        .filter(|(p, _)| attribution.owner.get(&parents[p]) == Some(&pid))
+        .iter()
+        .filter(|(p, _)| stats[p].state != 'Z' && owner.get(&stats[p].ppid) == Some(&pid))
+        .map(|(&p, why)| (p, why.clone()))
         .collect();
     unknown.sort_unstable_by_key(|(p, _)| *p);
     plan.skipped.extend(unknown);
