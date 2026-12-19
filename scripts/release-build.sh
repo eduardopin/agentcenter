@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds the release tarball: optimised binaries with the build machine's
-# paths remapped away, THIRD_PARTY_LICENSES.html from cargo-about, and a
-# tarball that packs to the same bytes for the same commit.
+# paths remapped away, THIRD_PARTY_LICENSES.html from cargo-about, the data
+# files, man page, installer and integrations, and a tarball that packs to the
+# same bytes for the same commit. Inside, files keep their repository paths, so
+# install.sh and the relative links and commands in the READMEs still work.
 #
 #   bash scripts/release-build.sh                 build + licences + pack
 #   bash scripts/release-build.sh --package-only  pack what is already built
@@ -51,9 +53,21 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/$name"
 cp "$target_dir/release/agentcenter" "$target_dir/release/agentcenter-cli" "$stage/$name/"
 cp "$target_dir/THIRD_PARTY_LICENSES.html" LICENSE NOTICE "$stage/$name/"
+[ ! -f COMMERCIAL_LICENSE.md ] || cp COMMERCIAL_LICENSE.md "$stage/$name/"
+
+# Tracked files only: node_modules, session data or anything else lying in the
+# checkout cannot get in. Tests and their helpers stay in the repository.
+git ls-files -z -- install.sh data man/agentcenter-cli.1 \
+    extensions/pi-control integrations/pi-guarded-compaction tools/slm/train/verify_model.sh \
+    docs/INSTALL_RELEASE.md docs/pi-guarded-compaction.md docs/slm/model.md \
+    ':(exclude)*.test.mjs' ':(exclude)*/test-support.mjs' ':(exclude)*/tests/*' ':(exclude)*.gitignore' \
+    > "$stage/files"
+[ -s "$stage/files" ] || { echo "release: git lists no files to pack" >&2; exit 1; }
+xargs -0 cp --parents -t "$stage/$name" -- < "$stage/files"
 
 mkdir -p "$dist"
-tar --sort=name --owner=0 --group=0 --numeric-owner \
+# --mode: the builder's umask must not reach the archive.
+tar --sort=name --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' \
     --mtime="@$SOURCE_DATE_EPOCH" -C "$stage" -cf - "$name" \
     | gzip -n -9 > "$dist/$name.tar.gz"
 echo "release: $dist/$name.tar.gz"
