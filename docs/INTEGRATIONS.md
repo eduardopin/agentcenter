@@ -5,7 +5,7 @@ The checks on this page ran on 2026-12-19 on one x86_64 Linux machine.
 
 | Integration | What works | Main limit |
 |---|---|---|
-| [Coding agents](#coding-agents) | Ten agents detected, more by process name | Token and context data for Claude Code, Codex and Pi only |
+| [Coding agents](#coding-agents) | Ten agents by process or executable name, more by process name | Token and context data for Claude Code, Codex and Pi only |
 | [Pi extension](#pi-extension) | Handoff and Compact, opt-in | Needs a private Pi 0.87.0 runtime |
 | [Herdr](#herdr) | Pane mapping, focus and confirmed prompts | Refuses a socket directory that others can write to |
 | [Training harness](#training-harness) | JSON frames, a stream and a Unix socket | Metadata only |
@@ -14,7 +14,7 @@ The checks on this page ran on 2026-12-19 on one x86_64 Linux machine.
 
 ## Coding agents
 
-AgentCenter finds these agents by process name, executable or script: Claude
+AgentCenter finds these agents by process or executable name: Claude
 Code, Codex, Pi, Gemini, GitHub Copilot, Kiro, OpenCode, Aider, Goose and
 Cursor Agent. No plugin is needed in the agent.
 
@@ -31,6 +31,9 @@ Limits:
 - Tokens and context come from transcripts, which are read for Claude Code,
   Codex and Pi. Other agents show process data: CPU, memory, swap and disk.
 - An extra agent gets process data only.
+- An agent whose process shows up only as `node` or `python` is not detected
+  yet. The adapters have rules for its command line, but the live sampler does
+  not call them.
 
 ## Pi extension
 
