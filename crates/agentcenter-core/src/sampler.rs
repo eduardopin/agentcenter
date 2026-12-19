@@ -34,6 +34,12 @@
 //! reusado), na varredura completa e todo tick na selecionada; nas demais o
 //! valor fica ate 5 s defasado.
 //!
+//! A `cmdline` de um interpretador (`node`, `python`) que nenhum adapter
+//! reconhece pelo `comm` diz se ele hospeda um agente. O resultado fica guardado
+//! por pid, `starttime` e interpretador. Quem nao e agente tem a `cmdline` lida
+//! mais uma vez, numa varredura completa seguinte: o processo visto entre o fork
+//! e o exec ainda mostra a do pai.
+//!
 //! O `status` (uid, `VmSwap`, ctx switches) e lido na varredura completa, no
 //! processo novo (ou pid reusado) e todo tick na sessao selecionada; nas demais
 //! os valores ficam ate 5 s defasados.
@@ -49,7 +55,7 @@
 //! [`Sampler::spawn`] roda os ticks numa thread e entrega cada [`Frame`] por
 //! `std::sync::mpsc`: a GUI nunca toca `/proc`.
 
-use crate::adapters::{AgentRole, Registry};
+use crate::adapters::{AgentRole, Detected, Interpreter, Registry, interpreter};
 use crate::history::History;
 use crate::machine::read_machine;
 use crate::overlay::transcript::READ_BUDGET;
@@ -182,6 +188,16 @@ struct AgentInfo {
     cwd: Option<String>,
 }
 
+/// O que a `cmdline` de um interpretador disse (ver o topo do modulo).
+#[derive(Debug, Clone)]
+struct Hosted {
+    starttime: u64,
+    interpreter: Interpreter,
+    found: Option<Detected>,
+    /// Nao sera relida: e agente, ou ja foi lida duas vezes.
+    settled: bool,
+}
+
 /// O que vale para todos os processos de um tick.
 #[derive(Debug, Clone, Copy)]
 struct TickCtx {
@@ -216,6 +232,8 @@ pub struct Sampler {
     quiet: HashSet<u32>,
     /// Por pid de agente das sessoes do ultimo tick.
     agents: HashMap<u32, AgentInfo>,
+    /// Por pid dos interpretadores vivos que nenhum `comm` ou `exe` identificou.
+    hosted: HashMap<u32, Hosted>,
     /// Fds abertos de `stat` e `io` dos processos de sessao (ver `procfs::fdcache`).
     fds: FdCache,
     /// Do ultimo tick: processos de varias threads contados pela pre-varredura
@@ -256,6 +274,7 @@ impl Sampler {
             full_scan_at: 0,
             quiet: HashSet::new(),
             agents: HashMap::new(),
+            hosted: HashMap::new(),
             fds: FdCache::default(),
             pre_scan: (0, 0),
         };
@@ -379,17 +398,25 @@ impl Sampler {
         }
         let parents: HashMap<u32, u32> = stats.iter().map(|(&p, s)| (p, s.ppid)).collect();
         let mut agent_of: HashMap<u32, (String, AgentRole)> = HashMap::new();
-        let registry = &self.registry;
-        let attribution = Attribution::build(&parents, |pid| {
-            let comm = stats[&pid].comm.as_str();
-            let mut exe = || exe_basename(root, pid);
-            match registry.detect(comm, &mut exe) {
-                Some(a) => {
-                    agent_of.insert(pid, (a.id().to_string(), a.role()));
-                    true
-                }
-                None => false,
+        let mut detected: HashMap<u32, Detected> = HashMap::new();
+        for (&pid, st) in &stats {
+            if let Some(d) = self.detect(root, pid, st, full) {
+                detected.insert(pid, d);
             }
+        }
+        // Pid reusado antes disso nao engana: o `starttime` faz parte da chave.
+        if full {
+            self.hosted.retain(|pid, _| stats.contains_key(pid));
+        }
+        let attribution = Attribution::build(&parents, |pid| {
+            let Some(d) = detected.get(&pid) else {
+                return false;
+            };
+            if d.relaunched_by(detected.get(&parents[&pid])) {
+                return false;
+            }
+            agent_of.insert(pid, (d.id.clone(), d.role));
+            true
         });
 
         // 2. Intervalo, medido em ticks de CPU da maquina (deterministico em fixture).
@@ -574,6 +601,43 @@ impl Sampler {
             sessions,
             summary,
         })
+    }
+
+    /// Agente do processo: por `comm` ou `exe`; num interpretador, pela
+    /// `cmdline`, com o resultado guardado (ver o topo do modulo).
+    fn detect(&mut self, root: &ProcRoot, pid: u32, st: &Stat, full: bool) -> Option<Detected> {
+        if let Some(a) = self
+            .registry
+            .detect(&st.comm, &mut || exe_basename(root, pid))
+        {
+            return Some(Detected::new(a, false));
+        }
+        let interpreter = interpreter(&st.comm)?;
+        let known = self
+            .hosted
+            .get(&pid)
+            .filter(|h| h.starttime == st.starttime && h.interpreter == interpreter);
+        if let Some(h) = known
+            && (h.settled || !full)
+        {
+            return h.found.clone();
+        }
+        let second = known.is_some();
+        let found = root
+            .read_pid(pid, "cmdline", &mut self.buf)
+            .ok()
+            .and_then(|()| self.registry.detect_hosted(interpreter, &self.buf))
+            .map(|a| Detected::new(a, true));
+        self.hosted.insert(
+            pid,
+            Hosted {
+                starttime: st.starttime,
+                interpreter,
+                settled: second || found.is_some(),
+                found: found.clone(),
+            },
+        );
+        found
     }
 
     /// Varre `task/` dos processos que `read_process` vai varrer neste tick, todos

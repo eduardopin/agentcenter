@@ -333,6 +333,31 @@ pub fn parse_extra_agents(value: &str) -> Vec<ExtraAgent> {
     out
 }
 
+/// Agente reconhecido num processo, ja sem emprestimo do [`Registry`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detected {
+    pub id: String,
+    pub role: AgentRole,
+    /// Reconhecido pela cmdline de um interpretador, nao por `comm` ou `exe`.
+    pub hosted: bool,
+}
+
+impl Detected {
+    pub fn new(adapter: &dyn Adapter, hosted: bool) -> Self {
+        Self {
+            id: adapter.id().to_string(),
+            role: adapter.role(),
+            hosted,
+        }
+    }
+
+    /// Filho direto do mesmo agente, os dois num interpretador: e o agente que
+    /// se relancou (o gemini faz isso) ou um fork dele, nao outra sessao.
+    pub fn relaunched_by(&self, parent: Option<&Detected>) -> bool {
+        self.hosted && parent.is_some_and(|p| p.hosted && p.id == self.id)
+    }
+}
+
 /// Conjunto de adapters consultado pela arvore. O primeiro que casa decide.
 pub struct Registry {
     adapters: Vec<Box<dyn Adapter>>,
@@ -406,8 +431,12 @@ impl Registry {
             return Some(a);
         }
         let interp = interpreter(comm)?;
-        let raw = cmdline()?;
-        let cmd = HostedCmd::parse(interp, &raw);
+        self.detect_hosted(interp, &cmdline()?)
+    }
+
+    /// Agente que o interpretador `interp` executa, pela cmdline bruta `raw`.
+    pub fn detect_hosted(&self, interp: Interpreter, raw: &str) -> Option<&dyn Adapter> {
+        let cmd = HostedCmd::parse(interp, raw);
         self.adapters
             .iter()
             .find(|a| a.matches_hosted(&cmd))

@@ -12,7 +12,7 @@
 //! por `kill(2)` declarado aqui mesmo (a libc ja vem ligada pela std), sem
 //! shell e sem dependencia nova.
 
-use crate::adapters::{AgentRole, Registry};
+use crate::adapters::{AgentRole, Detected, Registry, interpreter};
 use crate::procfs::smaps::parse_smaps_rollup;
 use crate::procfs::stat::{Stat, parse_stat};
 use crate::procfs::status::parse_status;
@@ -330,12 +330,35 @@ fn exe_basename(root: &ProcRoot, pid: u32) -> Option<String> {
     Some(name.trim_end_matches(" (deleted)").to_string())
 }
 
-/// Agente do processo pela mesma deteccao do sampler (`comm`, depois `exe`).
-fn detect(registry: &Registry, root: &ProcRoot, st: &Stat) -> Option<(String, AgentRole)> {
-    let mut exe = || exe_basename(root, st.pid);
+/// Agente do processo pela mesma deteccao do sampler: `comm`, depois `exe` e,
+/// num interpretador, a `cmdline`.
+fn detect(registry: &Registry, root: &ProcRoot, st: &Stat, buf: &mut String) -> Option<Detected> {
+    if let Some(a) = registry.detect(&st.comm, &mut || exe_basename(root, st.pid)) {
+        return Some(Detected::new(a, false));
+    }
+    let interp = interpreter(&st.comm)?;
+    root.read_pid(st.pid, "cmdline", buf).ok()?;
     registry
-        .detect(&st.comm, &mut exe)
-        .map(|a| (a.id().to_string(), a.role()))
+        .detect_hosted(interp, buf)
+        .map(|a| Detected::new(a, true))
+}
+
+/// O mesmo para um processo so, sem a arvore: o relancamento de um agente
+/// ([`Detected::relaunched_by`]) nao e dono de sessao.
+fn session_role(
+    registry: &Registry,
+    root: &ProcRoot,
+    st: &Stat,
+    buf: &mut String,
+) -> Option<(String, AgentRole)> {
+    let found = detect(registry, root, st, buf)?;
+    if found.hosted {
+        let parent = read_stat(root, st.ppid, buf).and_then(|p| detect(registry, root, &p, buf));
+        if found.relaunched_by(parent.as_ref()) {
+            return None;
+        }
+    }
+    Some((found.id, found.role))
 }
 
 fn victim(root: &ProcRoot, st: &Stat, buf: &mut String) -> Victim {
@@ -383,7 +406,7 @@ pub fn plan(
     }
     let mut buf = String::new();
     let head = read_stat(root, pid, &mut buf).ok_or(Refusal::NotFound { pid })?;
-    let head_role = detect(registry, root, &head);
+    let head_role = session_role(registry, root, &head, &mut buf);
     let head_uid = read_uid(root, pid, &mut buf)?;
     guard.check(
         &head,
@@ -421,12 +444,21 @@ pub fn plan(
     stats.insert(pid, head);
     let parents: HashMap<u32, u32> = stats.iter().map(|(&p, s)| (p, s.ppid)).collect();
     let mut roles: HashMap<u32, (String, AgentRole)> = HashMap::new();
-    let attribution = Attribution::build(&parents, |p| match detect(registry, root, &stats[&p]) {
-        Some(r) => {
-            roles.insert(p, r);
-            true
+    let mut detected: HashMap<u32, Detected> = HashMap::new();
+    for (&p, st) in &stats {
+        if let Some(d) = detect(registry, root, st, &mut buf) {
+            detected.insert(p, d);
         }
-        None => false,
+    }
+    let attribution = Attribution::build(&parents, |p| {
+        let Some(d) = detected.get(&p) else {
+            return false;
+        };
+        if d.relaunched_by(detected.get(&parents[&p])) {
+            return false;
+        }
+        roles.insert(p, (d.id.clone(), d.role));
+        true
     });
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for (&p, &owner) in &attribution.owner {
