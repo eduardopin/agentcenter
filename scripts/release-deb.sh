@@ -48,7 +48,7 @@ Upstream-Name: AgentCenter
 Source: https://github.com/eduardopin/agentcenter
 
 Files: *
-Copyright: AgentCenter contributors
+Copyright: 2026 Eduardo José Pin and the AgentCenter contributors
 License: PolyForm-Noncommercial-1.0.0
  See /usr/share/doc/agentcenter/LICENSE, /usr/share/doc/agentcenter/NOTICE,
  and /usr/share/doc/agentcenter/THIRD_PARTY_LICENSES.html for the full
