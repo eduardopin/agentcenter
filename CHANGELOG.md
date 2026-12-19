@@ -47,10 +47,12 @@ pre-alpha.
 
 - The unknown session state is drawn as a ring with a centre dot, so it no longer
   looks like idle by shape; only the colour told them apart before.
-- AgentCenter is now licensed AGPL-3.0-or-later, with section 7 terms in
-  NOTICE (keep the author credit, mark modified versions, no trademark rights)
-  and TRADEMARKS.md for the name, app id and icon. Revisions before 2026-11-11
-  keep their MIT (and earlier MIT OR Apache-2.0) grants.
+- AgentCenter is now source-available under the PolyForm Noncommercial License
+  1.0.0: free for noncommercial use, with commercial use only under a written
+  license (COMMERCIAL_LICENSE.md). Outside contributions need the agreement in
+  CLA.md. TRADEMARKS.md covers the name, app id and icon. Revisions already
+  published keep their license: AGPL-3.0-or-later from 2026-11-11 until this
+  change, and MIT (earlier MIT OR Apache-2.0) before that.
 
 - The interface was redesigned: the dashboard, machine header and counter
   filter are gone, the session list sits on the left and the maps take the

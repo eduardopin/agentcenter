@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/eduardopin/agentcenter/actions/workflows/ci.yml"><img src="https://github.com/eduardopin/agentcenter/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-146c5b" alt="License: AGPL-3.0-or-later"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-146c5b" alt="License: PolyForm Noncommercial 1.0.0"></a>
   <a href="docs/KNOWN_LIMITATIONS.md"><img src="https://img.shields.io/badge/status-pre--alpha-b36b00" alt="Status: pre-alpha"></a>
 </p>
 
@@ -193,20 +193,23 @@ how to add an adapter or an overlay, and the privacy rules.
 
 ## License
 
-AgentCenter is free software under the [GNU Affero General Public License
-v3.0 or later](LICENSE) (SPDX: `AGPL-3.0-or-later`). You may use, study,
-change and share it. If you distribute a modified version, or run one for
-users over a network, you must publish its source under the same license and
-keep the author attribution described in [NOTICE](NOTICE).
+AgentCenter is source-available and free for noncommercial use under the
+[PolyForm Noncommercial License 1.0.0](LICENSE)
+(SPDX: `PolyForm-Noncommercial-1.0.0`). You may use, study, change and share it
+for noncommercial purposes. If you share it, pass on the license terms and the
+"Required Notice:" lines in [NOTICE](NOTICE).
 
-The license grants no trademark rights: a fork may not use the name
-AgentCenter or its icon as its own mark. It ships under another name and icon
-and says it is derived from AgentCenter. See
-[TRADEMARKS.md](TRADEMARKS.md).
+Commercial use, including use inside a for-profit company, needs a written
+license from Eduardo José Pin. See
+[COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md).
 
-Contributions are accepted under the same license. Third-party code retains
-its own notices and license; see [NOTICE](NOTICE) and the Pi integration's
-[license](integrations/pi-guarded-compaction/LICENSE.pi).
+The license grants no trademark rights: a fork ships under another name and
+icon. See [TRADEMARKS.md](TRADEMARKS.md).
 
-Revisions published before 2026-11-11 were offered under `MIT` (and earlier
-`MIT OR Apache-2.0`); those grants are unchanged for those revisions.
+Outside contributions need the [Contributor License Agreement](CLA.md).
+Third-party code retains its own notices and license; see [NOTICE](NOTICE) and
+the Pi integration's [license](integrations/pi-guarded-compaction/LICENSE.pi).
+
+Revisions already published keep the license they were published under:
+`AGPL-3.0-or-later` from 2026-11-11 until this license was introduced, and
+`MIT` (earlier `MIT OR Apache-2.0`) before that.

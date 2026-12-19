@@ -159,6 +159,17 @@ pub fn install(app: &adw::Application, prefs: &Prefs, capturing: bool) {
     app.add_action(&about);
 }
 
+/// The licence shown in About, as Pango markup: a summary, then the LICENSE file.
+fn license_markup() -> String {
+    format!(
+        "Source-available and free for noncommercial use ({}).\n\
+         Commercial use needs a written license from Eduardo José Pin:\n\
+         https://github.com/eduardopin/agentcenter/blob/main/COMMERCIAL_LICENSE.md\n\n{}",
+        env!("CARGO_PKG_LICENSE"),
+        glib::markup_escape_text(include_str!("../../../LICENSE"))
+    )
+}
+
 /// The About dialog: name, version, build date, author, licence, website.
 pub fn about_dialog() -> adw::AboutDialog {
     let epoch = env!("AGENTCENTER_BUILD_EPOCH").parse().unwrap_or(0);
@@ -176,7 +187,8 @@ pub fn about_dialog() -> adw::AboutDialog {
         .developer_name("Eduardo Pin")
         .developers(["Eduardo Pin"])
         .copyright("© 2026 Eduardo José Pin and the AgentCenter contributors")
-        .license_type(gtk::License::Agpl30)
+        .license_type(gtk::License::Custom)
+        .license(license_markup())
         .website("https://github.com/eduardopin/agentcenter")
         .issue_url("https://github.com/eduardopin/agentcenter/issues")
         .build()
@@ -307,7 +319,20 @@ mod tests {
             assert_eq!(d.application_name(), "AgentCenter");
             assert_eq!(d.developer_name(), "Eduardo Pin");
             assert!(d.version().starts_with(env!("CARGO_PKG_VERSION")));
-            assert_eq!(d.license_type(), gtk::License::Agpl30);
+            assert_eq!(d.license_type(), gtk::License::Custom);
+            assert_eq!(env!("CARGO_PKG_LICENSE"), "PolyForm-Noncommercial-1.0.0");
+            // The dialog reads the licence as Pango markup: broken markup shows nothing.
+            let (_, shown, _) = gtk::pango::parse_markup(&d.license(), '\0')
+                .expect("the licence text is valid Pango markup");
+            assert!(shown.contains("PolyForm-Noncommercial-1.0.0"), "{shown}");
+            assert!(
+                shown.contains("Commercial use needs a written license"),
+                "{shown}"
+            );
+            assert!(
+                shown.contains(include_str!("../../../LICENSE").trim_end()),
+                "the whole LICENSE file is shown: {shown}"
+            );
             let date = build_date(env!("AGENTCENTER_BUILD_EPOCH").parse().unwrap());
             assert!(
                 d.release_notes_version().contains(&date) || d.comments().contains(&date),

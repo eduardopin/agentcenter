@@ -1,31 +1,33 @@
 AgentCenter
-Copyright (c) 2026 Eduardo José Pin e contribuidores do AgentCenter
 
-This program is free software: you can redistribute it and/or modify it
-under the terms of the GNU Affero General Public License as published by the
-Free Software Foundation, either version 3 of the License, or (at your
-option) any later version (LICENSE; SPDX: AGPL-3.0-or-later). It is
-distributed WITHOUT ANY WARRANTY; see the license for details.
+Required Notice: Copyright (c) 2026 Eduardo José Pin and the AgentCenter contributors
+Required Notice: Based on AgentCenter by Eduardo José Pin - https://github.com/eduardopin/agentcenter
+Required Notice: Commercial use needs a written license from Eduardo José Pin - https://github.com/eduardopin/agentcenter/blob/main/COMMERCIAL_LICENSE.md
 
-Additional terms under section 7 of the GNU AGPL
-------------------------------------------------
+AgentCenter is source-available and free for noncommercial use under the
+PolyForm Noncommercial License 1.0.0 (LICENSE;
+SPDX: PolyForm-Noncommercial-1.0.0). It comes without any warranty; see the
+license for details.
 
-(b) Author attribution. Any copy must preserve this NOTICE file. A modified
-    version or a work based on AgentCenter must also show, in its About
-    dialog or equivalent "Appropriate Legal Notices", the line:
-    "Based on AgentCenter by Eduardo José Pin -
-    https://github.com/eduardopin/agentcenter".
+The license requires anyone who passes on a copy of any part of AgentCenter,
+modified or not, to pass on the license terms or their URL and the
+"Required Notice:" lines above.
 
-(c) Origin of modified versions. A modified version must be marked as
-    changed and must not be presented as the original AgentCenter.
+Commercial use is not covered; see COMMERCIAL_LICENSE.md. No rights are granted
+to use the name "AgentCenter", the application id
+io.github.eduardopin.AgentCenter or the AgentCenter icon to identify a modified
+version or a work based on it; see TRADEMARKS.md.
 
-(e) Trademarks. No rights are granted to use the name "AgentCenter", the
-    application id io.github.eduardopin.AgentCenter or the AgentCenter icon
-    to identify a modified version or a work based on it. See TRADEMARKS.md.
+Earlier revisions
+-----------------
 
-Revisions published before 2026-11-11 were offered under the MIT license
-(and earlier MIT OR Apache-2.0); those grants are unchanged for those
-revisions.
+Revisions already published keep the license they were published under, and
+nothing here withdraws those grants:
+
+- before 2026-11-11: MIT (and earlier MIT OR Apache-2.0);
+- from 2026-11-11 until the commit that introduced the PolyForm Noncommercial
+  license: AGPL-3.0-or-later, with the section 7 terms in the NOTICE file of
+  those revisions.
 
 Third-party notices and licenses remain applicable to their respective code.
 
