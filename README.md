@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="https://eduardopin.github.io/agentcenter/">Website</a> ·
+  <a href="docs/HOW_IT_WORKS.md">How it works</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
   <a href="docs/CLI.md">CLI reference</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
@@ -37,9 +38,13 @@
 
 <p align="center"><sub>The same page at 360 × 640, the phone size the layout tests open the window at.</sub></p>
 
-AgentCenter is a Linux resource monitor that groups each AI coding session with
-every process it starts, then shows CPU, memory, swap, disk and I/O stall per
-session, in a GTK4 app and a headless CLI.
+Your agent says it is "running tests". Behind that line there may be forty
+processes: MCP servers, shells, a build, a test runner. `top` shows forty rows
+and no owner. AgentCenter shows **one row per AI session**, with everything it
+started added up: CPU, memory, swap, disk and I/O stall.
+
+It is a Linux app (Rust, GTK4 and libadwaita) with a headless CLI. Monitoring is
+local and read-only.
 
 ## Quick install
 
@@ -49,48 +54,59 @@ cd agentcenter
 bash install.sh
 ```
 
-Linux only. This builds and installs the GTK desktop app and headless CLI for
-your user. See [install details](#install-details) for dependencies, paths, and
-uninstall options.
+This builds the desktop app and the CLI and installs them for your user. See
+[install details](#install-details) for dependencies, paths and uninstall.
 
-> **Pre-alpha: the D-state gate passes with almost no headroom, and the last GUI
-> validation failed.** In CI on commit 014a336 the 500-process D-state fixture
-> measured a 4.727 ms median against a budget below 5 ms (1.06x headroom). The
-> last recorded GUI validation measured a 456.4 ms first frame against 300 ms
-> and 12.198% of one core against 2%. Session actions still have incomplete
-> acceptance evidence.
-> Read the [known limitations](docs/KNOWN_LIMITATIONS.md) before relying on
-> AgentCenter.
+There is no published release yet. The first one will carry a tarball and a
+`.deb` with the app, the CLI and the Pi integrations;
+[docs/INSTALL_RELEASE.md](docs/INSTALL_RELEASE.md) covers checking and
+installing them.
 
-**Help wanted:** adapters for more agents, tests, accessibility evidence and
-the performance gates that pass with almost no headroom. Build and run the full gate:
+> **Pre-alpha.** The last recorded GUI validation missed two budgets: 456.4 ms
+> to the first frame against 300 ms, and 12.198% of one core against 2%. The
+> 500-process tick passed in CI on commit 014a336 with almost no headroom
+> (4.727 ms against 5 ms), and session actions still lack part of their
+> acceptance evidence. Read the [known limitations](docs/KNOWN_LIMITATIONS.md)
+> before relying on it.
 
-```sh
-git clone https://github.com/eduardopin/agentcenter.git && cd agentcenter
-cargo build --release -p agentcenter -p agentcenter-cli
-bash scripts/ci.sh
-```
+## Why it is different
 
-Then follow [Your first contribution](CONTRIBUTING.md#your-first-contribution),
-browse [good first issues](https://github.com/eduardopin/agentcenter/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22)
-or ask in [Discussions](https://github.com/eduardopin/agentcenter/discussions).
+System monitors were designed when one program was one process. Coding agents
+broke that: the thing you started, pay for and can stop is a *session*, and no
+process list has a row for it. AgentCenter makes the session the unit.
 
-## What it measures
+- **The whole tree has an owner.** Every process counts towards its nearest
+  agent ancestor, so a runaway build points back to the session that started it.
+- **Memory is added up honestly.** It sums PSS and swap, not RSS, so shared
+  pages are not counted once per process.
+- **Machine cost and token cost sit side by side.** Context used, token spend
+  and repeated tool calls come from the session files agents already write.
+- **It ends in a decision.** Which session to compact, hand off, suspend or
+  end, from fixed rules you can read.
+- **Your content stays out of it.** Transcript readers keep metadata and
+  hashes. Tool arguments are hashed and discarded.
 
-AgentCenter shows what each Claude Code, Codex, pi, Copilot, Kiro, Gemini,
-OpenCode, Aider, Goose, or Cursor Agent session costs your machine: CPU, memory
-(PSS + swap), disk throughput and I/O stall, per session and per child process
-(MCP servers, shells, builds), live, with a GTK4 + libadwaita interface. Its
-performance budgets are targets, not guarantees for the current build.
+**[How it works](docs/HOW_IT_WORKS.md)** follows one sample from `/proc` to the
+screen. The [threat model](docs/THREAT_MODEL.md) lists what is read and what can
+leave the machine.
 
-The desktop app is `agentcenter`; `agentcenter-cli` is the headless front end.
-Resource sampling is local and read-only. Transcript overlays retain metadata
-and hashes: tool-call arguments are normalized, hashed, and immediately
-discarded. Handoff is a separate opt-in action that can send bounded projected
-session text to the provider selected in Pi. See the
-[architecture](docs/ARCHITECTURE.md#decisions) and
-[known limitations](docs/KNOWN_LIMITATIONS.md#session-actions) for the privacy
-boundary.
+## What you get
+
+| | |
+|---|---|
+| **Sessions page** | ranked by CPU, memory or token spend, with a token map and a memory map |
+| **Session detail** | ten-minute timelines, process bars, context, tool calls, live subagents |
+| **Reclaim** | idle sessions by memory and swap; you pick what to end |
+| **`agentcenter-cli`** | `snapshot`, `cockpit`, `insights`, `watch`, `signal`, `reclaim`, `slm`, `training`, `harness` |
+| **JSON everywhere it matters** | `snapshot`, `insights` and `watch` print JSON for scripts and orchestrators |
+
+Adapters cover Claude Code, Codex, pi, Copilot, Kiro, Gemini, OpenCode, Aider,
+Goose and Cursor Agent, matched by process and executable name. An agent that
+shows up only as `node` or `python` is not detected yet.
+
+Handoff and Compact are separate, opt-in actions. Handoff can send bounded
+session text to the provider that session uses; see
+[session actions](docs/KNOWN_LIMITATIONS.md#session-actions).
 
 ## Supported platforms
 
@@ -173,23 +189,54 @@ next boot:
 sudo sysctl kernel.task_delayacct=1
 ```
 
-## Insights
+## Insights, with or without a model
 
 ```sh
-agentcenter-cli insights                          # findings and a briefing from fixed rules
+agentcenter-cli insights                               # findings from fixed rules
 agentcenter-cli insights --json
 agentcenter-cli insights --llm http://127.0.0.1:8080   # a local model words the briefing
 ```
 
-`insights` lists up to four findings, most urgent first, under a two-sentence briefing. By default the briefing
-is the rule text and nothing leaves the process. With `--llm` (or `AGENTCENTER_LLM`) a model on loopback words
-it, and its answer is checked before it is shown. Only loopback addresses are accepted. See
-[docs/slm/briefing.md](docs/slm/briefing.md).
+`insights` lists up to four findings, most urgent first. Without `--llm` or
+`AGENTCENTER_LLM` it makes no network call. With either, a model on your own
+machine rewords the briefing and its answer is checked before it is shown. Only
+loopback addresses are accepted. See [docs/slm/briefing.md](docs/slm/briefing.md).
 
-## Contributing
+**Recommended engine: [WarpGrid](https://github.com/cglab-public/warpgrid) by
+CG/lab** (Apache-2.0), an inference engine in bare-metal C++20. All credit for
+it goes to CG/lab: AgentCenter is a separate project, contains no WarpGrid code
+and talks to it over its OpenAI-compatible API. Health checks and chat were
+tested with its v0.9.3 CPU build. Both small models we tried wrote briefings
+that failed the check, so AgentCenter showed its rule text instead. What works
+and what does not, per engine, is in [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 
-See [CONTRIBUTING.md](CONTRIBUTING.md): build and tests, `scripts/ci.sh`,
-how to add an adapter or an overlay, and the privacy rules.
+## Star it, break it, build it
+
+If you run more than one coding agent at a time, this is being built for you.
+
+- **Star the repository** so other people running agents on Linux can find it.
+- **Try it and report** what your machine shows: distro, kernel, agent versions.
+  Leave out transcripts, credentials and private paths.
+- **Build a piece of it.** An adapter for a new agent is one file and one test
+  fixture. Accessibility evidence, procfs edge cases and the performance budgets
+  need hands too.
+
+```sh
+cargo build --release -p agentcenter -p agentcenter-cli
+bash scripts/ci.sh
+```
+
+Start with [Your first contribution](CONTRIBUTING.md#your-first-contribution),
+look at the [task ideas](docs/community/GOOD_FIRST_ISSUES.md) or ask in
+[Discussions](https://github.com/eduardopin/agentcenter/discussions).
+
+## Credits
+
+[agtop](https://github.com/MBrassey/agtop) was prior art for agent detection.
+[Mission Center](https://gitlab.com/mission-center-devs/mission-center),
+[Resources](https://github.com/nokyan/resources) and
+[Stacer](https://github.com/oguzhaninan/Stacer) set the performance baseline.
+None of their code is copied here; [NOTICE](NOTICE) has the details.
 
 ## License
 
