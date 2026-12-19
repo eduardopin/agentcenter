@@ -2,7 +2,7 @@
 
 This page covers releases that carry the integrations. If the
 [releases page](https://github.com/eduardopin/agentcenter/releases) is empty,
-none is published yet: [build from source](../README.md#quick-install). A
+none is published yet: [build from source](https://github.com/eduardopin/agentcenter#quick-install). A
 release has three files:
 
 | File | What it is |

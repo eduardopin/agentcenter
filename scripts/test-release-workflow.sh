@@ -160,6 +160,8 @@ dpkg-deb -f "$deb" Depends | grep -q 'libgtk-4-1' || fail ".deb does not depend 
 dpkg-deb -f "$deb" Depends | grep -q 'libgtk-4-1 (>= 4.22)' || fail ".deb lacks the libgtk-4-1 (>= 4.22) bound"
 dpkg-deb -f "$deb" Depends | grep -q 'libadwaita-1-0 (>= 1.9)' || fail ".deb lacks the libadwaita-1-0 (>= 1.9) bound"
 dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/share/doc/agentcenter/copyright \
+    | grep -q '^Copyright: .*Eduardo José Pin' || fail ".deb copyright does not name the copyright holder"
+dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/share/doc/agentcenter/copyright \
     | grep -qx 'License: PolyForm-Noncommercial-1.0.0' || fail ".deb copyright does not name PolyForm-Noncommercial-1.0.0"
 mkdir "$work/debx"
 dpkg-deb -x "$deb" "$work/debx"
