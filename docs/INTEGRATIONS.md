@@ -32,8 +32,8 @@ Limits:
   Codex and Pi. Other agents show process data: CPU, memory, swap and disk.
 - An extra agent gets process data only.
 - An agent whose process shows up only as `node` or `python` is not detected
-  yet, which is how Gemini CLI and Cursor Agent usually run. The adapters have rules for its command line, but the live sampler does
-  not call them.
+  yet, which is how Gemini CLI and Cursor Agent usually run. The adapters have
+  rules for its command line, but the live sampler does not call them.
 
 ## Pi extension
 
