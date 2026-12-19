@@ -8,6 +8,9 @@
 #   bash install.sh --no-build           # usa o que ja esta em target/release
 #   bash install.sh --uninstall          # remove exatamente o que instalou
 #
+# No tarball do release (binarios ao lado deste script, sem Cargo.toml) nada e
+# compilado: instala os binarios que vieram nele.
+#
 # Idempotente: rodar de novo sobrescreve os mesmos arquivos e o manifesto sai
 # igual. O manifesto ($PREFIX/share/agentcenter/installed.txt) lista cada
 # arquivo instalado (`file <caminho>`) e cada diretorio que o instalador criou
@@ -32,6 +35,7 @@ Usage: bash install.sh [--prefix DIR] [--deps] [--no-build] [--uninstall]
 
 Builds AgentCenter (GUI and CLI) in release mode and installs it with a menu
 entry, icon and settings schema. Run it again to update; it is idempotent.
+From an unpacked release tarball it installs the bundled binaries, no build.
 
   --prefix DIR   install under DIR instead of ~/.local
   --deps         install missing build libraries with sudo apt-get
@@ -278,6 +282,11 @@ check_build_deps() {
 
 target_dir=${CARGO_TARGET_DIR:-$repo/target}
 [[ $target_dir == /* ]] || target_dir="$repo/$target_dir"
+bin_src="$target_dir/release"
+if [[ ! -e Cargo.toml && -f agentcenter && -f agentcenter-cli ]]; then
+    build=0
+    bin_src="$repo"
+fi
 
 if ((build)); then
     check_build_deps
@@ -286,7 +295,7 @@ if ((build)); then
 fi
 
 for b in "${BINS[@]}"; do
-    [[ -x $target_dir/release/$b ]] || die "$target_dir/release/$b not found (run without --no-build)"
+    [[ -x $bin_src/$b ]] || die "$bin_src/$b not found (run without --no-build)"
 done
 
 # --- instalacao -----------------------------------------------------------------
@@ -348,7 +357,7 @@ desktop_entry() {
 mkdir -p -- "$prefix"
 
 for b in "${BINS[@]}"; do
-    put "$bindir/$b" 755 <"$target_dir/release/$b"
+    put "$bindir/$b" 755 <"$bin_src/$b"
 done
 
 # Exec e TryExec em caminho absoluto: o menu acha a app mesmo com o bin/ do
