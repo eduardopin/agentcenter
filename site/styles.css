@@ -1171,11 +1171,19 @@ pre {
   }
 }
 
-@media (max-width: 350px) {
+@media (max-width: 420px) {
   .stage th,
   .stage td,
   .stage thead th {
     padding-left: 3px;
-    font-size: 0.8rem;
+    font-size: 0.82rem;
+  }
+}
+
+@media (max-width: 350px) {
+  .stage th,
+  .stage td,
+  .stage thead th {
+    font-size: 0.75rem;
   }
 }
