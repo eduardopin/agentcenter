@@ -1,0 +1,45 @@
+name: Commercial license request
+description: Ask for a written license to use AgentCenter commercially.
+title: "Commercial license: "
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        AgentCenter is free for noncommercial use only. See [COMMERCIAL_LICENSE.md](https://github.com/eduardopin/agentcenter/blob/main/COMMERCIAL_LICENSE.md).
+        This issue is public. Leave out prices, contracts, personal data and anything confidential.
+  - type: input
+    id: organization
+    attributes:
+      label: Organization
+      description: Who the license would be for.
+    validations:
+      required: true
+  - type: dropdown
+    id: use
+    attributes:
+      label: Intended use
+      multiple: true
+      options:
+        - Internal use in a company
+        - Paid work for clients
+        - Part of a product we sell
+        - Hosted or managed service
+        - Buying the project or its commercial rights
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What you want to do, and roughly how many people or machines.
+    validations:
+      required: true
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Before you send
+      options:
+        - label: I understand that this request is not a license, and that commercial use starts only after a signed agreement.
+          required: true
