@@ -331,22 +331,31 @@ fn exe_basename(root: &ProcRoot, pid: u32) -> Option<String> {
 }
 
 /// Agente do processo pela mesma deteccao do sampler: `comm`, depois `exe` e,
-/// num interpretador, a `cmdline`. `Err` se ela nao pode ser lida: o processo
-/// pode ser um agente. Vazia conta como ilegivel: quem esta saindo solta a memoria
-/// antes de entregar os filhos.
+/// num interpretador, a `cmdline`. `Err` se o `exe` ou a `cmdline` que decidiria
+/// nao pode ser lido: o processo pode ser um agente. `cmdline` vazia conta como
+/// ilegivel: quem esta saindo solta a memoria antes de entregar os filhos.
 fn detect(
     registry: &Registry,
     root: &ProcRoot,
     st: &Stat,
     buf: &mut String,
 ) -> Result<Option<Detected>, Refusal> {
-    if let Some(a) = registry.detect(&st.comm, &mut || exe_basename(root, st.pid)) {
+    let unreadable = |error: String| Refusal::Unreadable { pid: st.pid, error };
+    let mut exe_failed = false;
+    let mut exe = || {
+        let name = exe_basename(root, st.pid);
+        exe_failed |= name.is_none();
+        name
+    };
+    if let Some(a) = registry.detect(&st.comm, &mut exe) {
         return Ok(Some(Detected::new(a, false)));
+    }
+    if exe_failed {
+        return Err(unreadable("no executable path".to_string()));
     }
     let Some(interp) = interpreter(&st.comm) else {
         return Ok(None);
     };
-    let unreadable = |error: String| Refusal::Unreadable { pid: st.pid, error };
     root.read_pid(st.pid, "cmdline", buf)
         .map_err(|e| unreadable(e.to_string()))?;
     if buf.trim_end_matches('\0').is_empty() {

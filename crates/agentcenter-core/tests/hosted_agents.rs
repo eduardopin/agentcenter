@@ -378,6 +378,31 @@ fn a_process_that_cannot_be_identified_shields_its_children() {
     }
 }
 
+#[test]
+fn an_agent_whose_executable_cannot_be_read_shields_its_children() {
+    let dir = TempDir::new("ac-hosted-exe").unwrap();
+    let mut other = FakeProcess::new(30, 10, "codex-helper");
+    other.exe = Some("/opt/tools/codex-helper".into());
+    let fp = fixture(
+        &dir,
+        &[
+            FakeProcess::new(10, 1, "claude"),
+            // So o `exe` diria que e o codex, e ele ja nao pode ser lido.
+            FakeProcess::new(20, 10, "codex-tui"),
+            FakeProcess::new(21, 20, "bash"),
+            // Aqui o `exe` foi lido e diz que nao e.
+            other,
+        ],
+    );
+    let p = stop(&fp.proc_root(), &Registry::default(), 10).unwrap();
+    assert_eq!(pids(&p), [10, 30]);
+    assert!(
+        matches!(p.skipped[..], [(20, Refusal::Unreadable { pid: 20, .. })]),
+        "{:?}",
+        p.skipped
+    );
+}
+
 /// Nao reconhece nada; na leitura de interpretador de numero `at`, muda o
 /// `/proc` falso. Simula o que acontece entre duas leituras do plano.
 struct ChangeAt<F> {
