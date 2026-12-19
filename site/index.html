@@ -174,7 +174,7 @@
             <h2 id="how-title">How a pile of PIDs becomes a session</h2>
             <ol class="steps">
               <li><strong>Read the kernel.</strong> Once a second, AgentCenter reads <code>/proc</code> with its own reader. Quiet sessions are read less often, to keep the monitor itself cheap.</li>
-              <li><strong>Find the agents.</strong> Small adapters recognize each agent by its process name, executable or script.</li>
+              <li><strong>Find the agents.</strong> Small adapters recognize each agent by its process or executable name.</li>
               <li><strong>Give every child an owner.</strong> Each process goes to its nearest agent ancestor. An agent started by another agent becomes a session of its own.</li>
               <li><strong>Add what the agent knows.</strong> Model, context and tool counts come from local session files and transcripts, as metadata only.</li>
               <li><strong>Publish one snapshot.</strong> The desktop app and the command line use the same core.</li>
@@ -230,7 +230,7 @@
           <dl class="answers">
             <div>
               <dt>An agent that is not listed</dt>
-              <dd>Name its process in <code>AGENTCENTER_EXTRA_AGENTS</code> and it is grouped the same way.</dd>
+              <dd>Name its process in <code>AGENTCENTER_EXTRA_AGENTS</code> and it is grouped the same way. An agent that shows up only as <code>node</code> or <code>python</code> is not detected yet.</dd>
             </div>
             <div>
               <dt>herdr</dt>
@@ -248,7 +248,15 @@
         </div>
       </section>
 
-      <section id="warpgrid" hidden><!-- FACT-PENDING: warpgrid --></section>
+      <section class="license" id="warpgrid" aria-labelledby="warpgrid-title">
+        <div class="shell split">
+          <h2 id="warpgrid-title">Bring your own model. We recommend WarpGrid.</h2>
+          <div class="prose">
+            <p><a href="https://github.com/cglab-public/warpgrid">WarpGrid</a> is an inference engine in bare-metal C++20 by <strong>CG/lab</strong>, under Apache-2.0, and all credit for it is theirs. AgentCenter is a separate project with no WarpGrid code in it. The two talk over HTTP on your own machine.</p>
+            <p>Health checks and chat work with the WarpGrid v0.9.3 CPU build. AgentCenter checks every briefing a model writes and falls back to its own rules when one fails, as it did with both small models we tried. <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/INTEGRATIONS.md">See what works, engine by engine</a>.</p>
+          </div>
+        </div>
+      </section>
 
       <section class="install" id="install" aria-labelledby="install-title">
         <div class="shell">
@@ -266,6 +274,7 @@ bash install.sh</code></pre>
               </div>
               <p>The installer builds the app and the command line, and puts them under <code>~/.local</code> with a desktop entry and icon. <code>bash install.sh --uninstall</code> removes them.</p>
               <p>You need Rust 1.99, a C linker, <code>pkg-config</code>, GTK 4.20 and libadwaita 1.8, or newer. On Debian and Ubuntu, <code>bash install.sh --deps</code> installs missing build libraries with <code>sudo</code>.</p>
+              <p>No release is published yet. The first will carry a tarball and a <code>.deb</code> with the app, the command line and the Pi integrations.</p>
             </div>
             <table class="distros">
               <caption>Where the desktop app builds</caption>
@@ -302,8 +311,6 @@ agentcenter-cli insights          # findings, from fixed rules</code></pre>
           </div>
         </div>
       </section>
-
-      <section id="release" hidden><!-- FACT-PENDING: release --></section>
 
       <section class="limits" id="limits" aria-labelledby="limits-title">
         <div class="shell">
