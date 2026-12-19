@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>AgentCenter — what each AI coding session costs your Linux machine</title>
+    <title>AgentCenter: what each AI coding session costs your Linux machine</title>
     <meta name="description" content="A Linux resource monitor, written in Rust, that groups each AI coding session with every process it starts. Pre-alpha; contributors welcome.">
     <meta name="theme-color" content="#15161c" media="(prefers-color-scheme: dark)">
     <meta name="theme-color" content="#eef0f4" media="(prefers-color-scheme: light)">
@@ -19,7 +19,7 @@
     <meta property="og:image" content="https://eduardopin.github.io/agentcenter/og.png">
     <meta property="og:image:width" content="1280">
     <meta property="og:image:height" content="640">
-    <meta property="og:image:alt" content="AgentCenter: know what every coding agent costs your machine. Linux, GTK4 and a headless CLI, pre-alpha.">
+    <meta property="og:image:alt" content="AgentCenter: know what every coding agent costs your machine. Beside it, 162 processes drawn as cells in 16 rows, one row per session or multiplexer.">
 
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Know what every coding agent costs your machine.">
@@ -126,7 +126,7 @@
                   <tr class="mux"><th scope="row">herdr</th><td class="pid">16450</td><td>1</td><td class="run-col"><span class="run" style="--n:1"></span></td><td>1.1%</td><td>6.4M</td><td>704K</td><td>0%</td></tr>
                 </tbody>
                 <tfoot>
-                  <tr><th scope="row" colspan="2" class="rest-name">Everything else</th><td>518</td><td colspan="5" class="rest-cell"><span class="rest"></span></td></tr>
+                  <tr><th scope="row">Everything else</th><td class="pid"></td><td>518</td><td colspan="5" class="rest-cell"><span class="rest"></span></td></tr>
                 </tfoot>
               </table>
             </div>
@@ -208,7 +208,7 @@
         </div>
         <div class="shell privacy">
           <h3>It watches your machine, not your work.</h3>
-          <p>Monitoring is local and read-only, and the default path opens no network connection. Tool-call arguments are hashed to spot loops, then dropped. The exception is Handoff, an opt-in action that sends bounded session text to the provider you selected in Pi, after you consent. <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/THREAT_MODEL.md">Read the threat model</a>.</p>
+          <p>Monitoring is local and read-only, and the default path opens no network connection. Tool-call arguments are hashed to spot loops, then dropped. Two opt-in features can read more. Handoff sends bounded session text to the provider you selected in Pi, after you consent. Pane reading shows the last lines of a terminal pane to a model on your own machine, and is off until you enable it. <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/THREAT_MODEL.md">Read the threat model</a>.</p>
         </div>
       </section>
 
@@ -327,7 +327,7 @@ agentcenter-cli insights          # findings, from fixed rules</code></pre>
 
       <section class="license" aria-labelledby="license-title">
         <div class="shell split">
-          <h2 id="license-title">Source-available, free for noncommercial use</h2>
+          <h2 id="license-title"><span class="keep">Source-available,</span> free for noncommercial use</h2>
           <div class="prose">
             <p>Under the <a href="https://github.com/eduardopin/agentcenter/blob/main/LICENSE">PolyForm Noncommercial License 1.0.0</a> you may use, study, change and share AgentCenter for noncommercial purposes. Commercial use needs <a href="https://github.com/eduardopin/agentcenter/blob/main/COMMERCIAL_LICENSE.md">a separate written license</a>.</p>
           </div>

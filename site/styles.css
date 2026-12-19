@@ -211,6 +211,10 @@ pre {
   font-weight: 700;
 }
 
+.keep {
+  white-space: nowrap;
+}
+
 .split {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -623,14 +627,22 @@ pre {
 }
 
 .tree ul ul {
-  margin-left: 7px;
-  padding-left: 22px;
+  margin: 7px 0 -7px -19px;
 }
 
 .tree li {
   --line: var(--brand);
   position: relative;
   padding: 7px 0 7px 26px;
+}
+
+.tree li li {
+  padding-left: 49px;
+}
+
+/* The trunk runs past a process only when a sibling follows it. */
+.tree li li:not(:last-child) {
+  background: linear-gradient(var(--border-strong), var(--border-strong)) 0 0 / 1px 100% no-repeat;
 }
 
 .tree li.next {
@@ -648,23 +660,18 @@ pre {
   content: "";
 }
 
-.tree ul ul li::after {
-  position: absolute;
-  top: -8px;
-  left: -23px;
-  width: 17px;
-  height: 29px;
-  border: solid var(--border-strong);
-  border-width: 0 0 1px 1px;
-  content: "";
+.tree li li::before {
+  left: 23px;
 }
 
-.tree ul ul li:not(:last-child) > ul::before {
+.tree li li::after {
   position: absolute;
-  top: 20px;
-  bottom: -8px;
-  left: -23px;
-  border-left: 1px solid var(--border-strong);
+  top: 0;
+  left: 0;
+  width: 17px;
+  height: 20px;
+  border: solid var(--border-strong);
+  border-width: 0 0 1px 1px;
   content: "";
 }
 
@@ -1001,19 +1008,29 @@ pre {
 /* On a narrow screen each session keeps its figures on one line
    and its cells get the full width below them. */
 @media (max-width: 700px) {
-  .stage .pid,
-  .stage thead .run-col {
+  .stage .pid {
     display: none;
   }
 
   .stage tr {
     position: relative;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .stage tfoot tr {
+    border-bottom: 0;
+  }
+
+  .stage thead .run-col {
+    width: 0;
+    padding: 0;
   }
 
   .stage th,
   .stage td {
     height: 46px;
     padding: 4px 0 20px 6px;
+    border-bottom: 0;
     font-size: 0.88rem;
     vertical-align: top;
   }
