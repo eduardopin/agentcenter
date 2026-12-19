@@ -72,6 +72,9 @@ pre-alpha.
 
 ### Fixed
 
+- Agents that run inside `node` or `python`, such as Gemini CLI, Cursor Agent and Aider, now become sessions. The
+  sampler reads the command line of an interpreter once, and once more on a later full scan, and session actions
+  use the same rule. An agent that starts itself again stays in one session.
 - Closing a Pi control session now waits for the manifest refresh instead
   of failing with ENOTEMPTY and holding the process open for 60 s.
 - Handoff and Compact buttons now show on finished panes, since a Herdr

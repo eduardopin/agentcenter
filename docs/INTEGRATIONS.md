@@ -14,8 +14,8 @@ The checks on this page ran on 2026-12-19 on one x86_64 Linux machine.
 
 ## Coding agents
 
-AgentCenter finds these agents by process or executable name: Claude
-Code, Codex, Pi, Gemini, GitHub Copilot, Kiro, OpenCode, Aider, Goose and
+AgentCenter finds these agents by process or executable name or, inside
+`node` and `python`, by command line: Claude Code, Codex, Pi, Gemini, GitHub Copilot, Kiro, OpenCode, Aider, Goose and
 Cursor Agent. No plugin is needed in the agent.
 
 `AGENTCENTER_EXTRA_AGENTS` adds others by process name, separated by commas:
@@ -31,9 +31,8 @@ Limits:
 - Tokens and context come from transcripts, which are read for Claude Code,
   Codex and Pi. Other agents show process data: CPU, memory, swap and disk.
 - An extra agent gets process data only.
-- An agent whose process shows up only as `node` or `python` is not detected
-  yet, which is how Gemini CLI and Cursor Agent usually run. The adapters have
-  rules for its command line, but the live sampler does not call them.
+- An extra agent is matched by process name only, so one that shows up as
+  `node` or `python` needs an adapter of its own.
 
 ## Pi extension
 
