@@ -152,6 +152,7 @@ dd {
 
 h1,
 h2 {
+  overflow-wrap: break-word;
   text-wrap: balance;
 }
 
@@ -211,8 +212,11 @@ pre {
   font-weight: 700;
 }
 
+/* Stays on one line unless the line is too short for it. */
 .keep {
-  white-space: nowrap;
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .split {
@@ -226,9 +230,10 @@ pre {
 
 .nav {
   display: flex;
+  flex-wrap: wrap;
   min-height: 74px;
   align-items: center;
-  gap: 28px;
+  gap: 4px 28px;
 }
 
 .brand {
@@ -396,6 +401,9 @@ pre {
 
 .switch {
   display: inline-flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
   margin: 0;
   padding: 4px;
   border: 1px solid var(--border-strong);
@@ -447,8 +455,16 @@ pre {
   display: none;
 }
 
+/* With enlarged text the table scrolls here instead of widening the page. */
+.stage-scroll,
+.table-scroll {
+  position: relative;
+  overflow-x: auto;
+}
+
 .stage {
   position: relative;
+  min-width: min-content;
 }
 
 .stage canvas {

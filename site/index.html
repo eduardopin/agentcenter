@@ -100,6 +100,7 @@
                 <span class="says-sessions">The same 680. Now 162 of them are 14 sessions and 2 multiplexers.</span>
               </p>
             </div>
+            <div class="stage-scroll" tabindex="0" role="group" aria-label="Processes and sessions in the snapshot">
             <div class="stage">
               <canvas aria-hidden="true"></canvas>
               <table>
@@ -130,7 +131,8 @@
                 </tfoot>
               </table>
             </div>
-            <p class="note">One cell is one process. Figures are as printed by <a href="img/cli-snapshot.svg">a real <code>agentcenter-cli snapshot</code> run</a>; in the Processes view the position of a cell means nothing. CPU is a percentage of one core. A trailing * marks a sum that leaves out some processes.</p>
+            </div>
+            <p class="note">One cell is one process. Figures are as printed by <a href="img/cli-snapshot.svg">a real <code>agentcenter-cli snapshot</code> run</a>; in the Processes view the position of a cell means nothing. CPU is a percentage of one core. A trailing * marks a sum that leaves out some processes. The app screenshots on this page come from another moment, so their counts differ.</p>
           </div>
 
           <dl class="answers">
@@ -250,8 +252,8 @@
         <div class="shell split">
           <h2 id="warpgrid-title">Bring your own model. We recommend WarpGrid.</h2>
           <div class="prose">
-            <p><a href="https://github.com/cglab-public/warpgrid">WarpGrid</a> is an inference engine in bare-metal C++20 by <strong>CG/lab</strong>, under Apache-2.0, and all credit for it is theirs. AgentCenter is a separate project with no WarpGrid code in it. The two talk over HTTP on your own machine.</p>
-            <p>Health checks and chat work with the WarpGrid v0.9.3 CPU build. AgentCenter checks every briefing a model writes and falls back to its own rules when one fails, as it did with both small models we tried. <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/INTEGRATIONS.md">See what works, engine by engine</a>.</p>
+            <p><a href="https://github.com/cglab-public/warpgrid">WarpGrid</a> is an inference engine in bare-metal C++20 by <strong>CG/lab</strong>, under Apache-2.0, and all credit for it is theirs. AgentCenter is a separate project with no WarpGrid code in it. The two talk over HTTP on your own machine. We recommend it because the CPU build needs no GPU toolkit, is a single binary and listens only on your machine by default. We did not compare speed.</p>
+            <p>Health checks and chat work with the WarpGrid v0.9.3 CPU build. AgentCenter checks every briefing a model writes and falls back to its own rules when one fails. That happened with all 20 briefings from the two small models we tried. <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/INTEGRATIONS.md">See what works, engine by engine</a>.</p>
           </div>
         </div>
       </section>
@@ -316,6 +318,7 @@ agentcenter-cli insights          # findings, from fixed rules</code></pre>
             <h2 id="limits-title">Where it misses its own budget</h2>
             <p class="prose">A monitor should cost less than what it watches. These are the budgets the project set and the last recorded measurements. Two pass, one of them barely. Two fail, and the budgets have not been relaxed.</p>
           </div>
+          <div class="table-scroll" tabindex="0" role="group" aria-label="Budgets and measurements">
           <table class="budgets">
             <caption class="visually-hidden">Performance budgets and last recorded measurements</caption>
             <thead><tr><th scope="col">What is measured</th><th scope="col">Measured</th><th scope="col">Budget</th><th scope="col">Result</th></tr></thead>
@@ -326,6 +329,7 @@ agentcenter-cli insights          # findings, from fixed rules</code></pre>
               <tr class="over" style="--of:6.099"><th scope="row">CPU used by the desktop app, of one core</th><td>12.198%</td><td>2%</td><td>Fails, 6 times over</td></tr>
             </tbody>
           </table>
+          </div>
           <p class="note">Bars are drawn to one scale, and the upright mark is the budget. The sampling figure is a CI median on commit 014a336, where 919 workspace tests passed and 9 were ignored. An earlier run of it measured 5.036 ms and failed. <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/KNOWN_LIMITATIONS.md">Read all known limitations</a>.</p>
         </div>
       </section>
