@@ -26,8 +26,8 @@ AGENTCENTER_EXTRA_AGENTS=my-agent agentcenter-cli snapshot
 
 Limits:
 
-- Claude Code and Codex were seen live in this check. The other eight are
-  covered by the detection tests, not by a live session.
+- Claude Code and Codex were seen live in this check, and Pi in the snapshot on
+  the site. The other seven are covered by detection tests, not by a live session.
 - Tokens and context come from transcripts, which are read for Claude Code,
   Codex and Pi. Other agents show process data: CPU, memory, swap and disk.
 - An extra agent gets process data only.
