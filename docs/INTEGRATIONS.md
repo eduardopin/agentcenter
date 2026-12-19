@@ -32,7 +32,7 @@ Limits:
   Codex and Pi. Other agents show process data: CPU, memory, swap and disk.
 - An extra agent gets process data only.
 - An agent whose process shows up only as `node` or `python` is not detected
-  yet. The adapters have rules for its command line, but the live sampler does
+  yet, which is how Gemini CLI and Cursor Agent usually run. The adapters have rules for its command line, but the live sampler does
   not call them.
 
 ## Pi extension
@@ -41,7 +41,7 @@ The [Pi extension](../extensions/pi-control/README.md) adds Handoff and Compact
 to a Pi session. It runs on a
 [private copy of the Pi 0.87.0 SDK](../integrations/pi-guarded-compaction/README.md).
 The copy was prepared and verified from an installed Pi 0.87.0, and the
-extension's 53 tests passed against it.
+extension's tests passed against it.
 
 Limits:
 
@@ -137,8 +137,8 @@ Checked with WarpGrid v0.9.3, built from public commit
 
 The 20 answers came from two Llama 3.2 1B fine-tunes (Q4_0), ten each. One left
 out the number of the first finding. The other used a number from the prompt's
-example. llama.cpp returned the same text as WarpGrid for the same model and
-prompt, so these refusals come from the models, not from the engine.
+example. llama.cpp, with one of the same models, also passed 0 of 10, so the
+refusals are not specific to WarpGrid.
 
 Limits:
 
