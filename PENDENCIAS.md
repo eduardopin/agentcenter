@@ -3,7 +3,8 @@
 Estado conferido em 22/10/2026. Repositório público criado:
 https://github.com/eduardopin/agentcenter
 
-Este repositório disponibiliza um snapshot de desenvolvimento da fonte MIT.
+Este repositório disponibiliza um snapshot de desenvolvimento. A licença atual
+está em `LICENSE`; a de cada revisão anterior, em `NOTICE`.
 Não há release estável ou binários publicados. Esta lista não representa
 aprovação funcional da app; os gates abaixo continuam abertos.
 
