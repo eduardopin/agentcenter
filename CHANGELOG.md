@@ -9,6 +9,9 @@ pre-alpha.
 
 ### Added
 
+- The release tarball and `.deb` now carry the whole product: desktop app, CLI, menu entry, icons, settings schema,
+  man page and the Pi integrations (`/usr/share/agentcenter` in the `.deb`). `install.sh` installs from the unpacked
+  tarball without compiling, and `docs/INSTALL_RELEASE.md` covers checking, installing and removing a release.
 - CLI reference in `docs/CLI.md` and a man page, `man/agentcenter-cli.1` (installed by `install.sh`), both
   generated from the command table by `scripts/gen-docs.sh`; CI fails when they are stale.
 - Tag-driven release (`.github/workflows/release.yml`, `scripts/release.sh`): on a `v*` tag CI builds the tarball, a

@@ -43,35 +43,26 @@ mkdir -p "$target"
 work="$(mktemp -d "$target/deb-smoke.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
+# The tarball comes from the real packer, fed from a scratch target directory.
 make_tarball() {
-    local version=$1 out=$2 stage name epoch
-    stage="$work/stage-$version"
-    name="agentcenter-$version-$host_arch-linux"
-    mkdir -p "$stage/$name"
+    local out=$1 fake="$work/target" binary
+    mkdir -p "$fake/release"
     if [[ $mode == static ]]; then
-        printf '#!/bin/sh\nprintf "agentcenter-cli %s\\n"\n' "$current_version" >"$stage/$name/agentcenter-cli"
-        printf '#!/bin/sh\nexit 0\n' >"$stage/$name/agentcenter"
-        chmod 0755 "$stage/$name/agentcenter" "$stage/$name/agentcenter-cli"
+        printf '#!/bin/sh\nprintf "agentcenter-cli %s\\n"\n' "$current_version" >"$fake/release/agentcenter-cli"
+        printf '#!/bin/sh\nexit 0\n' >"$fake/release/agentcenter"
+        chmod 0755 "$fake/release/agentcenter" "$fake/release/agentcenter-cli"
     else
-        local binary
         for binary in agentcenter agentcenter-cli; do
             [[ -f $binaries/$binary ]] ||
                 fail "missing $binaries/$binary; build with cargo build --release -p agentcenter -p agentcenter-cli"
             [[ "$(head -c 4 "$binaries/$binary")" == $'\x7fELF' ]] ||
                 fail "$binaries/$binary is not an ELF binary; build it with cargo build --release"
         done
-        install -m 0755 "$binaries/agentcenter" "$binaries/agentcenter-cli" "$stage/$name/"
+        install -m 0755 "$binaries/agentcenter" "$binaries/agentcenter-cli" "$fake/release/"
     fi
-    install -m 0644 LICENSE NOTICE "$stage/$name/"
-    if [[ -f $binaries/THIRD_PARTY_LICENSES.html ]]; then
-        install -m 0644 "$binaries/THIRD_PARTY_LICENSES.html" "$stage/$name/"
-    else
-        printf '<!doctype html><title>licences fixture</title>\n' >"$stage/$name/THIRD_PARTY_LICENSES.html"
-        chmod 0644 "$stage/$name/THIRD_PARTY_LICENSES.html"
-    fi
-    epoch="$(git log -1 --format=%ct 2>/dev/null || echo 0)"
-    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" \
-        -C "$stage" -czf "$out" "$name"
+    printf '<!doctype html><title>licences fixture</title>\n' >"$fake/THIRD_PARTY_LICENSES.html"
+    CARGO_TARGET_DIR="$fake" RELEASE_DIST="$(dirname "$out")" bash scripts/release-build.sh --package-only >/dev/null
+    [[ -f $out ]] || fail "release-build.sh did not write $out"
 }
 
 build_deb() {
@@ -92,7 +83,9 @@ check_deb() {
     for field in libgtk-4-1 libadwaita-1-0; do
         dpkg-deb -f "$deb" Depends | grep -qF "$field" || fail "$deb: Depends does not name $field"
     done
-    for path in usr/bin/agentcenter usr/bin/agentcenter-cli usr/share/applications/$APP_ID.desktop; do
+    for path in usr/bin/agentcenter usr/bin/agentcenter-cli usr/share/applications/$APP_ID.desktop \
+        usr/share/agentcenter/extensions/pi-control/index.ts \
+        usr/share/agentcenter/integrations/pi-guarded-compaction/prepare.mjs; do
         dpkg-deb -c "$deb" | awk '{print $6}' | grep -qx "./$path" || fail "$deb: missing /$path"
     done
 }
@@ -101,8 +94,10 @@ tarballs="$work/tarballs"
 mkdir -p "$tarballs"
 alpha_tarball="$tarballs/agentcenter-$alpha_version-$host_arch-linux.tar.gz"
 current_tarball="$tarballs/agentcenter-$current_version-$host_arch-linux.tar.gz"
-make_tarball "$alpha_version" "$alpha_tarball"
-make_tarball "$current_version" "$current_tarball"
+make_tarball "$current_tarball"
+# Same contents under the previous version's name: release-deb.sh reads the
+# version from the file name.
+cp "$current_tarball" "$alpha_tarball"
 alpha_deb="$(build_deb "$alpha_tarball" "$work/dist-alpha")"
 current_deb="$(build_deb "$current_tarball" "$work/dist-current")"
 
@@ -131,6 +126,10 @@ dpkg -i "$ALPHA_DEB"
 [[ "$(dpkg-query -W -f='${Version}' agentcenter)" == "$ALPHA_VERSION" ]]
 [[ -f /usr/share/applications/$APP_ID.desktop ]]
 agentcenter-cli --version | grep -qx "agentcenter-cli $CLI_VERSION"
+[[ -f /usr/share/agentcenter/extensions/pi-control/index.ts ]]
+[[ -f /usr/share/agentcenter/integrations/pi-guarded-compaction/prepare.mjs ]]
+ldd /usr/bin/agentcenter >/tmp/ldd
+if grep 'not found' /tmp/ldd; then exit 1; fi
 
 export XDG_STATE_HOME=/root/.local/state
 mkdir -p "$XDG_STATE_HOME/agentcenter"
@@ -147,6 +146,7 @@ dpkg --purge agentcenter
 [[ ! -e /usr/bin/agentcenter ]]
 [[ ! -e /usr/bin/agentcenter-cli ]]
 [[ ! -e /usr/share/applications/$APP_ID.desktop ]]
+[[ ! -e /usr/share/agentcenter ]]
 [[ -z "$(dpkg-query -W agentcenter 2>/dev/null)" ]]
 [[ -f "$XDG_STATE_HOME/agentcenter/smoke-state" ]]
 [[ "$(sha256sum <"$XDG_STATE_HOME/agentcenter/smoke-state")" == "$state_before" ]]

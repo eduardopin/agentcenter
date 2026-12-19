@@ -24,7 +24,7 @@ The script prints `OK` and exits 0 when the hash matches the pin. It prints `MIS
 
 ## Download and placement
 
-The release publishes the file as one artifact. Copy the release artifact, or copy the file from a machine that already ran the training. No weight downloader lives in the Rust binary, in the CLI or in this repository.
+The file is not published yet and is not part of any release. Copy it from a machine that already ran the training, or [retrain it](#retrain-from-scratch). No weight downloader lives in the Rust binary, in the CLI or in this repository.
 
 Place the file in any readable directory, then pass the path to the CLI:
 
@@ -33,6 +33,8 @@ agentcenter-cli slm eval --model /path/to/qwen3-0.6b-slm-Q4_K_M.gguf
 ```
 
 The local worker configuration accepts the same path. Run `verify_model.sh` on the placed file before pointing either path at it.
+
+`slm eval` also reads the prompts, grammars and held-out sets in `tools/slm/`, which are only in the source repository.
 
 ## Retrain from scratch
 
