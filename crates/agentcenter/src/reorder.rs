@@ -70,7 +70,7 @@ impl Gate {
 
 /// How long the data tick may stay quiet before the one-second timer polls
 /// in its place.
-pub const TICK_SILENT_MS: u64 = 1_500;
+pub const TICK_SILENT_MS: u64 = 1_900;
 
 /// Whether the one-second timer polls now. Each data tick already polls, and
 /// a timer poll between two ticks that turns the note's second over makes the

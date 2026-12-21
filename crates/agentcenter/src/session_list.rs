@@ -1741,6 +1741,27 @@ mod tests {
         });
     }
 
+    #[test]
+    fn every_data_tick_keeps_the_note_timer_quiet() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let mut m = SessionModel::default();
+            let list = SessionList::new(&m);
+            assert_eq!(list.order.ticked_at.get(), None, "no tick yet");
+            list.update(&m.apply(&mixed(false), None));
+            let first = list.order.ticked_at.get().expect("a changed tick stamps");
+            assert!(!reorder::timer_polls(Some(first), first + 1_000));
+            list.update(&m.apply(&mixed(false), None));
+            let second = list
+                .order
+                .ticked_at
+                .get()
+                .expect("an unchanged tick stamps");
+            assert!(second >= first);
+            assert!(!reorder::timer_polls(Some(second), second + 1_000));
+        });
+    }
+
     /// Handlers on the vertical adjustment currently connected to `changed`.
     fn changed_handlers(adj: &gtk::Adjustment) -> u32 {
         use gtk::glib::object::ObjectType;
