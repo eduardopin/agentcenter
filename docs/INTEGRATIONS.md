@@ -5,7 +5,7 @@ The checks on this page ran on 2026-12-19 on one x86_64 Linux machine.
 
 | Integration | What works | Main limit |
 |---|---|---|
-| [Coding agents](#coding-agents) | Ten agents by process or executable name, more by process name | Token and context data for Claude Code, Codex and Pi only |
+| [Coding agents](#coding-agents) | Ten agents by process name, executable name or command line, more by process name | Token and context data for Claude Code, Codex and Pi only |
 | [Pi extension](#pi-extension) | Handoff and Compact, opt-in | Needs a private Pi 0.87.0 runtime |
 | [Herdr](#herdr) | Pane mapping, focus and confirmed prompts | Refuses a socket directory that others can write to |
 | [Training harness](#training-harness) | JSON frames, a stream and a Unix socket | Metadata only |
@@ -14,9 +14,9 @@ The checks on this page ran on 2026-12-19 on one x86_64 Linux machine.
 
 ## Coding agents
 
-AgentCenter finds these agents by process or executable name: Claude
-Code, Codex, Pi, Gemini, GitHub Copilot, Kiro, OpenCode, Aider, Goose and
-Cursor Agent. No plugin is needed in the agent.
+AgentCenter finds these agents by process or executable name or, inside
+`node` and `python`, by command line: Claude Code, Codex, Pi, Gemini, GitHub
+Copilot, Kiro, OpenCode, Aider, Goose and Cursor Agent. No plugin is needed in the agent.
 
 `AGENTCENTER_EXTRA_AGENTS` adds others by process name, separated by commas:
 
@@ -26,14 +26,13 @@ AGENTCENTER_EXTRA_AGENTS=my-agent agentcenter-cli snapshot
 
 Limits:
 
-- Claude Code and Codex were seen live in this check. The other eight are
-  covered by the detection tests, not by a live session.
+- Claude Code and Codex were seen live in this check, and Pi in the snapshot on
+  the site. The other seven are covered by detection tests, not by a live session.
 - Tokens and context come from transcripts, which are read for Claude Code,
   Codex and Pi. Other agents show process data: CPU, memory, swap and disk.
 - An extra agent gets process data only.
-- An agent whose process shows up only as `node` or `python` is not detected
-  yet, which is how Gemini CLI and Cursor Agent usually run. The adapters have
-  rules for its command line, but the live sampler does not call them.
+- An extra agent is matched by process name only, so one that shows up as
+  `node` or `python` needs an adapter of its own.
 
 ## Pi extension
 

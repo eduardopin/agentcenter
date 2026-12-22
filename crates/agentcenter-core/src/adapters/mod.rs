@@ -91,7 +91,8 @@ pub struct HostedCmd<'a> {
     pub target: Option<Target<'a>>,
 }
 
-/// Opcoes do node que consomem o argumento seguinte.
+/// Opcoes do node que consomem o argumento seguinte (`node --help` da 22, as de
+/// `=...`). As de valor opcional, como `--inspect`, e as do V8 so aceitam `=`.
 const NODE_VALUE_FLAGS: &[&str] = &[
     "-r",
     "--require",
@@ -101,11 +102,72 @@ const NODE_VALUE_FLAGS: &[&str] = &[
     "-C",
     "--conditions",
     "--env-file",
+    "--env-file-if-exists",
+    "--allow-fs-read",
+    "--allow-fs-write",
+    "--build-snapshot-config",
+    "--cpu-prof-dir",
+    "--cpu-prof-interval",
+    "--cpu-prof-name",
+    "--diagnostic-dir",
+    "--disable-proto",
+    "--disable-warning",
+    "--dns-result-order",
+    "--experimental-config-file",
+    "--experimental-default-type",
+    "--experimental-sea-config",
+    "--experimental-test-isolation",
+    "--heap-prof-dir",
+    "--heap-prof-interval",
+    "--heap-prof-name",
+    "--heapsnapshot-near-heap-limit",
+    "--heapsnapshot-signal",
+    "--icu-data-dir",
+    "--input-type",
+    "--inspect-port",
+    "--inspect-publish-uid",
+    "--localstorage-file",
+    "--max-http-header-size",
+    "--max-old-space-size-percentage",
+    "--network-family-autoselection-attempt-timeout",
+    "--openssl-config",
+    "--redirect-warnings",
+    "--report-dir",
+    "--report-directory",
+    "--report-filename",
+    "--report-signal",
+    "--secure-heap",
+    "--secure-heap-min",
+    "--snapshot-blob",
+    "--test-concurrency",
+    "--test-coverage-branches",
+    "--test-coverage-exclude",
+    "--test-coverage-functions",
+    "--test-coverage-include",
+    "--test-coverage-lines",
+    "--test-name-pattern",
+    "--test-reporter",
+    "--test-reporter-destination",
+    "--test-shard",
+    "--test-skip-pattern",
+    "--test-timeout",
+    "--title",
+    "--tls-cipher-list",
+    "--tls-keylog",
+    "--trace-event-categories",
+    "--trace-event-file-pattern",
+    "--trace-require-module",
+    "--unhandled-rejections",
+    "--use-largepages",
+    "--v8-pool-size",
+    "--watch-kill-signal",
+    "--watch-path",
 ];
-/// Opcoes do node cujo codigo vem na linha: nao ha script.
-const NODE_EVAL_FLAGS: &[&str] = &["-e", "--eval", "-p", "--print"];
-/// Opcoes do python que consomem o argumento seguinte.
-const PYTHON_VALUE_FLAGS: &[&str] = &["-W", "-X"];
+/// Opcoes do node sem script: o codigo vem na linha (tambem como
+/// `--eval=<codigo>`) ou e um comando do `package.json`.
+const NODE_EVAL_FLAGS: &[&str] = &["-e", "--eval", "-p", "-pe", "--print", "--run"];
+/// Opcao longa do python que consome o argumento seguinte (nao aceita `=`).
+const PYTHON_VALUE_FLAG: &str = "--check-hash-based-pycs";
 
 impl<'a> HostedCmd<'a> {
     /// `raw` e o conteudo de `/proc/<pid>/cmdline`: argumentos separados por NUL.
@@ -155,7 +217,8 @@ fn node_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'a>
         if a == "--" {
             return args.next().map(Target::Script);
         }
-        if NODE_EVAL_FLAGS.contains(&a) {
+        // `-` e o script na entrada padrao: o resto sao argumentos dele.
+        if a == "-" || NODE_EVAL_FLAGS.contains(&a.split('=').next().unwrap_or(a)) {
             return None;
         }
         if NODE_VALUE_FLAGS.contains(&a) {
@@ -172,23 +235,33 @@ fn node_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'a>
 
 fn python_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'a>> {
     while let Some(a) = args.next() {
-        if a == "-m" {
-            return args.next().map(Target::Module);
+        let Some(flags) = a.strip_prefix('-') else {
+            return Some(Target::Script(a));
+        };
+        if flags.is_empty() {
+            return None; // script na entrada padrao
         }
-        if let Some(m) = a.strip_prefix("-m") {
-            return Some(Target::Module(m));
-        }
-        if a.starts_with("-c") || a == "-" {
-            return None;
-        }
-        if PYTHON_VALUE_FLAGS.contains(&a) {
-            args.next();
+        if flags.starts_with('-') {
+            if a == PYTHON_VALUE_FLAG {
+                args.next();
+            }
             continue;
         }
-        if a.starts_with('-') {
+        // Letras juntas (`-Im`, `-Bc`): a primeira que pede valor leva o resto
+        // do argumento ou, se nao sobrou nada, o argumento seguinte.
+        let Some(i) = flags.find(['c', 'm', 'W', 'X']) else {
             continue;
+        };
+        let rest = &flags[i + 1..];
+        match flags.as_bytes()[i] {
+            b'c' => return None,
+            b'm' if rest.is_empty() => return args.next().map(Target::Module),
+            b'm' => return Some(Target::Module(rest)),
+            _ if rest.is_empty() => {
+                args.next();
+            }
+            _ => {}
         }
-        return Some(Target::Script(a));
     }
     None
 }
@@ -333,6 +406,31 @@ pub fn parse_extra_agents(value: &str) -> Vec<ExtraAgent> {
     out
 }
 
+/// Agente reconhecido num processo, ja sem emprestimo do [`Registry`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detected {
+    pub id: String,
+    pub role: AgentRole,
+    /// Reconhecido pela cmdline de um interpretador, nao por `comm` ou `exe`.
+    pub hosted: bool,
+}
+
+impl Detected {
+    pub fn new(adapter: &dyn Adapter, hosted: bool) -> Self {
+        Self {
+            id: adapter.id().to_string(),
+            role: adapter.role(),
+            hosted,
+        }
+    }
+
+    /// Filho direto do mesmo agente, os dois num interpretador: e o agente que
+    /// se relancou (o gemini faz isso) ou um fork dele, nao outra sessao.
+    pub fn relaunched_by(&self, parent: Option<&Detected>) -> bool {
+        self.hosted && parent.is_some_and(|p| p.hosted && p.id == self.id)
+    }
+}
+
 /// Conjunto de adapters consultado pela arvore. O primeiro que casa decide.
 pub struct Registry {
     adapters: Vec<Box<dyn Adapter>>,
@@ -406,8 +504,12 @@ impl Registry {
             return Some(a);
         }
         let interp = interpreter(comm)?;
-        let raw = cmdline()?;
-        let cmd = HostedCmd::parse(interp, &raw);
+        self.detect_hosted(interp, &cmdline()?)
+    }
+
+    /// Agente que o interpretador `interp` executa, pela cmdline bruta `raw`.
+    pub fn detect_hosted(&self, interp: Interpreter, raw: &str) -> Option<&dyn Adapter> {
+        let cmd = HostedCmd::parse(interp, raw);
         self.adapters
             .iter()
             .find(|a| a.matches_hosted(&cmd))

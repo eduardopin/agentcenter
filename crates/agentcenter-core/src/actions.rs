@@ -12,7 +12,7 @@
 //! por `kill(2)` declarado aqui mesmo (a libc ja vem ligada pela std), sem
 //! shell e sem dependencia nova.
 
-use crate::adapters::{AgentRole, Registry};
+use crate::adapters::{AgentRole, Detected, Registry, interpreter};
 use crate::procfs::smaps::parse_smaps_rollup;
 use crate::procfs::stat::{Stat, parse_stat};
 use crate::procfs::status::parse_status;
@@ -330,12 +330,45 @@ fn exe_basename(root: &ProcRoot, pid: u32) -> Option<String> {
     Some(name.trim_end_matches(" (deleted)").to_string())
 }
 
-/// Agente do processo pela mesma deteccao do sampler (`comm`, depois `exe`).
-fn detect(registry: &Registry, root: &ProcRoot, st: &Stat) -> Option<(String, AgentRole)> {
-    let mut exe = || exe_basename(root, st.pid);
-    registry
-        .detect(&st.comm, &mut exe)
-        .map(|a| (a.id().to_string(), a.role()))
+/// Agente do processo pela mesma deteccao do sampler: `comm`, depois `exe` e,
+/// num interpretador, a `cmdline`. `Err` se o `exe` ou a `cmdline` que decidiria
+/// nao pode ser lido: o processo pode ser um agente. `cmdline` vazia conta como
+/// ilegivel: quem esta saindo solta a memoria antes de entregar os filhos.
+fn detect(
+    registry: &Registry,
+    root: &ProcRoot,
+    st: &Stat,
+    buf: &mut String,
+) -> Result<Option<Detected>, Refusal> {
+    let unreadable = |error: String| Refusal::Unreadable { pid: st.pid, error };
+    let mut exe_failed = false;
+    let mut exe = || {
+        let name = exe_basename(root, st.pid);
+        exe_failed |= name.is_none();
+        name
+    };
+    if let Some(a) = registry.detect(&st.comm, &mut exe) {
+        return Ok(Some(Detected::new(a, false)));
+    }
+    if exe_failed {
+        return Err(unreadable("no executable path".to_string()));
+    }
+    let Some(interp) = interpreter(&st.comm) else {
+        return Ok(None);
+    };
+    root.read_pid(st.pid, "cmdline", buf)
+        .map_err(|e| unreadable(e.to_string()))?;
+    if buf.trim_end_matches('\0').is_empty() {
+        return Err(unreadable("empty command line".to_string()));
+    }
+    let found = registry
+        .detect_hosted(interp, buf)
+        .map(|a| Detected::new(a, true));
+    // Um exec entre as duas leituras: `stat` e `cmdline` de programas diferentes.
+    if read_stat(root, st.pid, buf).is_none_or(|now| now.comm != st.comm) {
+        return Err(unreadable("changed while it was read".to_string()));
+    }
+    Ok(found)
 }
 
 fn victim(root: &ProcRoot, st: &Stat, buf: &mut String) -> Victim {
@@ -367,6 +400,107 @@ fn read_uid(root: &ProcRoot, pid: u32, buf: &mut String) -> Result<u32, Refusal>
     }
 }
 
+/// Uma leitura de todos os processos, com a mesma atribuicao do sampler.
+struct Tree {
+    stats: HashMap<u32, Stat>,
+    /// Agente de cada dono de sessao.
+    roles: HashMap<u32, (String, AgentRole)>,
+    /// pid -> pid do dono da sessao ([`Attribution::owner`]).
+    owner: HashMap<u32, u32>,
+    /// Podem ser agentes, mas nao deu para ler: donos de si mesmos, para que os
+    /// filhos nao entrem na sessao de cima.
+    unknown: HashMap<u32, Refusal>,
+}
+
+impl Tree {
+    fn read(
+        root: &ProcRoot,
+        registry: &Registry,
+        target: u32,
+        buf: &mut String,
+    ) -> Result<Self, Refusal> {
+        let mut pids = root.pids().map_err(|e| Refusal::Unreadable {
+            pid: target,
+            error: e.to_string(),
+        })?;
+        pids.sort_unstable();
+        let mut stats: HashMap<u32, Stat> = HashMap::with_capacity(pids.len());
+        for &p in &pids {
+            if let Some(st) = read_stat(root, p, buf) {
+                stats.insert(p, st);
+            }
+        }
+        let mut detected: HashMap<u32, Detected> = HashMap::new();
+        let mut unknown: HashMap<u32, Refusal> = HashMap::new();
+        for p in pids {
+            let Some(st) = stats.get(&p) else {
+                continue;
+            };
+            match detect(registry, root, st, buf) {
+                Ok(Some(d)) => {
+                    detected.insert(p, d);
+                }
+                Ok(None) => {}
+                Err(why) => {
+                    unknown.insert(p, why);
+                }
+            }
+        }
+        // Se o pai e desconhecido, pode ser o mesmo agente, que se relancou.
+        for (&p, d) in &detected {
+            if d.hosted
+                && let Some(why) = unknown.get(&stats[&p].ppid).cloned()
+            {
+                unknown.insert(p, why);
+            }
+        }
+        let parents: HashMap<u32, u32> = stats.iter().map(|(&p, s)| (p, s.ppid)).collect();
+        let mut roles: HashMap<u32, (String, AgentRole)> = HashMap::new();
+        let owner = Attribution::build(&parents, |p| {
+            if unknown.contains_key(&p) {
+                return true;
+            }
+            let Some(d) = detected.get(&p) else {
+                return false;
+            };
+            if d.relaunched_by(detected.get(&parents[&p])) {
+                return false;
+            }
+            roles.insert(p, (d.id.clone(), d.role));
+            true
+        })
+        .owner;
+        Ok(Self {
+            stats,
+            roles,
+            owner,
+            unknown,
+        })
+    }
+
+    /// A raiz da sessao, se `pid` ainda for o mesmo processo e dono dela.
+    fn root(&self, pid: u32, starttime: u64) -> Result<(&Stat, &str, AgentRole), Refusal> {
+        let st = self
+            .stats
+            .get(&pid)
+            .filter(|st| st.starttime == starttime)
+            .ok_or(Refusal::NotFound { pid })?;
+        if let Some(why) = self.unknown.get(&pid) {
+            return Err(why.clone());
+        }
+        let (agent, role) = self.roles.get(&pid).ok_or_else(|| Refusal::NotASession {
+            pid,
+            comm: st.comm.clone(),
+        })?;
+        Ok((st, agent, *role))
+    }
+
+    /// Se o processo de `st` estava na sessao de `session` nesta leitura.
+    fn owns(&self, session: u32, st: &Stat) -> bool {
+        self.owner.get(&st.pid) == Some(&session) && self.stats[&st.pid].starttime == st.starttime
+    }
+}
+
 /// Le `root` e monta o plano de `action` sobre `target`. `Err` se o alvo
 /// principal (o processo, ou o agente da sessao) for recusado; processos da
 /// sessao recusados vao para [`Plan::skipped`].
@@ -383,53 +517,51 @@ pub fn plan(
     }
     let mut buf = String::new();
     let head = read_stat(root, pid, &mut buf).ok_or(Refusal::NotFound { pid })?;
-    let head_role = detect(registry, root, &head);
+    let head_role = detect(registry, root, &head, &mut buf);
     let head_uid = read_uid(root, pid, &mut buf)?;
     guard.check(
         &head,
         head_uid,
-        head_role.as_ref().map(|(a, r)| (a.as_str(), *r)),
+        head_role
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(|d| (d.id.as_str(), d.role)),
     )?;
     let mut plan = Plan {
         action,
         target,
-        victims: vec![victim(root, &head, &mut buf)],
+        victims: Vec::new(),
         skipped: Vec::new(),
     };
     if let Target::Process(_) = target {
+        plan.victims.push(victim(root, &head, &mut buf));
         return Ok(plan);
     }
-    if head_role.is_none() {
+    if head_role?.is_none() {
         return Err(Refusal::NotASession {
             pid,
             comm: head.comm,
         });
     }
 
-    // Sessao: a mesma atribuicao do sampler sobre uma leitura completa.
-    let pids = root.pids().map_err(|e| Refusal::Unreadable {
-        pid,
-        error: e.to_string(),
-    })?;
-    let mut stats: HashMap<u32, Stat> = HashMap::with_capacity(pids.len());
-    for p in pids {
-        if let Some(st) = read_stat(root, p, &mut buf) {
-            stats.insert(p, st);
-        }
+    // Sessao: os processos sao lidos um a um e mudam durante a leitura. Quem
+    // esta na sessao em duas leituras seguidas estava nela entre as duas.
+    let before = Tree::read(root, registry, pid, &mut buf)?;
+    let now = Tree::read(root, registry, pid, &mut buf)?;
+    for tree in [&before, &now] {
+        let (st, agent, role) = tree.root(pid, head.starttime)?;
+        guard.check(st, head_uid, Some((agent, role)))?;
     }
-    // A raiz ja foi lida e validada; a leitura de agora vale para a arvore.
-    stats.insert(pid, head);
-    let parents: HashMap<u32, u32> = stats.iter().map(|(&p, s)| (p, s.ppid)).collect();
-    let mut roles: HashMap<u32, (String, AgentRole)> = HashMap::new();
-    let attribution = Attribution::build(&parents, |p| match detect(registry, root, &stats[&p]) {
-        Some(r) => {
-            roles.insert(p, r);
-            true
-        }
-        None => false,
-    });
+    plan.victims.push(victim(root, &now.stats[&pid], &mut buf));
+    let Tree {
+        stats,
+        roles,
+        owner,
+        unknown,
+    } = &now;
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for (&p, &owner) in &attribution.owner {
+    for (&p, &owner) in owner {
         if owner == pid && p != pid {
             children.entry(stats[&p].ppid).or_default().push(p);
         }
@@ -445,6 +577,12 @@ pub fn plan(
             for &child in children.get(&parent).into_iter().flatten() {
                 next.push(child);
                 let st = &stats[&child];
+                if !before.owns(pid, st) {
+                    if let Some(why) = before.unknown.get(&child) {
+                        plan.skipped.push((child, why.clone()));
+                    }
+                    continue;
+                }
                 let role = roles.get(&child).map(|(a, r)| (a.as_str(), *r));
                 let checked =
                     read_uid(root, child, &mut buf).and_then(|uid| guard.check(st, uid, role));
@@ -458,6 +596,14 @@ pub fn plan(
         }
         frontier = next;
     }
+    // O zumbi tambem e ilegivel, mas nao ha o que sinalizar nele.
+    let mut unknown: Vec<(u32, Refusal)> = unknown
+        .iter()
+        .filter(|(p, _)| stats[p].state != 'Z' && owner.get(&stats[p].ppid) == Some(&pid))
+        .map(|(&p, why)| (p, why.clone()))
+        .collect();
+    unknown.sort_unstable_by_key(|(p, _)| *p);
+    plan.skipped.extend(unknown);
     Ok(plan)
 }
 

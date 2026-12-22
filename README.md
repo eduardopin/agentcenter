@@ -100,11 +100,10 @@ leave the machine.
 | **`agentcenter-cli`** | `snapshot`, `cockpit`, `insights`, `watch`, `signal`, `reclaim`, `slm`, `training`, `harness` |
 | **JSON everywhere it matters** | most commands take `--json`, for scripts and orchestrators |
 
-Live detection goes by process and executable name: Claude Code, Codex, pi,
-Copilot, Kiro, OpenCode, Aider and Goose. An agent that shows up only as `node`
-or `python` is not detected yet, which is how Gemini CLI and Cursor Agent
-usually run. Claude Code, Codex and pi have been seen in live sessions; the
-other five are covered by detection tests only.
+It detects Claude Code, Codex, pi, Copilot, Kiro, OpenCode, Aider, Goose, Gemini
+CLI and Cursor Agent, by process name or, when the agent runs inside `node` or
+`python`, by its command line. Claude Code, Codex and pi have been seen in live
+sessions; the other seven are covered by detection tests only.
 
 Handoff and Compact are separate, opt-in actions. In pi, Handoff sends
 bounded session text to the provider you selected there; see
