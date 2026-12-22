@@ -1008,4 +1008,70 @@ fn execute_skips_mid_flight_hosted_agent_and_its_descendants() {
     assert_eq!(out[1].delivery, Delivery::Reused);
     assert_eq!(out[2].pid, 22);
     assert_eq!(out[2].delivery, Delivery::Reused);
+
+    // Tambem na ordem inversa (SIGCONT, folhas primeiro): se o ancestral 21
+    // vira Gemini antes do sinal chegar ao neto 22, nem 22 nem 21 sao sinalizados.
+    let fp_cont = fixture(
+        &dir,
+        &[
+            FakeProcess::new(20, 1, "claude"),
+            node_child.clone(),
+            FakeProcess::new(22, 21, "bash"),
+            FakeProcess::new(23, 22, "sleep"),
+        ],
+    );
+    let root_cont = fp_cont.proc_root();
+    let reg = Registry::default();
+    let cont_plan = agentcenter_core::actions::plan(
+        &root_cont,
+        &reg,
+        &Guard::new(&root_cont, 1000, 9999),
+        Action::Cont,
+        Target::Session(20),
+    )
+    .unwrap();
+    let mut sent_cont = Vec::new();
+    let out_cont = cont_plan.execute_with_registry(&root_cont, &reg, |pid, sig| {
+        sent_cont.push((pid, sig));
+        if pid == 23 {
+            let mut mutated = node_child.clone();
+            mutated.cmdline = "node\0/usr/local/bin/gemini\0".into();
+            fp_cont.add(&mutated).unwrap();
+        }
+        Ok(())
+    });
+    assert!(
+        !sent_cont.iter().any(|&(p, _)| p == 22 || p == 21),
+        "ancestral 21 virou Gemini: nem 22 nem 21 podem receber SIGCONT: {sent_cont:?}"
+    );
+    assert_eq!(
+        out_cont.iter().find(|o| o.pid == 22).map(|o| &o.delivery),
+        Some(&Delivery::Reused)
+    );
+
+    // Raiz Gemini nativa (hosted=false) nao pode tratar filho node Gemini
+    // (hosted=true) como relancamento da mesma sessao.
+    let fp_native = fixture(
+        &dir,
+        &[
+            FakeProcess::new(30, 1, "gemini"),
+            FakeProcess::new(31, 30, "node"),
+        ],
+    );
+    let root_native = fp_native.proc_root();
+    let native_plan = stop(&root_native, &reg, 30).unwrap();
+    assert_eq!(pids(&native_plan), [30, 31]);
+    let mut sent_native = Vec::new();
+    let out_native = native_plan.execute_with(&root_native, |pid, sig| {
+        sent_native.push((pid, sig));
+        if pid == 30 {
+            let mut hosted = FakeProcess::new(31, 30, "node");
+            hosted.cmdline = "node\0/usr/local/bin/gemini\0".into();
+            fp_native.add(&hosted).unwrap();
+        }
+        Ok(())
+    });
+    assert_eq!(sent_native.len(), 1);
+    assert_eq!(sent_native[0].0, 30);
+    assert_eq!(out_native[1].delivery, Delivery::Reused);
 }

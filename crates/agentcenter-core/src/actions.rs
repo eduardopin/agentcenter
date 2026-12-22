@@ -419,6 +419,8 @@ fn read_uid(root: &ProcRoot, pid: u32, buf: &mut String) -> Result<u32, Refusal>
 /// Uma leitura de todos os processos, com a mesma atribuicao do sampler.
 struct Tree {
     stats: HashMap<u32, Stat>,
+    /// Agente detectado em cada processo (inclui relancamentos hospedados).
+    detected: HashMap<u32, Detected>,
     /// Agente de cada dono de sessao.
     roles: HashMap<u32, (String, AgentRole)>,
     /// pid -> pid do dono da sessao ([`Attribution::owner`]).
@@ -499,6 +501,7 @@ impl Tree {
         .owner;
         Ok(Self {
             stats,
+            detected,
             roles,
             owner,
             unknown,
@@ -590,6 +593,7 @@ pub fn plan(
         roles,
         owner,
         unknown,
+        ..
     } = &now;
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for (&p, &owner) in owner {
@@ -785,25 +789,9 @@ impl Plan {
                     Some(st) if st.state == 'Z' || st.state == 'X' => Delivery::Gone,
                     Some(st) => {
                         let identity_ok = match &session_check {
-                            Some(Ok((tree, root_pid, root_agent))) => {
-                                match detect(reg, root, &st, &mut buf) {
-                                    Ok(None) => v.pid != *root_pid,
-                                    Ok(Some(d)) => {
-                                        if v.pid == *root_pid {
-                                            d.role != AgentRole::Multiplexer && d.id == *root_agent
-                                        } else {
-                                            d.hosted
-                                                && d.id == *root_agent
-                                                && tree.stats.get(&v.pid).is_some_and(|s| {
-                                                    tree.roles
-                                                        .get(&s.ppid)
-                                                        .is_some_and(|(pa, _)| pa == root_agent)
-                                                })
-                                        }
-                                    }
-                                    Err(_) => false,
-                                }
-                            }
+                            Some(Ok((tree, root_pid, root_agent))) => victim_still_in_session(
+                                root, reg, tree, *root_pid, root_agent, v.pid, &st, &mut buf,
+                            ),
                             _ => true,
                         };
                         if !identity_ok {
@@ -848,4 +836,81 @@ fn has_severed_ancestor(tree: &Tree, pid: u32, root_pid: u32, severed: &BTreeSet
         hops += 1;
     }
     false
+}
+
+/// Revalida, logo antes do envio, a cadeia do ancestral raiz ate `victim_pid`,
+/// usando a mesma semantica de [`Detected::relaunched_by`] do sampler/planejador.
+/// Cobre tanto raiz nativa vs filho hospedado quanto mudancas de ancestrais em
+/// `SIGCONT` (que sinaliza folhas antes dos pais).
+#[allow(clippy::too_many_arguments)]
+fn victim_still_in_session(
+    root: &ProcRoot,
+    reg: &Registry,
+    tree: &Tree,
+    root_pid: u32,
+    root_agent: &str,
+    victim_pid: u32,
+    live_st: &Stat,
+    buf: &mut String,
+) -> bool {
+    if victim_pid == root_pid {
+        return matches!(
+            detect(reg, root, live_st, buf),
+            Ok(Some(d)) if d.role != AgentRole::Multiplexer && d.id == root_agent
+        );
+    }
+    let mut chain = Vec::new();
+    let mut cur = victim_pid;
+    let mut hops = 0usize;
+    while cur != root_pid && hops <= tree.stats.len() {
+        chain.push(cur);
+        let Some(st) = tree.stats.get(&cur) else {
+            return false;
+        };
+        let parent = st.ppid;
+        if parent == 0 || parent == cur {
+            return false;
+        }
+        cur = parent;
+        hops += 1;
+    }
+    if cur != root_pid {
+        return false;
+    }
+    chain.reverse();
+    let mut parent_det = tree.detected.get(&root_pid).cloned();
+    for p in chain {
+        let st_owned;
+        let st = if p == victim_pid {
+            live_st
+        } else {
+            let Some(orig) = tree.stats.get(&p) else {
+                return false;
+            };
+            match read_stat(root, p, buf) {
+                Some(now)
+                    if now.starttime == orig.starttime && now.state != 'Z' && now.state != 'X' =>
+                {
+                    st_owned = now;
+                    &st_owned
+                }
+                // Ancestral ja saiu (ex.: sinalizado antes em SIGKILL/SIGTERM): nao virou outro agente.
+                _ => {
+                    parent_det = None;
+                    continue;
+                }
+            }
+        };
+        match detect(reg, root, st, buf) {
+            Ok(None) => parent_det = None,
+            Ok(Some(d)) => {
+                if !d.relaunched_by(parent_det.as_ref()) {
+                    return false;
+                }
+                parent_det = Some(d);
+            }
+            Err(_) => return false,
+        }
+    }
+    true
 }
