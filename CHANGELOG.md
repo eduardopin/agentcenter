@@ -9,6 +9,7 @@ pre-alpha.
 
 ### Added
 
+- Antigravity CLI (`agy`) is detected as an agent, so its sessions no longer count as part of Herdr.
 - The release tarball and `.deb` now carry the whole product: desktop app, CLI, menu entry, icons, settings schema,
   man page and the Pi integrations (`/usr/share/agentcenter` in the `.deb`). `install.sh` installs from the unpacked
   tarball without compiling, and `docs/INSTALL_RELEASE.md` covers checking, installing and removing a release.
@@ -72,6 +73,11 @@ pre-alpha.
 
 ### Fixed
 
+- Commands that Codex runs in its sandbox (`codex-linux-sandbox`) no longer show up as Codex sessions of their own.
+  Their CPU, memory and swap count in the session that started them, and session actions reach them there.
+- `node --debug-port <port> <script>` is read correctly, so an agent started that way is found.
+- Session actions no longer depend on map order when a chain of relaunched agents starts at a process that cannot
+  be identified: the whole chain is refused every time.
 - Agents that run inside `node` or `python`, such as Gemini CLI, Cursor Agent and Aider, now become sessions. The
   sampler reads the command line of an interpreter on full scans only, and stops after two reads if it is not an
   agent. Session actions use the same rule, and leave out a process they cannot identify together with its

@@ -30,6 +30,11 @@ const TABLE: &[(&str, Option<&str>)] = &[
     ("cursor_agent/agent", Some("cursor-agent")),
     ("cursor_agent/worker", None),
     ("cursor_agent/other_index", None),
+    ("agy/sessao", Some("agy")),
+    ("agy/atualizado", Some("agy")),
+    ("codex/nativo", Some("codex")),
+    ("codex/chatgpt", Some("codex")),
+    ("codex/linux-sandbox", None),
     ("nenhum/node-context7-mcp", None),
     ("nenhum/node-pnpm-run-test", None),
     ("nenhum/node-require-tsx", None),
@@ -48,6 +53,7 @@ const NEW_AGENTS: &[&str] = &[
     "aider",
     "goose",
     "cursor-agent",
+    "agy",
 ];
 
 fn fixtures() -> PathBuf {
@@ -103,10 +109,11 @@ fn adapters_fixture_table_detects_the_right_agent() {
         if got.as_deref() != *want {
             wrong.push(format!("{case}: esperado {want:?}, veio {got:?}"));
         }
-        if interpreter(&c.comm).is_none() {
+        // O codex le a cmdline para descartar o ajudante de sandbox.
+        if interpreter(&c.comm).is_none() && c.comm != "codex" {
             assert_eq!(
                 cmdline_reads, 0,
-                "{case}: comm {:?} nao e interpretador e a cmdline foi lida",
+                "{case}: comm {:?} nao precisa da cmdline e ela foi lida",
                 c.comm
             );
         }

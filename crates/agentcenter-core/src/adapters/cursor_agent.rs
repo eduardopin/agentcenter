@@ -19,4 +19,5 @@ pub static CURSOR_AGENT: AdapterSpec = AdapterSpec {
         modules: &[],
         paths: &[("/cursor-agent/versions/", "/index.js")],
     },
+    helper_argv0: &[],
 };

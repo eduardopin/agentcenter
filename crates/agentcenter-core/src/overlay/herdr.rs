@@ -86,6 +86,7 @@ pub fn adapter_id(kind: &str) -> &str {
         "cursor" => "cursor-agent",
         "open_code" => "opencode",
         "github_copilot" => "copilot",
+        "antigravity_cli" => "agy",
         k => k,
     }
 }
@@ -644,6 +645,8 @@ mod tests {
         assert_eq!(adapter_id("cursor"), "cursor-agent");
         assert_eq!(adapter_id("open_code"), "opencode");
         assert_eq!(adapter_id("github_copilot"), "copilot");
+        assert_eq!(adapter_id("agy"), "agy");
+        assert_eq!(adapter_id("antigravity_cli"), "agy");
         assert_eq!(adapter_id("droid"), "droid");
     }
 

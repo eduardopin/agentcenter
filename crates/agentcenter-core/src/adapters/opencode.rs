@@ -11,4 +11,5 @@ pub static OPENCODE: AdapterSpec = AdapterSpec {
     comms: &["opencode"],
     exe_names: &["opencode", "opencode.exe"],
     hosted: HostedRule::NONE,
+    helper_argv0: &[],
 };

@@ -16,7 +16,9 @@ The checks on this page ran on 2026-12-19 on one x86_64 Linux machine.
 
 AgentCenter finds these agents by process or executable name or, inside
 `node` and `python`, by command line: Claude Code, Codex, Pi, Gemini, GitHub
-Copilot, Kiro, OpenCode, Aider, Goose and Cursor Agent. No plugin is needed in the agent.
+Copilot, Kiro, OpenCode, Aider, Goose, Cursor Agent and Antigravity CLI (`agy`).
+No plugin is needed in the agent. Codex runs commands inside a sandbox helper,
+`codex-linux-sandbox`, which counts as part of the session that started it.
 
 `AGENTCENTER_EXTRA_AGENTS` adds others by process name, separated by commas:
 
@@ -26,8 +28,8 @@ AGENTCENTER_EXTRA_AGENTS=my-agent agentcenter-cli snapshot
 
 Limits:
 
-- Claude Code and Codex were seen live in this check, and Pi in the snapshot on
-  the site. The other seven are covered by detection tests, not by a live session.
+- Claude Code and Codex were seen live in this check, Pi in the snapshot on the
+  site, and Antigravity CLI in a live snapshot on 2026-12-22. The other seven are covered by detection tests, not by a live session.
 - Tokens and context come from transcripts, which are read for Claude Code,
   Codex and Pi. Other agents show process data: CPU, memory, swap and disk.
 - An extra agent gets process data only.

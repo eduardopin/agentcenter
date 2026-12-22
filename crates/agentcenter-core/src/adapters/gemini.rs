@@ -21,4 +21,5 @@ pub static GEMINI: AdapterSpec = AdapterSpec {
         modules: &[],
         paths: &[("/@google/gemini-cli/", "/index.js")],
     },
+    helper_argv0: &[],
 };

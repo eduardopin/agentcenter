@@ -31,7 +31,8 @@ flowchart LR
 The sampler reads the process table and asks each **adapter** whether a process
 is an agent. An adapter is one file with a table row: the process and
 executable names an agent uses. Adapters exist for Claude Code, Codex, pi,
-Copilot CLI, Kiro CLI, OpenCode, Aider, Goose, Gemini CLI and Cursor Agent.
+Copilot CLI, Kiro CLI, OpenCode, Aider, Goose, Gemini CLI, Cursor Agent and
+Antigravity CLI.
 `AGENTCENTER_EXTRA_AGENTS` adds names without a code change.
 
 Some agents, such as Gemini CLI and Cursor Agent, usually show up only as `node`
@@ -41,6 +42,12 @@ only mentions an agent is not taken for one. It reads each one when it appears
 and again on full scans, every 5 seconds, because a process can change what it
 runs. One that is not an agent is read twice and then left alone. An agent that
 starts itself again as a direct child stays in the same session.
+
+Codex runs commands through a sandbox helper that is the same binary under the
+same process name; only the first word of its command line,
+`codex-linux-sandbox`, differs. The sampler reads the command line of processes
+that matched Codex, and leaves the helper in the session that started it. A
+helper with no agent above it belongs to no session.
 
 ## 2. Give every process an owner
 

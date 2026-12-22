@@ -101,9 +101,10 @@ leave the machine.
 | **JSON everywhere it matters** | most commands take `--json`, for scripts and orchestrators |
 
 It detects Claude Code, Codex, pi, Copilot, Kiro, OpenCode, Aider, Goose, Gemini
-CLI and Cursor Agent, by process name or, when the agent runs inside `node` or
-`python`, by its command line. Claude Code, Codex and pi have been seen in live
-sessions; the other seven are covered by detection tests only.
+CLI, Cursor Agent and Antigravity CLI, by process name or, when the agent runs
+inside `node` or `python`, by its command line. Claude Code, Codex, pi and
+Antigravity CLI have been seen in live sessions; the other seven are covered by
+detection tests only.
 
 Handoff and Compact are separate, opt-in actions. In pi, Handoff sends
 bounded session text to the provider you selected there; see

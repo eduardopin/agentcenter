@@ -97,6 +97,7 @@ fn extra_agents_from_list_add_sessions_by_comm() {
             "aider",
             "goose",
             "cursor-agent",
+            "agy",
             "fakeagent"
         ]
     );

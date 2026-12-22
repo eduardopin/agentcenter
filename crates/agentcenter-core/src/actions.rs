@@ -12,7 +12,7 @@
 //! por `kill(2)` declarado aqui mesmo (a libc ja vem ligada pela std), sem
 //! shell e sem dependencia nova.
 
-use crate::adapters::{AgentRole, Detected, Registry, interpreter};
+use crate::adapters::{AgentRole, Detected, Registry, interpreter, is_helper};
 use crate::procfs::smaps::parse_smaps_rollup;
 use crate::procfs::stat::{Stat, parse_stat};
 use crate::procfs::status::parse_status;
@@ -331,9 +331,10 @@ fn exe_basename(root: &ProcRoot, pid: u32) -> Option<String> {
 }
 
 /// Agente do processo pela mesma deteccao do sampler: `comm`, depois `exe` e,
-/// num interpretador, a `cmdline`. `Err` se o `exe` ou a `cmdline` que decidiria
-/// nao pode ser lido: o processo pode ser um agente. `cmdline` vazia conta como
-/// ilegivel: quem esta saindo solta a memoria antes de entregar os filhos.
+/// num interpretador ou em agente que tem ajudantes ([`is_helper`]), a
+/// `cmdline`. `Err` se o `exe` ou a `cmdline` que decidiria nao pode ser lido: o
+/// processo pode ser um agente. `cmdline` vazia conta como ilegivel: quem esta
+/// saindo solta a memoria antes de entregar os filhos.
 fn detect(
     registry: &Registry,
     root: &ProcRoot,
@@ -347,23 +348,31 @@ fn detect(
         exe_failed |= name.is_none();
         name
     };
-    if let Some(a) = registry.detect(&st.comm, &mut exe) {
-        return Ok(Some(Detected::new(a, false)));
-    }
-    if exe_failed {
+    let matched = registry.detect(&st.comm, &mut exe);
+    if matched.is_none() && exe_failed {
         return Err(unreadable("no executable path".to_string()));
     }
-    let Some(interp) = interpreter(&st.comm) else {
-        return Ok(None);
+    let interp = match matched {
+        Some(a) if a.helper_argv0().is_empty() => return Ok(Some(Detected::new(a, false))),
+        Some(_) => None,
+        None => match interpreter(&st.comm) {
+            None => return Ok(None),
+            interp => interp,
+        },
     };
     root.read_pid(st.pid, "cmdline", buf)
         .map_err(|e| unreadable(e.to_string()))?;
     if buf.trim_end_matches('\0').is_empty() {
         return Err(unreadable("empty command line".to_string()));
     }
-    let found = registry
-        .detect_hosted(interp, buf)
-        .map(|a| Detected::new(a, true));
+    let found = match interp {
+        Some(interp) => registry
+            .detect_hosted(interp, buf)
+            .map(|a| Detected::new(a, true)),
+        None => matched
+            .filter(|a| !is_helper(*a, buf))
+            .map(|a| Detected::new(a, false)),
+    };
     // Um exec entre as duas leituras: `stat` e `cmdline` de programas diferentes.
     if read_stat(root, st.pid, buf).is_none_or(|now| now.comm != st.comm) {
         return Err(unreadable("changed while it was read".to_string()));
@@ -446,13 +455,24 @@ impl Tree {
                 }
             }
         }
-        // Se o pai e desconhecido, pode ser o mesmo agente, que se relancou.
-        for (&p, d) in &detected {
-            if d.hosted
-                && let Some(why) = unknown.get(&stats[&p].ppid).cloned()
-            {
-                unknown.insert(p, why);
+        // Se o pai nao pode ser lido, pode ser o mesmo agente, que se relancou. E
+        // quem e relancamento de um processo assim herda a duvida. Uma geracao por
+        // volta, ate nada mudar: o resultado nao depende da ordem do mapa.
+        loop {
+            let next: Vec<(u32, Refusal)> = detected
+                .iter()
+                .filter(|(p, d)| d.hosted && !unknown.contains_key(p))
+                .filter_map(|(&p, d)| {
+                    let parent = stats[&p].ppid;
+                    let why = unknown.get(&parent)?;
+                    let known = detected.get(&parent);
+                    (known.is_none() || d.relaunched_by(known)).then(|| (p, why.clone()))
+                })
+                .collect();
+            if next.is_empty() {
+                break;
             }
+            unknown.extend(next);
         }
         let parents: HashMap<u32, u32> = stats.iter().map(|(&p, s)| (p, s.ppid)).collect();
         let mut roles: HashMap<u32, (String, AgentRole)> = HashMap::new();

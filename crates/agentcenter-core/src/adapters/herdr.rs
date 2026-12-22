@@ -9,4 +9,5 @@ pub static HERDR: AdapterSpec = AdapterSpec {
     comms: &["herdr"],
     exe_names: &[],
     hosted: HostedRule::NONE,
+    helper_argv0: &[],
 };

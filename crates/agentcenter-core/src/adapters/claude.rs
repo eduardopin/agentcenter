@@ -8,4 +8,5 @@ pub static CLAUDE: AdapterSpec = AdapterSpec {
     comms: &["claude"],
     exe_names: &[],
     hosted: HostedRule::NONE,
+    helper_argv0: &[],
 };

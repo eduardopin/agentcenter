@@ -41,6 +41,10 @@
 //! Por isso a do agente e relida em toda varredura completa, e a de quem nao e
 //! agente so mais uma vez, na varredura completa seguinte.
 //!
+//! Agente cujo binario tambem roda como ajudante (`codex-linux-sandbox`, ver
+//! `adapters::is_helper`) tem a `cmdline` lida quando aparece e em toda varredura
+//! completa; quem nao casou com um agente desses nunca paga essa leitura.
+//!
 //! O `status` (uid, `VmSwap`, ctx switches) e lido na varredura completa, no
 //! processo novo (ou pid reusado) e todo tick na sessao selecionada; nas demais
 //! os valores ficam ate 5 s defasados.
@@ -56,7 +60,7 @@
 //! [`Sampler::spawn`] roda os ticks numa thread e entrega cada [`Frame`] por
 //! `std::sync::mpsc`: a GUI nunca toca `/proc`.
 
-use crate::adapters::{AgentRole, Detected, Interpreter, Registry, interpreter};
+use crate::adapters::{AgentRole, Detected, Interpreter, Registry, interpreter, is_helper};
 use crate::history::History;
 use crate::machine::read_machine;
 use crate::overlay::transcript::READ_BUDGET;
@@ -235,6 +239,9 @@ pub struct Sampler {
     agents: HashMap<u32, AgentInfo>,
     /// Por pid dos interpretadores vivos que nenhum `comm` ou `exe` identificou.
     hosted: HashMap<u32, Hosted>,
+    /// Dos processos que casaram com um agente que tem ajudantes: pid ->
+    /// (`starttime`, se e ajudante).
+    helpers: HashMap<u32, (u64, bool)>,
     /// Fds abertos de `stat` e `io` dos processos de sessao (ver `procfs::fdcache`).
     fds: FdCache,
     /// Do ultimo tick: processos de varias threads contados pela pre-varredura
@@ -276,6 +283,7 @@ impl Sampler {
             quiet: HashSet::new(),
             agents: HashMap::new(),
             hosted: HashMap::new(),
+            helpers: HashMap::new(),
             fds: FdCache::default(),
             pre_scan: (0, 0),
         };
@@ -408,6 +416,7 @@ impl Sampler {
         // Pid reusado antes disso nao engana: o `starttime` faz parte da chave.
         if full {
             self.hosted.retain(|pid, _| stats.contains_key(pid));
+            self.helpers.retain(|pid, _| stats.contains_key(pid));
         }
         let attribution = Attribution::build(&parents, |pid| {
             let Some(d) = detected.get(&pid) else {
@@ -604,14 +613,33 @@ impl Sampler {
         })
     }
 
-    /// Agente do processo: por `comm` ou `exe`; num interpretador, pela
-    /// `cmdline`, com o resultado guardado (ver o topo do modulo).
+    /// Agente do processo: por `comm` ou `exe`, menos os ajudantes do agente; num
+    /// interpretador, pela `cmdline`, com o resultado guardado (ver o topo do modulo).
     fn detect(&mut self, root: &ProcRoot, pid: u32, st: &Stat, full: bool) -> Option<Detected> {
         if let Some(a) = self
             .registry
             .detect(&st.comm, &mut || exe_basename(root, pid))
         {
-            return Some(Detected::new(a, false));
+            let known = self
+                .helpers
+                .get(&pid)
+                .filter(|(starttime, _)| *starttime == st.starttime)
+                .map(|&(_, helper)| helper);
+            let helper = match known {
+                _ if a.helper_argv0().is_empty() => false,
+                Some(helper) if !full => helper,
+                _ => {
+                    // Saindo ou ilegivel: vale o que ja se sabia; sem nada, o `comm`.
+                    let helper = if read_raw_cmdline(root, pid, &mut self.buf) {
+                        is_helper(a, &self.buf)
+                    } else {
+                        known.unwrap_or(false)
+                    };
+                    self.helpers.insert(pid, (st.starttime, helper));
+                    helper
+                }
+            };
+            return (!helper).then(|| Detected::new(a, false));
         }
         let interpreter = interpreter(&st.comm)?;
         let known = self
@@ -624,8 +652,7 @@ impl Sampler {
             return h.found.clone();
         }
         let second = known.is_some();
-        let readable = root.read_pid(pid, "cmdline", &mut self.buf).is_ok()
-            && !self.buf.trim_end_matches('\0').is_empty();
+        let readable = read_raw_cmdline(root, pid, &mut self.buf);
         // Agente saindo: vale o que ele era ate sumir da listagem.
         if !readable && let Some(d) = known.and_then(|h| h.found.as_ref()) {
             return Some(d.clone());
@@ -867,6 +894,11 @@ fn exe_basename(root: &ProcRoot, pid: u32) -> Option<String> {
     let name = Path::new(&target).file_name()?.to_string_lossy();
     // O kernel acrescenta " (deleted)" quando o binario foi substituido.
     Some(name.trim_end_matches(" (deleted)").to_string())
+}
+
+/// Le a `cmdline` como o kernel a entrega. `false` se ilegivel ou vazia.
+fn read_raw_cmdline(root: &ProcRoot, pid: u32, buf: &mut String) -> bool {
+    root.read_pid(pid, "cmdline", buf).is_ok() && !buf.trim_end_matches('\0').is_empty()
 }
 
 fn read_cmdline(root: &ProcRoot, pid: u32, buf: &mut String) -> Option<String> {

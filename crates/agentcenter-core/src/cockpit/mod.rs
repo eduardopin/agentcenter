@@ -574,7 +574,7 @@ pub fn provider(agent: &str, declared: Option<&str>, model: Option<&str>) -> Opt
     let by_agent = match agent {
         "claude" => Some("anthropic"),
         "codex" => Some("openai"),
-        "gemini" => Some("google"),
+        "gemini" | "agy" => Some("google"),
         "copilot" => Some("github"),
         "kiro" => Some("aws"),
         "cursor-agent" => Some("cursor"),

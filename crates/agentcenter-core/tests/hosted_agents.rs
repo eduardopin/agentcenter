@@ -627,3 +627,226 @@ fn what_could_not_be_read_once_is_not_trusted() {
     .unwrap_err();
     assert!(matches!(e, Refusal::Unreadable { pid: 20, .. }), "{e:?}");
 }
+
+#[test]
+fn the_debug_port_value_is_not_the_script() {
+    let dir = TempDir::new("ac-hosted-debug-port").unwrap();
+    let fp = fixture(
+        &dir,
+        &[
+            proc_with(20, 1, "node", "node --debug-port 9229 /path/to/gemini"),
+            proc_with(21, 20, "bash", "bash"),
+            proc_with(30, 1, "node", "node --debug-port=9229 /path/to/gemini"),
+        ],
+    );
+    let root = fp.proc_root();
+    let snap = Sampler::new(Registry::default()).tick(&root).unwrap();
+    assert_eq!(
+        sessions(&snap),
+        vec![
+            (20, "gemini".into(), vec![20, 21]),
+            (30, "gemini".into(), vec![30]),
+        ]
+    );
+    let reg = Registry::default();
+    assert_eq!(pids(&stop(&root, &reg, 20).unwrap()), [20, 21]);
+    assert_eq!(pids(&stop(&root, &reg, 30).unwrap()), [30]);
+}
+
+#[test]
+fn doubt_about_a_parent_reaches_every_relaunch_below_it() {
+    let reg = Registry::default();
+    // (raiz, meio, folha) em toda ordem de pid; cada leitura tem outra semente
+    // de mapa, e por isso cada ordem e repetida.
+    for [top, mid, leaf] in [
+        [20, 21, 22],
+        [20, 22, 21],
+        [21, 20, 22],
+        [21, 22, 20],
+        [22, 20, 21],
+        [22, 21, 20],
+    ] {
+        let dir = TempDir::new("ac-hosted-doubt").unwrap();
+        let fp = fixture(
+            &dir,
+            &[
+                FakeProcess::new(10, 1, "claude"),
+                // Ilegivel: pode ser o gemini que abriu os outros dois.
+                proc_with(top, 10, "node", ""),
+                proc_with(mid, top, "node", GEMINI),
+                proc_with(leaf, mid, "node", GEMINI),
+                // Outro agente: seja qual for a sessao do meio, esta e so dele.
+                proc_with(40, mid, "python3", "python3 -m aider"),
+            ],
+        );
+        let root = fp.proc_root();
+        for _ in 0..8 {
+            for pid in [top, mid, leaf] {
+                let e = stop(&root, &reg, pid).unwrap_err();
+                assert!(
+                    matches!(e, Refusal::Unreadable { pid: p, .. } if p == top),
+                    "{top}/{mid}/{leaf}, alvo {pid}: {e:?}"
+                );
+            }
+            assert_eq!(pids(&stop(&root, &reg, 40).unwrap()), [40]);
+            let p = stop(&root, &reg, 10).unwrap();
+            assert_eq!(pids(&p), [10]);
+            assert!(
+                matches!(p.skipped[..], [(p, Refusal::Unreadable { .. })] if p == top),
+                "{:?}",
+                p.skipped
+            );
+        }
+    }
+}
+
+#[test]
+fn agy_inside_herdr_is_its_own_session() {
+    let dir = TempDir::new("ac-agy").unwrap();
+    let mut updated = proc_with(30, 12, "agy", "/home/u/.local/bin/agy");
+    updated.exe = Some("/home/u/.local/bin/agy.1797966744303353233.old".into());
+    let fp = fixture(
+        &dir,
+        &[
+            FakeProcess::new(10, 1, "herdr"),
+            FakeProcess::new(11, 10, "bash"),
+            FakeProcess::new(12, 10, "bash"),
+            FakeProcess::new(20, 11, "agy"),
+            proc_with(21, 20, "node", MCP),
+            updated,
+            FakeProcess::new(31, 30, "bash"),
+        ],
+    );
+    let root = fp.proc_root();
+    let snap = Sampler::new(Registry::default()).tick(&root).unwrap();
+    assert_eq!(
+        sessions(&snap),
+        vec![
+            (10, "herdr".into(), vec![10, 11, 12]),
+            (20, "agy".into(), vec![20, 21]),
+            (30, "agy".into(), vec![30, 31]),
+        ]
+    );
+    let reg = Registry::default();
+    assert_eq!(pids(&stop(&root, &reg, 20).unwrap()), [20, 21]);
+    assert_eq!(pids(&stop(&root, &reg, 30).unwrap()), [30, 31]);
+}
+
+const SANDBOX: &str = "codex-linux-sandbox --sandbox-policy-cwd /w -- bash";
+
+/// Processo do binario do codex: so a cmdline diz se e o agente ou o ajudante.
+fn codex(pid: u32, ppid: u32, cmdline: &str) -> FakeProcess {
+    let mut p = proc_with(pid, ppid, "codex", cmdline);
+    p.exe = Some("/opt/codex/bin/codex".into());
+    p
+}
+
+#[test]
+fn the_codex_sandbox_belongs_to_the_session_that_opened_it() {
+    let dir = TempDir::new("ac-codex-sandbox").unwrap();
+    let mut sandbox = codex(21, 20, SANDBOX);
+    sandbox.pss_kb = 5000;
+    sandbox.swap_pss_kb = 300;
+    let fp = fixture(
+        &dir,
+        &[
+            codex(20, 1, "/usr/lib/chatgpt/resources/codex app-server"),
+            sandbox.clone(),
+            FakeProcess::new(22, 21, "bash"),
+            // Orfao: nenhum codex acima.
+            codex(30, 1, SANDBOX),
+            FakeProcess::new(31, 30, "python"),
+            // Um codex de verdade aberto por outro continua a ser outra sessao.
+            codex(40, 22, "codex"),
+        ],
+    );
+    let root = fp.proc_root();
+    let mut s = Sampler::new(Registry::default());
+    let want = vec![
+        (20, "codex".to_string(), vec![20, 21, 22]),
+        (40, "codex".to_string(), vec![40]),
+    ];
+    assert_eq!(sessions(&s.tick(&root).unwrap()), want);
+
+    // 100 ticks de CPU do ajudante em 1 s de maquina: 100 % na sessao dona.
+    sandbox.utime += 100;
+    fp.add(&sandbox).unwrap();
+    fp.set_cpu(16, 100, 1500).unwrap();
+    let snap = s.tick(&root).unwrap();
+    assert_eq!(sessions(&snap), want);
+    let owner = snap.sessions.iter().find(|s| s.pid == 20).unwrap();
+    assert_eq!(owner.pss_bytes, Some((1024 + 5000 + 1024) * 1024));
+    assert_eq!(owner.swap_pss_bytes, Some(300 * 1024));
+    assert!((owner.cpu_pct.unwrap() - 100.0).abs() < 1e-6, "{owner:?}");
+
+    // As acoes veem a mesma coisa.
+    let reg = Registry::default();
+    assert_eq!(pids(&stop(&root, &reg, 20).unwrap()), [20, 21, 22]);
+    assert_eq!(pids(&stop(&root, &reg, 40).unwrap()), [40]);
+    for pid in [21, 30] {
+        let e = stop(&root, &reg, pid).unwrap_err();
+        assert!(
+            matches!(e, Refusal::NotASession { pid: p, .. } if p == pid),
+            "{e:?}"
+        );
+    }
+}
+
+#[test]
+fn a_codex_that_cannot_be_told_from_its_sandbox_is_left_out_of_actions() {
+    let dir = TempDir::new("ac-codex-unreadable").unwrap();
+    let fp = fixture(
+        &dir,
+        &[
+            codex(20, 1, "codex"),
+            codex(21, 20, ""),
+            FakeProcess::new(22, 21, "bash"),
+        ],
+    );
+    let root = fp.proc_root();
+    let p = stop(&root, &Registry::default(), 20).unwrap();
+    assert_eq!(pids(&p), [20]);
+    assert!(
+        matches!(p.skipped[..], [(21, Refusal::Unreadable { pid: 21, .. })]),
+        "{:?}",
+        p.skipped
+    );
+    // No sampler vale o `comm`, como antes de a cmdline ser lida.
+    let snap = Sampler::new(Registry::default()).tick(&root).unwrap();
+    assert_eq!(sessions(&snap).len(), 2);
+}
+
+#[test]
+fn the_sampler_rereads_a_codex_command_line_only_on_full_scans() {
+    let dir = TempDir::new("ac-codex-reads").unwrap();
+    let mut sandbox = codex(21, 20, SANDBOX);
+    let fp = fixture(
+        &dir,
+        &[
+            FakeProcess::new(10, 1, "claude"),
+            codex(20, 10, "codex"),
+            sandbox.clone(),
+            FakeProcess::new(50, 10, "bash"),
+        ],
+    );
+    let root = fp.counting_root();
+    let mut s = Sampler::new(Registry::default());
+    for t in 0..10 {
+        sandbox.io = Some([4096 * (t + 1), 0, 0, 0]);
+        fp.add(&sandbox).unwrap();
+        assert_eq!(s.tick(&root).unwrap().sessions.len(), 2, "tick {t}");
+    }
+    assert_eq!(root.read_count(21, "cmdline"), 2, "varreduras 0 e 5");
+    assert_eq!(root.read_count(50, "cmdline"), 0, "nao casou com o codex");
+
+    // Saindo, a cmdline fica vazia: vale o que ele era.
+    fp.add(&codex(21, 20, "")).unwrap();
+    assert_eq!(after_full_scan(&mut s, &root).len(), 2);
+    // Exec com o mesmo pid e starttime, e depois pid reusado.
+    fp.add(&codex(21, 20, "codex")).unwrap();
+    assert_eq!(after_full_scan(&mut s, &root).len(), 3);
+    let mut reused = codex(21, 20, SANDBOX);
+    reused.starttime = 2000;
+    fp.add(&reused).unwrap();
+    assert_eq!(s.tick(&root).unwrap().sessions.len(), 2, "sem esperar");
+}

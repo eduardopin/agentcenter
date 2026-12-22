@@ -16,4 +16,5 @@ pub static AIDER: AdapterSpec = AdapterSpec {
         modules: &["aider"],
         paths: &[],
     },
+    helper_argv0: &[],
 };
