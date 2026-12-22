@@ -8,6 +8,7 @@
 //! processo que so menciona o agente nos argumentos nao vire agente: agtop
 //! (MIT, `src/matchers.rs` @ 7876b33, `match_head`).
 
+pub mod agy;
 pub mod aider;
 pub mod claude;
 pub mod codex;
@@ -48,6 +49,23 @@ pub trait Adapter: Send + Sync {
     fn matches_hosted(&self, _cmd: &HostedCmd<'_>) -> bool {
         false
     }
+
+    /// Nomes de argv[0] com que o binario do agente roda como ajudante dele, e nao
+    /// como agente (ver [`is_helper`]). Vazio, o padrao: a cmdline de quem casou por
+    /// `comm`/`exe` nem precisa ser lida.
+    fn helper_argv0(&self) -> &[&str] {
+        &[]
+    }
+}
+
+/// Se o processo que `adapter` reconheceu por `comm`/`exe` e so um ajudante do
+/// agente: o basename do argv[0] da cmdline bruta `raw` esta em
+/// [`Adapter::helper_argv0`]. Ajudante nao e sessao: fica com o agente acima dele
+/// ou, sem nenhum, fora de tudo. Regra unica do sampler e das acoes.
+pub fn is_helper(adapter: &dyn Adapter, raw: &str) -> bool {
+    let argv0 = raw.split('\0').next().unwrap_or("");
+    let name = argv0.rsplit('/').next().unwrap_or(argv0);
+    adapter.helper_argv0().contains(&name)
 }
 
 /// Interpretador que hospeda agentes: o `comm` e dele, o agente esta no argv.
@@ -91,7 +109,8 @@ pub struct HostedCmd<'a> {
     pub target: Option<Target<'a>>,
 }
 
-/// Opcoes do node que consomem o argumento seguinte.
+/// Opcoes do node que consomem o argumento seguinte (`node --help` da 22, as de
+/// `=...`). As de valor opcional, como `--inspect`, e as do V8 so aceitam `=`.
 const NODE_VALUE_FLAGS: &[&str] = &[
     "-r",
     "--require",
@@ -101,11 +120,73 @@ const NODE_VALUE_FLAGS: &[&str] = &[
     "-C",
     "--conditions",
     "--env-file",
+    "--env-file-if-exists",
+    "--allow-fs-read",
+    "--allow-fs-write",
+    "--build-snapshot-config",
+    "--cpu-prof-dir",
+    "--cpu-prof-interval",
+    "--cpu-prof-name",
+    "--debug-port",
+    "--diagnostic-dir",
+    "--disable-proto",
+    "--disable-warning",
+    "--dns-result-order",
+    "--experimental-config-file",
+    "--experimental-default-type",
+    "--experimental-sea-config",
+    "--experimental-test-isolation",
+    "--heap-prof-dir",
+    "--heap-prof-interval",
+    "--heap-prof-name",
+    "--heapsnapshot-near-heap-limit",
+    "--heapsnapshot-signal",
+    "--icu-data-dir",
+    "--input-type",
+    "--inspect-port",
+    "--inspect-publish-uid",
+    "--localstorage-file",
+    "--max-http-header-size",
+    "--max-old-space-size-percentage",
+    "--network-family-autoselection-attempt-timeout",
+    "--openssl-config",
+    "--redirect-warnings",
+    "--report-dir",
+    "--report-directory",
+    "--report-filename",
+    "--report-signal",
+    "--secure-heap",
+    "--secure-heap-min",
+    "--snapshot-blob",
+    "--test-concurrency",
+    "--test-coverage-branches",
+    "--test-coverage-exclude",
+    "--test-coverage-functions",
+    "--test-coverage-include",
+    "--test-coverage-lines",
+    "--test-name-pattern",
+    "--test-reporter",
+    "--test-reporter-destination",
+    "--test-shard",
+    "--test-skip-pattern",
+    "--test-timeout",
+    "--title",
+    "--tls-cipher-list",
+    "--tls-keylog",
+    "--trace-event-categories",
+    "--trace-event-file-pattern",
+    "--trace-require-module",
+    "--unhandled-rejections",
+    "--use-largepages",
+    "--v8-pool-size",
+    "--watch-kill-signal",
+    "--watch-path",
 ];
-/// Opcoes do node cujo codigo vem na linha: nao ha script.
-const NODE_EVAL_FLAGS: &[&str] = &["-e", "--eval", "-p", "--print"];
-/// Opcoes do python que consomem o argumento seguinte.
-const PYTHON_VALUE_FLAGS: &[&str] = &["-W", "-X"];
+/// Opcoes do node sem script: o codigo vem na linha (tambem como
+/// `--eval=<codigo>`) ou e um comando do `package.json`.
+const NODE_EVAL_FLAGS: &[&str] = &["-e", "--eval", "-p", "-pe", "--print", "--run"];
+/// Opcao longa do python que consome o argumento seguinte (nao aceita `=`).
+const PYTHON_VALUE_FLAG: &str = "--check-hash-based-pycs";
 
 impl<'a> HostedCmd<'a> {
     /// `raw` e o conteudo de `/proc/<pid>/cmdline`: argumentos separados por NUL.
@@ -155,7 +236,8 @@ fn node_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'a>
         if a == "--" {
             return args.next().map(Target::Script);
         }
-        if NODE_EVAL_FLAGS.contains(&a) {
+        // `-` e o script na entrada padrao: o resto sao argumentos dele.
+        if a == "-" || NODE_EVAL_FLAGS.contains(&a.split('=').next().unwrap_or(a)) {
             return None;
         }
         if NODE_VALUE_FLAGS.contains(&a) {
@@ -172,23 +254,33 @@ fn node_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'a>
 
 fn python_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'a>> {
     while let Some(a) = args.next() {
-        if a == "-m" {
-            return args.next().map(Target::Module);
+        let Some(flags) = a.strip_prefix('-') else {
+            return Some(Target::Script(a));
+        };
+        if flags.is_empty() {
+            return None; // script na entrada padrao
         }
-        if let Some(m) = a.strip_prefix("-m") {
-            return Some(Target::Module(m));
-        }
-        if a.starts_with("-c") || a == "-" {
-            return None;
-        }
-        if PYTHON_VALUE_FLAGS.contains(&a) {
-            args.next();
+        if flags.starts_with('-') {
+            if a == PYTHON_VALUE_FLAG {
+                args.next();
+            }
             continue;
         }
-        if a.starts_with('-') {
+        // Letras juntas (`-Im`, `-Bc`): a primeira que pede valor leva o resto
+        // do argumento ou, se nao sobrou nada, o argumento seguinte.
+        let Some(i) = flags.find(['c', 'm', 'W', 'X']) else {
             continue;
+        };
+        let rest = &flags[i + 1..];
+        match flags.as_bytes()[i] {
+            b'c' => return None,
+            b'm' if rest.is_empty() => return args.next().map(Target::Module),
+            b'm' => return Some(Target::Module(rest)),
+            _ if rest.is_empty() => {
+                args.next();
+            }
+            _ => {}
         }
-        return Some(Target::Script(a));
     }
     None
 }
@@ -196,6 +288,8 @@ fn python_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'
 /// Regras de [`Adapter::matches_hosted`] de uma linha da tabela.
 #[derive(Debug)]
 pub struct HostedRule {
+    /// Interpretadores em que a regra vale (vazio = nao e agente hospedado).
+    pub interpreters: &'static [Interpreter],
     /// Nomes de script ([`HostedCmd::script_name`]).
     pub scripts: &'static [&'static str],
     /// Modulos de `python -m`: o proprio ou um submodulo (`aider` casa `aider.main`).
@@ -207,12 +301,16 @@ pub struct HostedRule {
 impl HostedRule {
     /// Agente que nao roda dentro de interpretador.
     pub const NONE: HostedRule = HostedRule {
+        interpreters: &[],
         scripts: &[],
         modules: &[],
         paths: &[],
     };
 
     fn matches(&self, cmd: &HostedCmd<'_>) -> bool {
+        if !self.interpreters.contains(&cmd.interpreter) {
+            return false;
+        }
         match cmd.target {
             Some(Target::Script(path)) => {
                 cmd.script_name().is_some_and(|n| self.scripts.contains(&n))
@@ -242,6 +340,8 @@ pub struct AdapterSpec {
     pub exe_names: &'static [&'static str],
     /// Regras para quando o processo e um interpretador ([`Registry::detect_with`]).
     pub hosted: HostedRule,
+    /// Ver [`Adapter::helper_argv0`].
+    pub helper_argv0: &'static [&'static str],
 }
 
 impl Adapter for AdapterSpec {
@@ -265,6 +365,10 @@ impl Adapter for AdapterSpec {
 
     fn matches_hosted(&self, cmd: &HostedCmd<'_>) -> bool {
         self.hosted.matches(cmd)
+    }
+
+    fn helper_argv0(&self) -> &[&str] {
+        self.helper_argv0
     }
 }
 
@@ -302,6 +406,7 @@ pub fn builtin() -> Vec<Box<dyn Adapter>> {
         Box::new(&aider::AIDER),
         Box::new(&goose::GOOSE),
         Box::new(&cursor_agent::CURSOR_AGENT),
+        Box::new(&agy::AGY),
     ]
 }
 
@@ -318,6 +423,9 @@ impl<T: Adapter + ?Sized> Adapter for &T {
     fn matches_hosted(&self, cmd: &HostedCmd<'_>) -> bool {
         (**self).matches_hosted(cmd)
     }
+    fn helper_argv0(&self) -> &[&str] {
+        (**self).helper_argv0()
+    }
 }
 
 /// Le a lista de `comm` extras ("a, b,,c" -> [a, b, c]); vazios e repetidos saem.
@@ -333,28 +441,66 @@ pub fn parse_extra_agents(value: &str) -> Vec<ExtraAgent> {
     out
 }
 
+/// Agente reconhecido num processo, ja sem emprestimo do [`Registry`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detected {
+    pub id: String,
+    pub role: AgentRole,
+    /// Reconhecido pela cmdline de um interpretador, nao por `comm` ou `exe`.
+    pub hosted: bool,
+}
+
+impl Detected {
+    pub fn new(adapter: &dyn Adapter, hosted: bool) -> Self {
+        Self {
+            id: adapter.id().to_string(),
+            role: adapter.role(),
+            hosted,
+        }
+    }
+
+    /// Filho direto do mesmo agente, os dois num interpretador: e o agente que
+    /// se relancou (o gemini faz isso) ou um fork dele, nao outra sessao.
+    pub fn relaunched_by(&self, parent: Option<&Detected>) -> bool {
+        self.hosted && parent.is_some_and(|p| p.hosted && p.id == self.id)
+    }
+}
+
 /// Conjunto de adapters consultado pela arvore. O primeiro que casa decide.
 pub struct Registry {
     adapters: Vec<Box<dyn Adapter>>,
+    extra: String,
 }
 
 impl Default for Registry {
     fn default() -> Self {
         Self {
             adapters: builtin(),
+            extra: String::new(),
         }
     }
 }
 
 impl Registry {
     pub fn new(adapters: Vec<Box<dyn Adapter>>) -> Self {
-        Self { adapters }
+        Self {
+            adapters,
+            extra: String::new(),
+        }
+    }
+
+    /// Lista de `comm` extras passada a [`Registry::with_extra`], se houver.
+    pub fn extra_agents(&self) -> &str {
+        &self.extra
     }
 
     /// Embutidos mais os extras de `value` (formato de [`EXTRA_AGENTS_ENV`]).
     /// Extra com o mesmo comm de um embutido e ignorado: o embutido vence.
     pub fn with_extra(value: &str) -> Self {
-        let mut r = Self::default();
+        let mut r = Self {
+            extra: value.to_string(),
+            ..Default::default()
+        };
         for extra in parse_extra_agents(value) {
             let taken = r
                 .adapters
@@ -379,7 +525,8 @@ impl Registry {
         self.adapters.iter().map(|a| a.id()).collect()
     }
 
-    /// Adapter que reconhece o processo, se houver.
+    /// Adapter que reconhece o processo por `comm`/`exe`, se houver. Se ele tem
+    /// [`Adapter::helper_argv0`], falta conferir [`is_helper`] com a cmdline.
     pub fn detect(
         &self,
         comm: &str,
@@ -395,7 +542,8 @@ impl Registry {
     /// um interpretador ([`interpreter`]), le a cmdline e consulta
     /// [`Adapter::matches_hosted`]. `cmdline` devolve o conteudo bruto de
     /// `/proc/<pid>/cmdline` (argumentos separados por NUL) e so e chamado
-    /// nesse caso, como `exe`. Match por `comm`/`exe` vence o do argv.
+    /// nesse caso, ou para descartar um ajudante ([`is_helper`]) de quem ja casou.
+    /// Match por `comm`/`exe` vence o do argv.
     pub fn detect_with(
         &self,
         comm: &str,
@@ -403,14 +551,99 @@ impl Registry {
         cmdline: &mut dyn FnMut() -> Option<String>,
     ) -> Option<&dyn Adapter> {
         if let Some(a) = self.detect(comm, exe) {
-            return Some(a);
+            let helper =
+                !a.helper_argv0().is_empty() && cmdline().is_some_and(|raw| is_helper(a, &raw));
+            return (!helper).then_some(a);
         }
         let interp = interpreter(comm)?;
-        let raw = cmdline()?;
-        let cmd = HostedCmd::parse(interp, &raw);
+        self.detect_hosted(interp, &cmdline()?)
+    }
+
+    /// Agente que o interpretador `interp` executa, pela cmdline bruta `raw`.
+    pub fn detect_hosted(&self, interp: Interpreter, raw: &str) -> Option<&dyn Adapter> {
+        let cmd = HostedCmd::parse(interp, raw);
         self.adapters
             .iter()
             .find(|a| a.matches_hosted(&cmd))
             .map(|a| a.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(comm: &str, exe: &str, cmdline: &str) -> Option<String> {
+        Registry::default()
+            .detect_with(comm, &mut || Some(exe.into()), &mut || Some(cmdline.into()))
+            .map(|a| a.id().to_string())
+    }
+
+    #[test]
+    fn the_debug_port_value_is_not_the_script() {
+        for raw in [
+            "node\0--debug-port\09229\0/path/to/gemini\0",
+            "node\0--debug-port=9229\0/path/to/gemini\0",
+            "node\0--inspect-port\09229\0/path/to/gemini\0",
+        ] {
+            let cmd = HostedCmd::parse(Interpreter::Node, raw);
+            assert_eq!(cmd.script(), Some("/path/to/gemini"), "{raw:?}");
+            assert_eq!(
+                found("node", "node", raw).as_deref(),
+                Some("gemini"),
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn agy_is_known_by_comm_even_after_it_updates_itself() {
+        for exe in ["agy", "agy.1797966744303353233.old"] {
+            assert_eq!(found("agy", exe, "agy\0").as_deref(), Some("agy"), "{exe}");
+        }
+        assert_eq!(found("agy-helper", "agy", "x\0").as_deref(), Some("agy"));
+        assert_eq!(found("agyle", "agyle", "agyle\0"), None);
+    }
+
+    #[test]
+    fn the_codex_sandbox_is_told_apart_by_argv0_only() {
+        for raw in [
+            "codex-linux-sandbox\0--sandbox-policy-cwd\0/w\0",
+            "/home/u/.codex/tmp/codex-linux-sandbox\0--\0ls\0",
+        ] {
+            assert_eq!(found("codex", "codex", raw), None, "{raw:?}");
+            // Aberto por um link com o nome dele: `comm` truncado, `exe` codex.
+            assert_eq!(found("codex-linux-san", "codex", raw), None, "{raw:?}");
+        }
+        for raw in [
+            "codex\0",
+            "/usr/lib/chatgpt/resources/codex\0app-server\0",
+            // So menciona o ajudante.
+            "codex\0exec\0codex-linux-sandbox\0",
+            "",
+        ] {
+            assert_eq!(
+                found("codex", "codex", raw).as_deref(),
+                Some("codex"),
+                "{raw:?}"
+            );
+        }
+        // Regra so do codex.
+        assert_eq!(
+            found("claude", "claude", "codex-linux-sandbox\0").as_deref(),
+            Some("claude")
+        );
+    }
+
+    #[test]
+    fn the_command_line_is_read_only_for_agents_that_have_helpers() {
+        for (comm, want) in [("codex", 1), ("claude", 0), ("agy", 0), ("bash", 0)] {
+            let mut reads = 0;
+            Registry::default().detect_with(comm, &mut || None, &mut || {
+                reads += 1;
+                None
+            });
+            assert_eq!(reads, want, "{comm}");
+        }
     }
 }

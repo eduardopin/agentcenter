@@ -276,8 +276,10 @@ fn summary_opens_nothing_reads_per_tick_are_unchanged() {
         per_tick.push(delta);
     }
     // Medido na main af037d3 (antes do resumo), mesmo mundo e mesma conta:
-    // [55, 22, 4]. O resumo nao muda nenhum tick.
-    assert_eq!(per_tick, [55, 22, 4]);
+    // [55, 22, 4]. O resumo nao muda nenhum tick. O 57 sao duas
+    // cmdlines lidas no primeiro tick: a do unico `node` do mundo, para saber se
+    // hospeda um agente, e a do unico `codex`, para saber se e o sandbox dele.
+    assert_eq!(per_tick, [57, 22, 4]);
 }
 
 /// Sessao com o overlay dado e, se `tokens`, o cockpit dessas contas (e o

@@ -13,4 +13,5 @@ pub static GOOSE: AdapterSpec = AdapterSpec {
     comms: &["goose"],
     exe_names: &[],
     hosted: HostedRule::NONE,
+    helper_argv0: &[],
 };

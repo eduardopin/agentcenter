@@ -269,13 +269,15 @@ binary whose `comm` is `goose`.
 ```rust
 //! Goose: binario nativo `goose`.
 
-use super::{AdapterSpec, AgentRole};
+use super::{AdapterSpec, AgentRole, HostedRule};
 
 pub static GOOSE: AdapterSpec = AdapterSpec {
     id: "goose",
     role: AgentRole::Agent,
     comms: &["goose"],
     exe_names: &[],
+    hosted: HostedRule::NONE,
+    helper_argv0: &[],
 };
 ```
 

@@ -216,7 +216,7 @@
 
       <section class="works" id="integrations" aria-labelledby="works-title">
         <div class="shell">
-          <h2 id="works-title">Agents it finds by name</h2>
+          <h2 id="works-title">Agents it finds on its own</h2>
           <ul class="agents">
             <li>Claude Code</li>
             <li>Codex CLI</li>
@@ -226,15 +226,18 @@
             <li>OpenCode</li>
             <li>Aider</li>
             <li>Goose</li>
+            <li>Gemini CLI</li>
+            <li>Cursor Agent</li>
+            <li>Antigravity CLI</li>
           </ul>
           <dl class="answers">
             <div>
               <dt>How far each one is tested</dt>
-              <dd>Claude Code, Codex and pi are in the recorded snapshot above. The other five are covered by detection tests, not yet by a live session.</dd>
+              <dd>Claude Code, Codex and pi are in the recorded snapshot above, and Antigravity CLI has been seen in a live session. The other seven are covered by detection tests, not yet by a live session.</dd>
             </div>
             <div>
               <dt>An agent that is not listed</dt>
-              <dd>Name its process in <code>AGENTCENTER_EXTRA_AGENTS</code> and it is grouped the same way. An agent that shows up only as <code>node</code> or <code>python</code> is not detected yet. Gemini CLI and Cursor Agent usually run that way.</dd>
+              <dd>Name its process in <code>AGENTCENTER_EXTRA_AGENTS</code> and it is grouped the same way. One that shows up only as <code>node</code> or <code>python</code> needs an adapter of its own.</dd>
             </div>
             <div>
               <dt>herdr</dt>

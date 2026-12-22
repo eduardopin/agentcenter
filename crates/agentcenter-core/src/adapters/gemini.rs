@@ -6,9 +6,9 @@
 //!
 //! O gemini se relanca como filho node com `--max-old-space-size` (ver
 //! `getNodeMemoryArgs` e `GEMINI_CLI_NO_RELAUNCH` no bundle): pai e filho casam.
-//! Juntar os dois numa sessao so e da atribuicao (tree.rs), nao daqui.
+//! Quem junta os dois numa sessao so e [`super::Detected::relaunched_by`].
 
-use super::{AdapterSpec, AgentRole, HostedRule};
+use super::{AdapterSpec, AgentRole, HostedRule, Interpreter};
 
 pub static GEMINI: AdapterSpec = AdapterSpec {
     id: "gemini",
@@ -17,8 +17,10 @@ pub static GEMINI: AdapterSpec = AdapterSpec {
     comms: &["gemini"],
     exe_names: &[],
     hosted: HostedRule {
+        interpreters: &[Interpreter::Node],
         scripts: &["gemini"],
         modules: &[],
         paths: &[("/@google/gemini-cli/", "/index.js")],
     },
+    helper_argv0: &[],
 };

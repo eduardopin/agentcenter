@@ -14,4 +14,5 @@ pub static KIRO: AdapterSpec = AdapterSpec {
     comms: &["kiro-cli-chat"],
     exe_names: &[],
     hosted: HostedRule::NONE,
+    helper_argv0: &[],
 };

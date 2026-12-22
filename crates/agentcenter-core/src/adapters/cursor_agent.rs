@@ -7,7 +7,7 @@
 //! (`diff-worker.js`...) nao. `comm` "cursor-agent" segue o agtop
 //! (MIT, `src/matchers.rs` @ 7876b33).
 
-use super::{AdapterSpec, AgentRole, HostedRule};
+use super::{AdapterSpec, AgentRole, HostedRule, Interpreter};
 
 pub static CURSOR_AGENT: AdapterSpec = AdapterSpec {
     id: "cursor-agent",
@@ -15,8 +15,10 @@ pub static CURSOR_AGENT: AdapterSpec = AdapterSpec {
     comms: &["cursor-agent"],
     exe_names: &[],
     hosted: HostedRule {
+        interpreters: &[Interpreter::Node],
         scripts: &[],
         modules: &[],
         paths: &[("/cursor-agent/versions/", "/index.js")],
     },
+    helper_argv0: &[],
 };

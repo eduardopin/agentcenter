@@ -8,4 +8,5 @@ pub static PI: AdapterSpec = AdapterSpec {
     comms: &["pi"],
     exe_names: &[],
     hosted: HostedRule::NONE,
+    helper_argv0: &[],
 };

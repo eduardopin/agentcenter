@@ -855,6 +855,7 @@ fn provider_by_agent() {
         ("claude", "anthropic"),
         ("codex", "openai"),
         ("gemini", "google"),
+        ("agy", "google"),
         ("copilot", "github"),
         ("kiro", "aws"),
         ("cursor-agent", "cursor"),

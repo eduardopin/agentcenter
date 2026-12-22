@@ -856,5 +856,6 @@ fn cmdline_and_cwd_on_appearance_full_scan_and_every_tick_for_the_selected() {
     assert_eq!(reads(20), (11, 11), "selecionada: todo tick");
     assert_eq!(reads(30), (3, 3), "quieta: 0, 5 e 10");
     assert_eq!(reads(40), (4, 4), "ativa: 0, 5, 7 (pid reusado) e 10");
-    assert_eq!(reads(31), (0, 0), "so o agente");
+    // Interpretador sem agente: a cmdline diz isso nas varreduras 0 e 5.
+    assert_eq!(reads(31), (2, 0), "node que nao e agente");
 }

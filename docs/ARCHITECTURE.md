@@ -283,7 +283,7 @@ declares (pi's `provider`, Codex's `session_meta.model_provider`), lowercased,
 with `openai-codex` read as `openai`; a declared value outside the alphabet is
 dropped whole, not sanitized. Otherwise the agent's (`claude` -> anthropic,
 `codex` -> openai, `gemini` -> google, `copilot` -> github, `kiro` -> aws,
-`cursor-agent` -> cursor), otherwise the model prefix (`claude-`, `gpt-`,
+`cursor-agent` -> cursor, `agy` -> google), otherwise the model prefix (`claude-`, `gpt-`,
 `o1`/`o3`/`o4`, `codex-`, `gemini-`, `<vendor>/`), otherwise `null`. It is set
 for every agent session, with or without a matched transcript.
 
@@ -614,10 +614,10 @@ project.
 | Agent | Detection | Overlay data |
 |---|---|---|
 | Claude Code | `claude` binary / node script | `~/.claude/sessions/<pid>.json`, `~/.claude/projects/*/*.jsonl` |
-| Codex | `codex` | `~/.codex/sessions/**/rollout-*.jsonl` |
+| Codex | `codex`, except when `argv[0]` is `codex-linux-sandbox` (its sandbox helper) | `~/.codex/sessions/**/rollout-*.jsonl` |
 | pi | `pi` (node) | `~/.pi/agent/sessions/*/*.jsonl` |
 | herdr | `herdr` server (measured as its own row) | `herdr agent list` / socket API: workspace, pane, status, title |
-| Gemini, Copilot CLI, Kiro, opencode, Aider, Goose, cursor-agent | executable match | detection only in v0.1; overlays as contributed |
+| Gemini, Copilot CLI, Kiro, opencode, Aider, Goose, cursor-agent, Antigravity CLI (`agy`) | executable match | detection only in v0.1; overlays as contributed |
 
 Adapters are a trait plus a data table, so adding an agent is one file and one
 test fixture.

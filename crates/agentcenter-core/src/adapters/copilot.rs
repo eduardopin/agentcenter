@@ -14,4 +14,5 @@ pub static COPILOT: AdapterSpec = AdapterSpec {
     comms: &["copilot"],
     exe_names: &[],
     hosted: HostedRule::NONE,
+    helper_argv0: &[],
 };

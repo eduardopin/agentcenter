@@ -16,8 +16,9 @@ activity.
 AgentCenter groups the process tree by coding session and samples CPU, PSS plus
 swap, read/write throughput, and I/O stall. It has a GTK4/libadwaita desktop app
 and a Rust CLI that prints a table or JSON. It detects Claude Code, Codex, pi,
-Copilot CLI, Kiro CLI, OpenCode, Aider and Goose by process name. Agents that run
-as plain `node`, usually Gemini CLI and Cursor Agent, are not detected yet.
+Copilot CLI, Kiro CLI, OpenCode, Aider, Goose, Gemini CLI, Cursor Agent and
+Antigravity CLI. I have seen the first three and Antigravity CLI in live
+sessions; the others only have detection tests.
 
 This is Linux-only and pre-alpha. The D-state performance gate passes in CI with
 almost no headroom (4.727 ms against a budget below 5 ms on commit 014a336); the
@@ -83,9 +84,9 @@ Claude Code can start MCP servers, shells, or builds. AgentCenter groups that
 whole process tree under the coding session and reports CPU, proportional memory
 and swap, disk throughput, and I/O stall.
 
-It also detects Codex, pi, Copilot CLI, Kiro CLI, OpenCode, Aider and Goose by
-process name. Agents that run as plain `node`, usually Gemini CLI and Cursor
-Agent, are not detected yet.
+It also detects Codex, pi, Copilot CLI, Kiro CLI, OpenCode, Aider, Goose, Gemini
+CLI, Cursor Agent and Antigravity CLI. Beyond Claude Code, only Codex, pi and
+Antigravity CLI have been seen in live sessions; the others only have detection tests.
 
 Honest status: Linux-only, source-only, and pre-alpha. The last recorded
 GUI measurements miss their budgets, and control features still have incomplete
