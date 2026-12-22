@@ -68,6 +68,18 @@ impl Gate {
     }
 }
 
+/// How long the data tick may stay quiet before the one-second timer polls
+/// in its place.
+pub const TICK_SILENT_MS: u64 = 1_900;
+
+/// Whether the one-second timer polls now. Each data tick already polls, and
+/// a timer poll between two ticks that turns the note's second over makes the
+/// window paint twice a second; so the timer polls only while no tick has
+/// polled within [`TICK_SILENT_MS`].
+pub fn timer_polls(last_tick_ms: Option<u64>, now_ms: u64) -> bool {
+    last_tick_ms.is_none_or(|at| now_ms >= at && now_ms - at >= TICK_SILENT_MS)
+}
+
 /// `Sorted by 30-min spend - updated 12 s ago`.
 pub fn sorted_by_text(order: &str, age_s: Option<u64>) -> String {
     match age_s {
@@ -201,6 +213,27 @@ mod tests {
         assert_eq!(g.age_s(10 * S + 999), Some(0));
         assert_eq!(g.age_s(22 * S), Some(12));
         assert_eq!(g.age_s(5 * S), Some(0), "a clock step back is not negative");
+    }
+
+    #[test]
+    fn the_timer_polls_only_while_the_data_tick_is_silent() {
+        assert!(
+            timer_polls(None, 5 * S),
+            "no tick yet: the timer keeps the note fresh"
+        );
+        assert!(
+            !timer_polls(Some(10 * S), 10 * S + 400),
+            "a tick just polled"
+        );
+        assert!(!timer_polls(Some(10 * S), 10 * S + TICK_SILENT_MS - 1));
+        assert!(
+            timer_polls(Some(10 * S), 10 * S + TICK_SILENT_MS),
+            "the tick went quiet"
+        );
+        assert!(
+            !timer_polls(Some(10 * S), 9 * S),
+            "a clock step back is not silence"
+        );
     }
 
     #[test]

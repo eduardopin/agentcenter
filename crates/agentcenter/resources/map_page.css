@@ -88,7 +88,7 @@ legendglyph.swapped {
 }
 legendglyph > hatch,
 memorybar > segment > hatch {
-  opacity: var(--ac-hatch-opacity);
+  color: alpha(currentColor, var(--ac-hatch-opacity));
 }
 
 /* Memory bar under 600 px: the map's fills, free RAM dashed. */

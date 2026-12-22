@@ -428,6 +428,7 @@ struct Order {
     view: gtk::ListView,
     scroll: gtk::Adjustment,
     note: gtk::Label,
+    ticked_at: Cell<Option<u64>>,
 }
 
 impl Order {
@@ -776,6 +777,7 @@ impl SessionList {
             view: view.clone(),
             scroll: scrolled.vadjustment(),
             note: note.clone(),
+            ticked_at: Cell::new(None),
         });
         order.refresh_note(now_ms());
         // A hold that ends lets the waiting reorder through.
@@ -796,7 +798,10 @@ impl SessionList {
         let weak = Rc::downgrade(&order);
         gtk::glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
             Some(o) => {
-                o.poll(now_ms());
+                let now = now_ms();
+                if reorder::timer_polls(o.ticked_at.get(), now) {
+                    o.poll(now);
+                }
                 gtk::glib::ControlFlow::Continue
             }
             None => gtk::glib::ControlFlow::Break,
@@ -1144,11 +1149,13 @@ impl SessionList {
                 pos => scroll_when_laid_out(&view, &adj, pos, &pending),
             });
         }
+        let now = now_ms();
+        self.order.ticked_at.set(Some(now));
         if applied.is_empty() || !applied.touches(self.key.get().props()) {
-            self.order.poll(now_ms());
+            self.order.poll(now);
             return;
         }
-        self.order.want(now_ms());
+        self.order.want(now);
     }
 }
 
@@ -1731,6 +1738,27 @@ mod tests {
             assert!(!list.agent_menu.is_visible());
             assert_eq!(list.agent_menu.selected(), 0, "back on All");
             assert_eq!(list.selection.n_items(), 2, "codex and the multiplexer");
+        });
+    }
+
+    #[test]
+    fn every_data_tick_keeps_the_note_timer_quiet() {
+        gtk::test_synced(|| {
+            adw::init().expect("isolated test display required");
+            let mut m = SessionModel::default();
+            let list = SessionList::new(&m);
+            assert_eq!(list.order.ticked_at.get(), None, "no tick yet");
+            list.update(&m.apply(&mixed(false), None));
+            let first = list.order.ticked_at.get().expect("a changed tick stamps");
+            assert!(!reorder::timer_polls(Some(first), first + 1_000));
+            list.update(&m.apply(&mixed(false), None));
+            let second = list
+                .order
+                .ticked_at
+                .get()
+                .expect("an unchanged tick stamps");
+            assert!(second >= first);
+            assert!(!reorder::timer_polls(Some(second), second + 1_000));
         });
     }
 
