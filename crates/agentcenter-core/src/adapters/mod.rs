@@ -288,6 +288,8 @@ fn python_target<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<Target<'
 /// Regras de [`Adapter::matches_hosted`] de uma linha da tabela.
 #[derive(Debug)]
 pub struct HostedRule {
+    /// Interpretadores em que a regra vale (vazio = nao e agente hospedado).
+    pub interpreters: &'static [Interpreter],
     /// Nomes de script ([`HostedCmd::script_name`]).
     pub scripts: &'static [&'static str],
     /// Modulos de `python -m`: o proprio ou um submodulo (`aider` casa `aider.main`).
@@ -299,12 +301,16 @@ pub struct HostedRule {
 impl HostedRule {
     /// Agente que nao roda dentro de interpretador.
     pub const NONE: HostedRule = HostedRule {
+        interpreters: &[],
         scripts: &[],
         modules: &[],
         paths: &[],
     };
 
     fn matches(&self, cmd: &HostedCmd<'_>) -> bool {
+        if !self.interpreters.contains(&cmd.interpreter) {
+            return false;
+        }
         match cmd.target {
             Some(Target::Script(path)) => {
                 cmd.script_name().is_some_and(|n| self.scripts.contains(&n))
@@ -463,25 +469,38 @@ impl Detected {
 /// Conjunto de adapters consultado pela arvore. O primeiro que casa decide.
 pub struct Registry {
     adapters: Vec<Box<dyn Adapter>>,
+    extra: String,
 }
 
 impl Default for Registry {
     fn default() -> Self {
         Self {
             adapters: builtin(),
+            extra: String::new(),
         }
     }
 }
 
 impl Registry {
     pub fn new(adapters: Vec<Box<dyn Adapter>>) -> Self {
-        Self { adapters }
+        Self {
+            adapters,
+            extra: String::new(),
+        }
+    }
+
+    /// Lista de `comm` extras passada a [`Registry::with_extra`], se houver.
+    pub fn extra_agents(&self) -> &str {
+        &self.extra
     }
 
     /// Embutidos mais os extras de `value` (formato de [`EXTRA_AGENTS_ENV`]).
     /// Extra com o mesmo comm de um embutido e ignorado: o embutido vence.
     pub fn with_extra(value: &str) -> Self {
-        let mut r = Self::default();
+        let mut r = Self {
+            extra: value.to_string(),
+            ..Default::default()
+        };
         for extra in parse_extra_agents(value) {
             let taken = r
                 .adapters

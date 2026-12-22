@@ -850,3 +850,94 @@ fn the_sampler_rereads_a_codex_command_line_only_on_full_scans() {
     fp.add(&reused).unwrap();
     assert_eq!(s.tick(&root).unwrap().sessions.len(), 2, "sem esperar");
 }
+
+#[test]
+fn hosted_rules_match_only_their_expected_interpreter() {
+    let reg = Registry::default();
+    let py_gemini = "python3\0/srv/gemini.py\0";
+    let node_aider = "node\0/srv/aider.js\0";
+    let node_gemini = "node\0/srv/gemini.js\0";
+    let py_aider = "python3\0/srv/aider.py\0";
+    assert!(
+        reg.detect_hosted(agentcenter_core::adapters::Interpreter::Python, py_gemini)
+            .is_none()
+    );
+    assert!(
+        reg.detect_hosted(agentcenter_core::adapters::Interpreter::Node, node_aider)
+            .is_none()
+    );
+    assert_eq!(
+        reg.detect_hosted(agentcenter_core::adapters::Interpreter::Node, node_gemini)
+            .map(|a| a.id()),
+        Some("gemini")
+    );
+    assert_eq!(
+        reg.detect_hosted(agentcenter_core::adapters::Interpreter::Python, py_aider)
+            .map(|a| a.id()),
+        Some("aider")
+    );
+}
+
+#[test]
+fn unreadable_cmdline_reads_do_not_settle_a_negative_cache_entry() {
+    let dir = TempDir::new("ac-unreadable-cache").unwrap();
+    let mut node = FakeProcess::new(20, 1, "node");
+    node.cmdline = String::new();
+    let fp = fixture(&dir, &[FakeProcess::new(10, 1, "claude"), node.clone()]);
+    let root = fp.proc_root();
+    let mut s = Sampler::new(Registry::default());
+    // Duas varreduras completas com cmdline vazia/ilegivel nao devem consolidar
+    // o negativo no cache.
+    assert_eq!(s.tick(&root).unwrap().sessions.len(), 1);
+    assert_eq!(after_full_scan(&mut s, &root).len(), 1);
+    assert_eq!(after_full_scan(&mut s, &root).len(), 1);
+    // Quando a cmdline aparece com o mesmo pid e starttime, o agente e visto.
+    node.cmdline = "node\0/usr/local/bin/gemini\0".into();
+    fp.add(&node).unwrap();
+    assert_eq!(after_full_scan(&mut s, &root).len(), 2);
+}
+
+#[test]
+fn execute_revalidates_session_ownership_after_planning() {
+    use agentcenter_core::actions::Delivery;
+
+    let dir = TempDir::new("ac-exec-revalidate").unwrap();
+    let mut child = FakeProcess::new(21, 20, "bash");
+    let fp = fixture(&dir, &[FakeProcess::new(20, 1, "claude"), child.clone()]);
+    let root = fp.proc_root();
+    let plan = stop(&root, &Registry::default(), 20).unwrap();
+    assert_eq!(pids(&plan), [20, 21]);
+
+    // Entre o planejamento e a execucao, o filho 21 faz exec (mesmo starttime!)
+    // virando uma sessao Gemini independente: nao pode receber o sinal de 20.
+    child.comm = "node".into();
+    child.cmdline = "node\0/usr/local/bin/gemini\0".into();
+    fp.add(&child).unwrap();
+
+    let mut sent = Vec::new();
+    let out = plan.execute_with(&root, |pid, sig| {
+        sent.push((pid, sig));
+        Ok(())
+    });
+    assert_eq!(sent.len(), 1, "so a raiz 20 recebe o sinal");
+    assert_eq!(sent[0].0, 20);
+    assert_eq!(out[0].delivery, Delivery::Sent);
+    assert_eq!(out[1].pid, 21);
+    assert_eq!(out[1].delivery, Delivery::Reused);
+
+    // Se a propria raiz 20 faz exec para um processo comum (mesmo starttime),
+    // nada da sessao e sinalizado.
+    let mut non_agent = FakeProcess::new(20, 1, "bash");
+    non_agent.starttime = 1000;
+    fp.add(&non_agent).unwrap();
+    let mut sent_after = Vec::new();
+    let out_after = plan.execute_with(&root, |pid, sig| {
+        sent_after.push((pid, sig));
+        Ok(())
+    });
+    assert!(
+        sent_after.is_empty(),
+        "raiz deixou de ser sessao: {sent_after:?}"
+    );
+    assert!(out_after.iter().all(|o| o.delivery == Delivery::Reused));
+}

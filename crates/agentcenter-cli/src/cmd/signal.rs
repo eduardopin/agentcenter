@@ -261,6 +261,7 @@ mod tests {
                     mine: 1000,
                 },
             )],
+            extra_agents: String::new(),
         };
         let out = render_plan(&plan);
         assert!(out.starts_with("SIGSTOP to session 10 (claude): 2 processes\n"));
@@ -296,6 +297,7 @@ mod tests {
                 swap_pss_bytes: None,
             }],
             skipped: vec![(5, why.clone())],
+            extra_agents: String::new(),
         };
         let multiplexer = Refusal::Multiplexer {
             pid: 6,

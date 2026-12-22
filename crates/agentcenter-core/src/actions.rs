@@ -299,6 +299,10 @@ pub struct Plan {
     pub victims: Vec<Victim>,
     /// Processos da sessao que nao recebem o sinal (ex.: outro usuario).
     pub skipped: Vec<(u32, Refusal)>,
+    /// Extras do `Registry` usado ao planejar, para revalidar a sessao antes
+    /// de enviar sinais.
+    #[doc(hidden)]
+    pub extra_agents: String,
 }
 
 /// O que aconteceu com um alvo.
@@ -553,6 +557,7 @@ pub fn plan(
         target,
         victims: Vec::new(),
         skipped: Vec::new(),
+        extra_agents: registry.extra_agents().to_string(),
     };
     if let Target::Process(_) = target {
         plan.victims.push(victim(root, &head, &mut buf));
@@ -636,8 +641,10 @@ impl Plan {
     /// Como [`Plan::execute`], com `send(pid, sinal)` no lugar de `kill(2)`.
     /// SIGSTOP, SIGTERM e SIGKILL vao da raiz para as folhas (o pai parado nao
     /// recria o filho); SIGCONT das folhas para a raiz (o filho volta antes do
-    /// pai que o espera). Cada alvo e relido de `root` logo antes do sinal:
-    /// starttime diferente e pid reutilizado, e o alvo e pulado.
+    /// pai que o espera). Em alvos de sessao, a arvore e relida antes do
+    /// primeiro sinal para confirmar que a raiz e cada alvo ainda pertencem a
+    /// mesma sessao; logo antes de cada sinal, `starttime`, estado e mudanca de
+    /// `comm` sao reconferidos.
     pub fn execute_with(
         &self,
         root: &ProcRoot,
@@ -645,22 +652,122 @@ impl Plan {
     ) -> Vec<Outcome> {
         let signal = self.action.signal();
         let mut buf = String::new();
+        let reg = Registry::with_extra(&self.extra_agents);
+
+        type SessionCheck = Result<(Tree, u32, String), (Option<Tree>, Refusal)>;
+        // Para sessao, revalida identidade da raiz e propriedade de cada alvo
+        // antes de disparar o primeiro sinal (fecha a janela entre confirmacao
+        // e execucao, inclusive quando um processo faz exec para outro agente).
+        let session_check: Option<SessionCheck> = match self.target {
+            Target::Session(root_pid) => {
+                let root_start = self
+                    .victims
+                    .iter()
+                    .find(|v| v.pid == root_pid)
+                    .map(|v| v.starttime);
+                match (root_start, Tree::read(root, &reg, root_pid, &mut buf)) {
+                    (Some(st0), Ok(tree)) => match tree.root(root_pid, st0) {
+                        Ok((_, agent, _)) => {
+                            let agent = agent.to_string();
+                            Some(Ok((tree, root_pid, agent)))
+                        }
+                        Err(why) => Some(Err((Some(tree), why))),
+                    },
+                    (None, Ok(tree)) => {
+                        Some(Err((Some(tree), Refusal::NotFound { pid: root_pid })))
+                    }
+                    (_, Err(why)) => Some(Err((None, why))),
+                }
+            }
+            Target::Process(_) => None,
+        };
+
         let order: Box<dyn Iterator<Item = &Victim>> = match self.action {
             Action::Cont => Box::new(self.victims.iter().rev()),
             _ => Box::new(self.victims.iter()),
         };
         order
             .map(|v| {
+                if let Some(check) = &session_check {
+                    match check {
+                        Err((tree_opt, why)) => {
+                            let delivery = match tree_opt.as_ref().and_then(|t| t.stats.get(&v.pid))
+                            {
+                                None => match read_stat(root, v.pid, &mut buf) {
+                                    None => Delivery::Gone,
+                                    Some(st) if st.state == 'Z' || st.state == 'X' => {
+                                        Delivery::Gone
+                                    }
+                                    Some(_) if matches!(why, Refusal::Unreadable { .. }) => {
+                                        Delivery::Failed(why.to_string())
+                                    }
+                                    Some(_) => Delivery::Reused,
+                                },
+                                Some(st) if st.state == 'Z' || st.state == 'X' => Delivery::Gone,
+                                Some(_) if matches!(why, Refusal::Unreadable { .. }) => {
+                                    Delivery::Failed(why.to_string())
+                                }
+                                Some(_) => Delivery::Reused,
+                            };
+                            return Outcome {
+                                pid: v.pid,
+                                delivery,
+                            };
+                        }
+                        Ok((tree, root_pid, _)) => {
+                            let owned = tree.stats.get(&v.pid).is_some_and(|st| {
+                                st.starttime == v.starttime
+                                    && st.state != 'Z'
+                                    && st.state != 'X'
+                                    && tree.owns(*root_pid, st)
+                            });
+                            if !owned {
+                                let delivery = match read_stat(root, v.pid, &mut buf) {
+                                    None => Delivery::Gone,
+                                    Some(st) if st.state == 'Z' || st.state == 'X' => {
+                                        Delivery::Gone
+                                    }
+                                    Some(_) => Delivery::Reused,
+                                };
+                                return Outcome {
+                                    pid: v.pid,
+                                    delivery,
+                                };
+                            }
+                        }
+                    }
+                }
                 let delivery = match read_stat(root, v.pid, &mut buf) {
                     None => Delivery::Gone,
                     Some(st) if st.starttime != v.starttime => Delivery::Reused,
                     Some(st) if st.state == 'Z' || st.state == 'X' => Delivery::Gone,
-                    Some(_) => match send(v.pid, signal) {
-                        Ok(()) => Delivery::Sent,
-                        // ESRCH: saiu entre a releitura e o sinal.
-                        Err(e) if e.raw_os_error() == Some(3) => Delivery::Gone,
-                        Err(e) => Delivery::Failed(e.to_string()),
-                    },
+                    Some(st) => {
+                        let identity_ok = match &session_check {
+                            Some(Ok((tree, root_pid, root_agent)))
+                                if tree
+                                    .stats
+                                    .get(&v.pid)
+                                    .is_some_and(|old| old.comm != st.comm) =>
+                            {
+                                match detect(&reg, root, &st, &mut buf) {
+                                    Ok(None) => v.pid != *root_pid,
+                                    Ok(Some(d)) => v.pid == *root_pid && d.id == *root_agent,
+                                    Err(_) => false,
+                                }
+                            }
+                            _ => true,
+                        };
+                        if !identity_ok {
+                            Delivery::Reused
+                        } else {
+                            match send(v.pid, signal) {
+                                Ok(()) => Delivery::Sent,
+                                // ESRCH: saiu entre a releitura e o sinal.
+                                Err(e) if e.raw_os_error() == Some(3) => Delivery::Gone,
+                                Err(e) => Delivery::Failed(e.to_string()),
+                            }
+                        }
+                    }
                 };
                 Outcome {
                     pid: v.pid,

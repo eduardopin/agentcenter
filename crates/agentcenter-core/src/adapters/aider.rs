@@ -4,7 +4,7 @@
 //! `python -m aider` o `comm` e do interpretador e o agente esta no argv.
 //! `python -m aider` segue o agtop (MIT, `src/matchers.rs` @ 7876b33).
 
-use super::{AdapterSpec, AgentRole, HostedRule};
+use super::{AdapterSpec, AgentRole, HostedRule, Interpreter};
 
 pub static AIDER: AdapterSpec = AdapterSpec {
     id: "aider",
@@ -12,6 +12,7 @@ pub static AIDER: AdapterSpec = AdapterSpec {
     comms: &["aider"],
     exe_names: &[],
     hosted: HostedRule {
+        interpreters: &[Interpreter::Python],
         scripts: &["aider"],
         modules: &["aider"],
         paths: &[],

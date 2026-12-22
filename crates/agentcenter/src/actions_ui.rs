@@ -674,6 +674,7 @@ mod tests {
                     mine: 1000,
                 },
             )],
+            extra_agents: String::new(),
         }
     }
 

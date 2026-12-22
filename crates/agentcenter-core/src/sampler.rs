@@ -653,13 +653,14 @@ impl Sampler {
         }
         let second = known.is_some();
         let readable = read_raw_cmdline(root, pid, &mut self.buf);
-        // Agente saindo: vale o que ele era ate sumir da listagem.
-        if !readable && let Some(d) = known.and_then(|h| h.found.as_ref()) {
-            return Some(d.clone());
+        // Leitura falhou ou vazia (processo nascendo ou saindo): nao consolida
+        // resultado negativo no cache; se ja era agente, mantem ate sumir.
+        if !readable {
+            return known.and_then(|h| h.found.clone());
         }
-        let found = readable
-            .then(|| self.registry.detect_hosted(interpreter, &self.buf))
-            .flatten()
+        let found = self
+            .registry
+            .detect_hosted(interpreter, &self.buf)
             .map(|a| Detected::new(a, true));
         self.hosted.insert(
             pid,

@@ -8,7 +8,7 @@
 //! `getNodeMemoryArgs` e `GEMINI_CLI_NO_RELAUNCH` no bundle): pai e filho casam.
 //! Quem junta os dois numa sessao so e [`super::Detected::relaunched_by`].
 
-use super::{AdapterSpec, AgentRole, HostedRule};
+use super::{AdapterSpec, AgentRole, HostedRule, Interpreter};
 
 pub static GEMINI: AdapterSpec = AdapterSpec {
     id: "gemini",
@@ -17,6 +17,7 @@ pub static GEMINI: AdapterSpec = AdapterSpec {
     comms: &["gemini"],
     exe_names: &[],
     hosted: HostedRule {
+        interpreters: &[Interpreter::Node],
         scripts: &["gemini"],
         modules: &[],
         paths: &[("/@google/gemini-cli/", "/index.js")],

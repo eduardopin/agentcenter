@@ -5,7 +5,7 @@ The checks on this page ran on 2026-12-19 on one x86_64 Linux machine.
 
 | Integration | What works | Main limit |
 |---|---|---|
-| [Coding agents](#coding-agents) | Ten agents by process name, executable name or command line, more by process name | Token and context data for Claude Code, Codex and Pi only |
+| [Coding agents](#coding-agents) | Eleven agents and one multiplexer by process name, executable name or command line, more by process name | Token and context data for Claude Code, Codex and Pi only |
 | [Pi extension](#pi-extension) | Handoff and Compact, opt-in | Needs a private Pi 0.87.0 runtime |
 | [Herdr](#herdr) | Pane mapping, focus and confirmed prompts | Refuses a socket directory that others can write to |
 | [Training harness](#training-harness) | JSON frames, a stream and a Unix socket | Metadata only |
