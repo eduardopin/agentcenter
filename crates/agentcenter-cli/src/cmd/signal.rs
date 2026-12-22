@@ -261,6 +261,7 @@ mod tests {
                     mine: 1000,
                 },
             )],
+            root_agent: Some("claude".into()),
             extra_agents: String::new(),
         };
         let out = render_plan(&plan);
@@ -297,6 +298,7 @@ mod tests {
                 swap_pss_bytes: None,
             }],
             skipped: vec![(5, why.clone())],
+            root_agent: Some(evil.into()),
             extra_agents: String::new(),
         };
         let multiplexer = Refusal::Multiplexer {

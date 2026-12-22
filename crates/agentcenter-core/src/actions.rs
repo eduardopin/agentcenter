@@ -299,6 +299,9 @@ pub struct Plan {
     pub victims: Vec<Victim>,
     /// Processos da sessao que nao recebem o sinal (ex.: outro usuario).
     pub skipped: Vec<(u32, Refusal)>,
+    /// Identidade do agente raiz ao planejar uma sessao (`None` em `Process`).
+    #[doc(hidden)]
+    pub root_agent: Option<String>,
     /// Extras do `Registry` usado ao planejar, para revalidar a sessao antes
     /// de enviar sinais.
     #[doc(hidden)]
@@ -557,6 +560,7 @@ pub fn plan(
         target,
         victims: Vec::new(),
         skipped: Vec::new(),
+        root_agent: None,
         extra_agents: registry.extra_agents().to_string(),
     };
     if let Target::Process(_) = target {
@@ -578,6 +582,8 @@ pub fn plan(
         let (st, agent, role) = tree.root(pid, head.starttime)?;
         guard.check(st, head_uid, Some((agent, role)))?;
     }
+    let (_, root_agent, _) = now.root(pid, head.starttime)?;
+    plan.root_agent = Some(root_agent.to_string());
     plan.victims.push(victim(root, &now.stats[&pid], &mut buf));
     let Tree {
         stats,
@@ -639,25 +645,37 @@ impl Plan {
     }
 
     /// Como [`Plan::execute`], com `send(pid, sinal)` no lugar de `kill(2)`.
-    /// SIGSTOP, SIGTERM e SIGKILL vao da raiz para as folhas (o pai parado nao
-    /// recria o filho); SIGCONT das folhas para a raiz (o filho volta antes do
-    /// pai que o espera). Em alvos de sessao, a arvore e relida antes do
-    /// primeiro sinal para confirmar que a raiz e cada alvo ainda pertencem a
-    /// mesma sessao; logo antes de cada sinal, `starttime`, estado e mudanca de
-    /// `comm` sao reconferidos.
+    /// Reconstroi o [`Registry`] com [`Self::extra_agents`]. Para um `Registry`
+    /// montado com [`Registry::new`], use [`Self::execute_with_registry`].
     pub fn execute_with(
         &self,
         root: &ProcRoot,
+        send: impl FnMut(u32, i32) -> io::Result<()>,
+    ) -> Vec<Outcome> {
+        let reg = Registry::with_extra(&self.extra_agents);
+        self.execute_with_registry(root, &reg, send)
+    }
+
+    /// Como [`Plan::execute_with`], usando `reg` para revalidar a sessao.
+    /// SIGSTOP, SIGTERM e SIGKILL vao da raiz para as folhas (o pai parado nao
+    /// recria o filho); SIGCONT das folhas para a raiz (o filho volta antes do
+    /// pai que o espera). Em alvos de sessao, a arvore e relida antes do
+    /// primeiro sinal para confirmar que a raiz mantem o agente planejado (e
+    /// nunca virou multiplexador) e que cada alvo ainda pertence a mesma
+    /// sessao; logo antes de cada sinal, `starttime`, estado e deteccao do
+    /// processo (incluindo `cmdline` em interpretadores/ajudantes) sao
+    /// reconferidos, pulando descendentes de qualquer filho que virou outro
+    /// agente durante o envio.
+    pub fn execute_with_registry(
+        &self,
+        root: &ProcRoot,
+        reg: &Registry,
         mut send: impl FnMut(u32, i32) -> io::Result<()>,
     ) -> Vec<Outcome> {
         let signal = self.action.signal();
         let mut buf = String::new();
-        let reg = Registry::with_extra(&self.extra_agents);
 
         type SessionCheck = Result<(Tree, u32, String), (Option<Tree>, Refusal)>;
-        // Para sessao, revalida identidade da raiz e propriedade de cada alvo
-        // antes de disparar o primeiro sinal (fecha a janela entre confirmacao
-        // e execucao, inclusive quando um processo faz exec para outro agente).
         let session_check: Option<SessionCheck> = match self.target {
             Target::Session(root_pid) => {
                 let root_start = self
@@ -665,11 +683,33 @@ impl Plan {
                     .iter()
                     .find(|v| v.pid == root_pid)
                     .map(|v| v.starttime);
-                match (root_start, Tree::read(root, &reg, root_pid, &mut buf)) {
+                match (root_start, Tree::read(root, reg, root_pid, &mut buf)) {
                     (Some(st0), Ok(tree)) => match tree.root(root_pid, st0) {
-                        Ok((_, agent, _)) => {
+                        Ok((_, agent, role)) => {
                             let agent = agent.to_string();
-                            Some(Ok((tree, root_pid, agent)))
+                            if role == AgentRole::Multiplexer {
+                                Some(Err((
+                                    Some(tree),
+                                    Refusal::Multiplexer {
+                                        pid: root_pid,
+                                        agent,
+                                    },
+                                )))
+                            } else if self
+                                .root_agent
+                                .as_deref()
+                                .is_some_and(|expected| expected != agent)
+                            {
+                                Some(Err((
+                                    Some(tree),
+                                    Refusal::NotASession {
+                                        pid: root_pid,
+                                        comm: agent,
+                                    },
+                                )))
+                            } else {
+                                Some(Ok((tree, root_pid, agent)))
+                            }
                         }
                         Err(why) => Some(Err((Some(tree), why))),
                     },
@@ -686,6 +726,7 @@ impl Plan {
             Action::Cont => Box::new(self.victims.iter().rev()),
             _ => Box::new(self.victims.iter()),
         };
+        let mut severed: BTreeSet<u32> = BTreeSet::new();
         order
             .map(|v| {
                 if let Some(check) = &session_check {
@@ -721,7 +762,8 @@ impl Plan {
                                     && st.state != 'X'
                                     && tree.owns(*root_pid, st)
                             });
-                            if !owned {
+                            if !owned || has_severed_ancestor(tree, v.pid, *root_pid, &severed) {
+                                severed.insert(v.pid);
                                 let delivery = match read_stat(root, v.pid, &mut buf) {
                                     None => Delivery::Gone,
                                     Some(st) if st.state == 'Z' || st.state == 'X' => {
@@ -743,26 +785,33 @@ impl Plan {
                     Some(st) if st.state == 'Z' || st.state == 'X' => Delivery::Gone,
                     Some(st) => {
                         let identity_ok = match &session_check {
-                            Some(Ok((tree, root_pid, root_agent)))
-                                if tree
-                                    .stats
-                                    .get(&v.pid)
-                                    .is_some_and(|old| old.comm != st.comm) =>
-                            {
-                                match detect(&reg, root, &st, &mut buf) {
+                            Some(Ok((tree, root_pid, root_agent))) => {
+                                match detect(reg, root, &st, &mut buf) {
                                     Ok(None) => v.pid != *root_pid,
-                                    Ok(Some(d)) => v.pid == *root_pid && d.id == *root_agent,
+                                    Ok(Some(d)) => {
+                                        if v.pid == *root_pid {
+                                            d.role != AgentRole::Multiplexer && d.id == *root_agent
+                                        } else {
+                                            d.hosted
+                                                && d.id == *root_agent
+                                                && tree.stats.get(&v.pid).is_some_and(|s| {
+                                                    tree.roles
+                                                        .get(&s.ppid)
+                                                        .is_some_and(|(pa, _)| pa == root_agent)
+                                                })
+                                        }
+                                    }
                                     Err(_) => false,
                                 }
                             }
                             _ => true,
                         };
                         if !identity_ok {
+                            severed.insert(v.pid);
                             Delivery::Reused
                         } else {
                             match send(v.pid, signal) {
                                 Ok(()) => Delivery::Sent,
-                                // ESRCH: saiu entre a releitura e o sinal.
                                 Err(e) if e.raw_os_error() == Some(3) => Delivery::Gone,
                                 Err(e) => Delivery::Failed(e.to_string()),
                             }
@@ -776,4 +825,27 @@ impl Plan {
             })
             .collect()
     }
+}
+
+fn has_severed_ancestor(tree: &Tree, pid: u32, root_pid: u32, severed: &BTreeSet<u32>) -> bool {
+    if severed.is_empty() {
+        return false;
+    }
+    let mut cur = pid;
+    let mut hops = 0usize;
+    while cur != root_pid && hops <= tree.stats.len() {
+        let Some(st) = tree.stats.get(&cur) else {
+            break;
+        };
+        let parent = st.ppid;
+        if parent == 0 || parent == cur {
+            break;
+        }
+        if severed.contains(&parent) {
+            return true;
+        }
+        cur = parent;
+        hops += 1;
+    }
+    false
 }

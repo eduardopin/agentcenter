@@ -674,6 +674,7 @@ mod tests {
                     mine: 1000,
                 },
             )],
+            root_agent: Some("fake-agent".into()),
             extra_agents: String::new(),
         }
     }

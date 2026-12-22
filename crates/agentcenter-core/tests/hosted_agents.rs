@@ -855,11 +855,16 @@ fn the_sampler_rereads_a_codex_command_line_only_on_full_scans() {
 fn hosted_rules_match_only_their_expected_interpreter() {
     let reg = Registry::default();
     let py_gemini = "python3\0/srv/gemini.py\0";
+    let py_cursor = "python3\0/home/u/.local/share/cursor-agent/versions/1.0/index.js\0";
     let node_aider = "node\0/srv/aider.js\0";
     let node_gemini = "node\0/srv/gemini.js\0";
     let py_aider = "python3\0/srv/aider.py\0";
     assert!(
         reg.detect_hosted(agentcenter_core::adapters::Interpreter::Python, py_gemini)
+            .is_none()
+    );
+    assert!(
+        reg.detect_hosted(agentcenter_core::adapters::Interpreter::Python, py_cursor)
             .is_none()
     );
     assert!(
@@ -940,4 +945,67 @@ fn execute_revalidates_session_ownership_after_planning() {
         "raiz deixou de ser sessao: {sent_after:?}"
     );
     assert!(out_after.iter().all(|o| o.delivery == Delivery::Reused));
+
+    // H1.1: raiz faz exec para multiplexador `herdr` (ou outro agente `codex`)
+    // preservando PID e starttime -> nenhum sinal e enviado.
+    for new_comm in ["herdr", "codex"] {
+        let mut swapped = FakeProcess::new(20, 1, new_comm);
+        swapped.starttime = 1000;
+        if new_comm == "codex" {
+            swapped.cmdline = "codex\0".into();
+        }
+        fp.add(&swapped).unwrap();
+        let mut sent_swap = Vec::new();
+        let out_swap = plan.execute_with(&root, |pid, sig| {
+            sent_swap.push((pid, sig));
+            Ok(())
+        });
+        assert!(
+            sent_swap.is_empty(),
+            "raiz virou {new_comm} e recebeu sinal: {sent_swap:?}"
+        );
+        assert!(out_swap.iter().all(|o| o.delivery == Delivery::Reused));
+    }
+}
+
+#[test]
+fn execute_skips_mid_flight_hosted_agent_and_its_descendants() {
+    use agentcenter_core::actions::Delivery;
+
+    let dir = TempDir::new("ac-exec-midflight").unwrap();
+    let mut node_child = FakeProcess::new(21, 20, "node");
+    node_child.cmdline = "node\0/app/server.js\0".into();
+    let grandchild = FakeProcess::new(22, 21, "bash");
+    let fp = fixture(
+        &dir,
+        &[
+            FakeProcess::new(20, 1, "claude"),
+            node_child.clone(),
+            grandchild,
+        ],
+    );
+    let root = fp.proc_root();
+    let plan = stop(&root, &Registry::default(), 20).unwrap();
+    assert_eq!(pids(&plan), [20, 21, 22]);
+
+    // Durante o envio do sinal a raiz 20, o filho 21 (mesmo comm="node" e
+    // starttime) faz exec para Gemini CLI: nem 21 nem o neto 22 podem receber
+    // sinal da sessao 20.
+    let mut sent = Vec::new();
+    let out = plan.execute_with(&root, |pid, sig| {
+        sent.push((pid, sig));
+        if pid == 20 {
+            let mut mutated = node_child.clone();
+            mutated.cmdline = "node\0/usr/local/bin/gemini\0".into();
+            fp.add(&mutated).unwrap();
+        }
+        Ok(())
+    });
+    assert_eq!(sent.len(), 1, "so a raiz 20 recebe sinal: {sent:?}");
+    assert_eq!(sent[0].0, 20);
+    assert_eq!(out[0].delivery, Delivery::Sent);
+    assert_eq!(out[1].pid, 21);
+    assert_eq!(out[1].delivery, Delivery::Reused);
+    assert_eq!(out[2].pid, 22);
+    assert_eq!(out[2].delivery, Delivery::Reused);
 }
