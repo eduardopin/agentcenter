@@ -38,6 +38,7 @@
           <span>AgentCenter</span>
         </a>
         <div class="nav-links">
+          <a href="#cockpit">Interactive demo</a>
           <a href="#why">Why sessions</a>
           <a href="#how">How it works</a>
           <a href="#install">Install</a>
@@ -52,16 +53,17 @@
       <section class="hero shell" id="top" aria-labelledby="hero-title">
         <h1 id="hero-title">Know what every coding agent costs your machine.</h1>
         <div class="hero-copy">
-          <p class="lede">AgentCenter is a Linux resource monitor that counts in sessions. Each Claude Code, Codex or pi session is measured together with every process it started: CPU, memory, swap, disk and I/O stall.</p>
+          <p class="lede">AgentCenter is a Linux resource monitor that counts in sessions. Each session is measured together with every process it started: CPU, memory, swap, disk and I/O stall. Eleven adapters are built in, among them Claude Code, Codex, Pi, Antigravity CLI and Gemini CLI. Agents that run inside Node or Python are recognized too, and Codex sandbox helpers stay inside the session that started them.</p>
           <div class="hero-side">
             <div class="actions">
               <a class="button button-primary" href="https://github.com/eduardopin/agentcenter">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg>
                 Star on GitHub
               </a>
+              <a class="button button-secondary" href="#cockpit">Try the cockpit</a>
               <a class="button button-secondary" href="#install">Install from source</a>
             </div>
-            <p class="note">Pre-alpha, and <a href="#limits">two performance budgets still fail</a>. Source-available, free for noncommercial use.</p>
+            <p class="note">Pre-alpha. <a href="#limits">Two measurements are still over budget</a>: 456.4 ms to the first frame against 300 ms, and 3.28% of one core on a live 860-process machine against 2%. Source-available, free for noncommercial use.</p>
           </div>
         </div>
 
@@ -76,6 +78,22 @@
           </div>
           <figcaption>The sessions page, fed a real snapshot from a 16-core workstation. Session names and folders are replaced; every number is as sampled.</figcaption>
         </figure>
+      </section>
+
+      <section class="cockpit" id="cockpit" aria-labelledby="cockpit-title">
+        <div class="shell">
+          <div class="split">
+            <h2 id="cockpit-title">Try the cockpit before you build it</h2>
+            <div class="prose">
+              <p>This is the desktop app's main window, rebuilt for the browser. Pick a tile or a row to see what a session holds, sort the list, or end idle sessions and reset.</p>
+              <p>It replays <a href="https://github.com/eduardopin/agentcenter/blob/main/crates/agentcenter/tests/fixtures/snapshots/cockpit.json"><code>cockpit.json</code></a>, the app's own test fixture. A script made up its sessions and numbers, so they are not measurements of a real machine. The page reads nothing from yours.</p>
+            </div>
+          </div>
+          <p class="ckp-label">Interactive demo · synthetic fixture (cockpit.json)</p>
+          <div class="ckp" id="ckp" data-theme="system" role="region" aria-label="Interactive AgentCenter cockpit">
+            <p class="ckp-fallback">The demo needs JavaScript. The screenshot above shows the same window.</p>
+          </div>
+        </div>
       </section>
 
       <section class="why" id="why" aria-labelledby="why-title">
@@ -323,7 +341,7 @@ agentcenter-cli insights          # findings, from fixed rules</code></pre>
         <div class="shell">
           <div class="split">
             <h2 id="limits-title">Where it misses its own budget</h2>
-            <p class="prose">A monitor should cost less than what it watches. These are the budgets the project set and the last recorded measurements. Two pass, one of them barely. Two fail, and the budgets have not been relaxed.</p>
+            <p class="prose">A monitor should cost less than what it watches. These are the budgets the project set and the last recorded measurements. Three pass, one of them barely. Two fail, and the budgets have not been relaxed.</p>
           </div>
           <div class="table-scroll" tabindex="0" role="group" aria-label="Budgets and measurements">
           <table class="budgets">
@@ -331,13 +349,21 @@ agentcenter-cli insights          # findings, from fixed rules</code></pre>
             <thead><tr><th scope="col">What is measured</th><th scope="col">Measured</th><th scope="col">Budget</th><th scope="col">Result</th></tr></thead>
             <tbody>
               <tr style="--of:.945"><th scope="row">One sampling pass over 500 processes stuck waiting on disk</th><td>4.727 ms</td><td>5 ms</td><td>Passes, barely</td></tr>
-              <tr style="--of:.626"><th scope="row">Memory held by the desktop app</th><td>50.1 MiB</td><td>80 MiB</td><td>Passes</td></tr>
+              <tr style="--of:.845"><th scope="row">Memory held by the desktop app (PSS), 40-session fixture</th><td>67.6 MiB</td><td>80 MiB</td><td>Passes</td></tr>
+              <tr style="--of:.74"><th scope="row">CPU used by the open, idle desktop app, 40-session fixture</th><td>1.48%</td><td>2%</td><td>Passes</td></tr>
+              <tr class="over" style="--of:1.64"><th scope="row">The same, live on 860 processes and 40 sessions</th><td>3.28%</td><td>2%</td><td>Fails</td></tr>
               <tr class="over" style="--of:1.521"><th scope="row">Time to the first frame</th><td>456.4 ms</td><td>300 ms</td><td>Fails</td></tr>
-              <tr class="over" style="--of:6.099"><th scope="row">CPU used by the desktop app, of one core</th><td>12.198%</td><td>2%</td><td>Fails, 6 times over</td></tr>
             </tbody>
           </table>
           </div>
-          <p class="note">Bars are drawn to one scale, and the upright mark is the budget. The sampling figure is a CI median on commit 014a336, where 919 workspace tests passed and 9 were ignored. An earlier run of it measured 5.036 ms and failed. <a href="https://github.com/eduardopin/agentcenter/blob/main/docs/KNOWN_LIMITATIONS.md">Read all known limitations</a>.</p>
+          <p class="note">Bars are drawn to one scale, and the upright mark is the budget. CPU is a share of one core.</p>
+          <dl class="provenance">
+            <div><dt>Sampling</dt><dd>4.727 ms is a CI median on commit 014a336. An earlier run measured 5.036 ms and failed. A workstation run on <a href="https://github.com/eduardopin/agentcenter/pull/98">pull request 98</a> (merged at 37cbb2f) measured 2.215 ms.</dd></div>
+            <div><dt>Memory</dt><dd>67.6 MiB is from <a href="https://github.com/eduardopin/agentcenter/pull/94">pull request 94</a>. The earlier baseline was 50.1 MiB.</dd></div>
+            <div><dt>CPU</dt><dd>Both figures are from pull request 94, which took the fixture from 4.13% to 1.48% by painting less. Of the 3.28% live, the GTK thread uses 2.07% and the sampler 1.15%. An earlier validation of another build recorded 12.198%.</dd></div>
+            <div><dt>First frame</dt><dd>456.4 ms is from that earlier validation, the last one recorded.</dd></div>
+          </dl>
+          <p class="note"><a href="https://github.com/eduardopin/agentcenter/blob/main/docs/KNOWN_LIMITATIONS.md">Read all known limitations</a>.</p>
         </div>
       </section>
 
@@ -355,13 +381,34 @@ agentcenter-cli insights          # findings, from fixed rules</code></pre>
           <div class="split">
             <h2 id="contribute-title">Star it to follow along. Send a patch to speed it up.</h2>
             <div class="prose">
-              <p>If sessions are the right way to count, a star helps other people who run agents on Linux find the project. If something here bothers you, such as that 12% CPU, it is a good place to start.</p>
-              <p>An adapter for a new agent is one new file, two lines in the adapter module and a test fixture. The built-in Claude Code adapter is 11 lines of Rust.</p>
+              <p>If sessions are the right way to count, a star helps other people who run agents on Linux find the project. If you want to send code, these three fronts are open.</p>
               <div class="actions">
                 <a class="button button-primary" href="https://github.com/eduardopin/agentcenter">Star on GitHub</a>
                 <a class="button button-secondary" href="https://github.com/eduardopin/agentcenter/blob/main/CONTRIBUTING.md#writing-an-adapter">Write an adapter</a>
               </div>
             </div>
+          </div>
+          <dl class="answers">
+            <div>
+              <dt>Cut the cold start below 300 ms</dt>
+              <dd>The first frame takes 456.4 ms. The cause is not established yet, so a profile is a useful contribution by itself.</dd>
+            </div>
+            <div>
+              <dt>Bring live CPU below 2%</dt>
+              <dd>With 860 processes and 40 sessions the app uses 3.28% of one core: 2.07% in the GTK thread and 1.15% in the sampler. <code>scripts/measure-gui.sh --threads</code> prints that split.</dd>
+            </div>
+            <div>
+              <dt>Add an adapter for another agent</dt>
+              <dd>For an agent with its own binary, that is one file of about 15 lines of Rust, two lines in the adapter module and a test fixture. Agents hosted by Node or Python need a few more.</dd>
+            </div>
+          </dl>
+          <div class="starters">
+            <h3>Three scoped tasks to start with</h3>
+            <ul class="paths">
+              <li><a href="https://github.com/eduardopin/agentcenter/blob/main/docs/community/GOOD_FIRST_ISSUES.md#1-document-every-cli-subcommand-in-the-readme">Document all nine CLI subcommands in the README</a><span>One sentence each, based on the <code>--help</code> text. The README covers only <code>snapshot</code> and <code>insights</code> today.</span></li>
+              <li><a href="https://github.com/eduardopin/agentcenter/blob/main/docs/community/GOOD_FIRST_ISSUES.md#2-test-the-herdr-fixture-cleanup-after-a-bind-failure">Test the Herdr cleanup after a bind failure</a><span>A guard removes the temporary directory when the socket cannot bind. No test forces that failure yet.</span></li>
+              <li><a href="https://github.com/eduardopin/agentcenter/blob/main/docs/community/GOOD_FIRST_ISSUES.md#3-make-herdr_server-testable-with-a-synthetic-environment-and-proc-root">Inject the environment and <code>/proc</code> into <code>herdr_server</code></a><span>It reads both directly, so tests cannot reach its choices. This one is a refactor of a large file: ask for guidance before you start.</span></li>
+            </ul>
           </div>
           <div class="contribute-grid">
             <div class="code-panel">
