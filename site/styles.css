@@ -446,19 +446,21 @@ pre {
   cursor: pointer;
 }
 
-.ckp h4 {
+.ckp h3 {
   margin: 0;
   font-size: 1rem;
   font-weight: 700;
+  letter-spacing: normal;
+  line-height: inherit;
 }
 
-.ckp h4 span {
+.ckp h3 span {
   color: var(--text-2);
   font-size: 0.875rem;
   font-weight: 400;
 }
 
-.ckp h5 {
+.ckp h4 {
   margin: 0 0 10px;
   font-size: 0.9rem;
 }
@@ -529,6 +531,7 @@ pre {
 .ckp-tabs [aria-selected="true"],
 .ckp-tabs [aria-selected="true"]:hover {
   background: var(--selection);
+  box-shadow: inset 0 -3px 0 var(--focus);
 }
 
 .ckp-title {
@@ -587,6 +590,7 @@ pre {
 
 .ckp-seg input:checked + span {
   background: var(--selection);
+  box-shadow: inset 0 -3px 0 var(--focus);
 }
 
 .ckp-seg input:focus-visible + span {
@@ -601,11 +605,11 @@ pre {
   border-block: 1px solid var(--line);
 }
 
-.ckp-strip > div {
+.ckp-strip > * {
   padding: 10px 12px;
 }
 
-.ckp-strip > div + div {
+.ckp-strip > * + * {
   border-left: 1px solid var(--line);
 }
 
@@ -640,28 +644,18 @@ pre {
   align-content: center;
 }
 
-.ckp-gauges > div {
+.ckp-gauge {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 36px;
   column-gap: 8px;
   align-items: center;
 }
 
-.ckp-gauges dt {
-  align-self: end;
-}
-
-.ckp-gauges dd {
-  align-self: start;
+.ckp-gauge dd {
   overflow-wrap: anywhere;
   font-size: 0.8rem;
   font-weight: 600;
   line-height: 1.25;
-}
-
-.ckp-ring {
-  grid-row: 1 / 3;
-  grid-column: 2;
 }
 
 .ckp-ring circle {
@@ -839,6 +833,16 @@ pre {
   font-family: var(--mono);
   font-size: 0.8rem;
   white-space: nowrap;
+}
+
+/* A solid backing keeps the swap hatch from crossing the white text. */
+.is-memory .ckp-tile-name,
+.is-memory .ckp-tile-value {
+  width: fit-content;
+  max-width: 100%;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: var(--state);
 }
 
 .ckp-tile.no-label > :not(.ckp-hatch),
@@ -1073,7 +1077,7 @@ pre {
   margin: 16px 0 14px;
 }
 
-.ckp-detail-head h4 {
+.ckp-detail-head h3 {
   min-width: 0;
   overflow-wrap: anywhere;
   font-size: 1.25rem;
@@ -1306,11 +1310,11 @@ pre {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .ckp-strip > div:nth-child(3) {
+  .ckp-strip > :nth-child(3) {
     border-left: 0;
   }
 
-  .ckp-strip > div:nth-child(n + 3) {
+  .ckp-strip > :nth-child(n + 3) {
     border-top: 1px solid var(--line);
   }
 

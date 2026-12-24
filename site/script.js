@@ -408,11 +408,7 @@
   }));
   const byPid = new Map(sessions.map((s) => [s.pid, s]));
   const sum = (list, of) => list.reduce((total, item) => total + of(item), 0);
-  const totalSpend = sum(sessions, (s) => s.spend30 ?? 0);
-  for (const s of sessions) {
-    s.share = s.spend30 === null ? null : s.spend30 / totalSpend;
-    s.perMin = s.spend30 === null ? null : s.spend30 / 30;
-  }
+  for (const s of sessions) s.perMin = s.spend30 === null ? null : s.spend30 / 30;
   const maxPerMin = Math.max(...sessions.map((s) => s.perMin ?? 0));
   const maxMem = Math.max(...sessions.map((s) => s.mem));
 
@@ -555,6 +551,11 @@
 
   const present = () => sessions.filter((s) => !ended.has(s.pid));
   const idle = () => present().filter((s) => s.state === "idle").sort((a, b) => b.mem - a.mem);
+  // Shares are of the sessions still present, so they always add up to 100%.
+  const updateShares = () => {
+    const total = sum(present(), (s) => s.spend30 ?? 0);
+    for (const s of present()) s.share = s.spend30 === null ? null : total ? s.spend30 / total : 0;
+  };
 
   /* Header bar */
   const radios = (legend, name, options, current, onChange) => h("fieldset", { class: "ckp-seg" },
@@ -566,7 +567,7 @@
   const tab = (name, text) => h("button", {
     type: "button", role: "tab", id: `ckp-tab-${name}`, "aria-controls": `ckp-panel-${name}`,
     on: {
-      click: () => { if (name === "sessions") closeDetail(false); showTab(name); },
+      click: () => showTab(name),
       keydown: (event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         event.preventDefault();
@@ -578,10 +579,14 @@
   }, text);
   const tabs = { sessions: tab("sessions", "Sessions"), reclaim: tab("reclaim", "Reclaim") };
 
+  const subtitle = h("span");
+  const renderSubtitle = () => {
+    const agents = present().filter((s) => s.role === "agent");
+    subtitle.textContent = `${plural(agents.length, "session")} · ${sum(present(), (s) => s.procs.length)} of ${machine.processes} processes`;
+  };
   const header = h("div", { class: "ckp-header" },
     h("div", { class: "ckp-tabs", role: "tablist", "aria-label": "Cockpit views" }, tabs.sessions, tabs.reclaim),
-    h("p", { class: "ckp-title" }, h("strong", null, "AgentCenter"),
-      h("span", null, `${SNAPSHOT.sessions.filter((s) => s.role === "agent").length} sessions · ${machine.sessionProcesses} of ${machine.processes} processes`)),
+    h("p", { class: "ckp-title" }, h("strong", null, "AgentCenter"), subtitle),
     h("div", { class: "ckp-header-end" },
       h("span", { class: "ckp-recorded" }, "Synthetic fixture"),
       radios("Theme of the demo window", "ckp-theme", [["system", "System"], ["dark", "Dark"], ["light", "Light"]], "system", (value) => {
@@ -593,16 +598,18 @@
   const swapUsed = machine.swapTotal - machine.swapFree;
   const agentSessions = sessions.filter((s) => s.role === "agent");
   const fullest = agentSessions.reduce((a, b) => ((b.ctx ?? -1) > (a.ctx ?? -1) ? b : a));
-  const metric = (name, value, detail, gauge) => h("div", { class: "ckp-metric" },
-    h("dt", null, name), h("dd", null, h("strong", null, value), gauge, h("span", null, detail)));
-  const strip = h("dl", { class: "ckp-strip", "aria-label": "Machine" },
+  const metric = (name, value, detail, meter) => h("dl", { class: "ckp-metric" },
+    h("dt", null, name), h("dd", null, h("strong", null, value), meter, h("span", null, detail)));
+  const gauge = (name, value, fraction, high) => h("div", { class: "ckp-gauge" },
+    h("dl", null, h("dt", null, name), h("dd", null, value)), ring(fraction, high));
+  const strip = h("div", { class: "ckp-strip", role: "group", "aria-label": "Machine metrics" },
     metric("CPU", `${machine.cpu}%`, `${machine.cores} cores · load ${machine.load1}`, bar(machine.cpu, 100)),
     metric("RAM", `${gib(memUsed)} GiB`, `${gib(memUsed)} / ${gib(machine.memTotal)} GiB · ${pct(memUsed / machine.memTotal)} used`, bar(memUsed, machine.memTotal)),
     metric("Swap", `${gib(swapUsed)} GiB`, `${gib(swapUsed)} / ${gib(machine.swapTotal)} GiB · ${pct(swapUsed / machine.swapTotal)} used`, bar(swapUsed, machine.swapTotal)),
     metric("Memory stall", `${machine.stallFull.toFixed(1)}%`, `PSI full, 10 s · some ${machine.stallSome}%`, bar(machine.stallFull, 100)),
     h("div", { class: "ckp-gauges" },
-      h("div", null, h("dt", null, "Sessions"), h("dd", null, `${agentSessions.length} of ${SESSION_CEILING}`), ring(agentSessions.length / SESSION_CEILING, false)),
-      h("div", null, h("dt", null, "Context"), h("dd", null, `${fullest.ctx.toFixed(0)}% · ${fullest.name}`), ring(fullest.ctx / 100, fullest.ctx >= CTX_HIGH))));
+      gauge("Sessions", `${agentSessions.length} of ${SESSION_CEILING}`, agentSessions.length / SESSION_CEILING, false),
+      gauge("Context", `${fullest.ctx.toFixed(0)}% · ${fullest.name}`, fullest.ctx / 100, fullest.ctx >= CTX_HIGH)));
 
   /* Status row */
   const statusRow = h("div", { class: "ckp-status" });
@@ -635,8 +642,8 @@
         const [width, tall] = [Math.round(x + w) - left - 2, Math.round(y + height) - top - 2];
         for (const [prop, value] of Object.entries({ left, top, width, height: tall })) tile.style[prop] = `${Math.max(0, value)}px`;
         tile.classList.toggle("no-label", width < 54 || tall < 30);
-        tile.classList.toggle("no-value", width < 64 || tall < 50);
-        tile.classList.toggle("two-lines", tall >= 72 && width >= 104);
+        tile.classList.toggle("no-value", width < 92 || tall < 50);
+        tile.classList.toggle("two-lines", tall >= 72 && width >= 112);
       }
     };
     const render = () => {
@@ -655,7 +662,7 @@
     };
     maps[name] = { canvas, caption, legend, render, layout };
     return h("section", { class: `ckp-map is-${name}`, "aria-label": title },
-      h("h4", null, title, caption), canvas, legend);
+      h("h3", null, title, caption), canvas, legend);
   };
 
   const tokensMap = makeMap("tokens", "Tokens", tokenRects, (s) => ({ value: `${human(s.burn)} tok`, tone: `heat-${heat(s.perMin)}` }));
@@ -695,7 +702,7 @@
     cpu: ["CPU", (s) => s.cpu],
     context: ["Context", (s) => s.ctx]
   };
-  const listTitle = h("h4");
+  const listTitle = h("h3");
   const listHead = h("div", { class: "ckp-row ckp-list-head", "aria-hidden": "true" });
   const list = h("ul", { class: "ckp-list" });
   const visibleRows = () => {
@@ -761,7 +768,7 @@
     const top = procs[0][4] + procs[0][5];
     const control = (text) => h("button", { type: "button", class: "ckp-button", "aria-disabled": "true", "aria-describedby": "ckp-control-note",
       on: { click: () => say(`${text} is off in this demo. The desktop app asks for confirmation before it acts.`) } }, text);
-    const heading = h("h4", { tabindex: "-1" }, s.name);
+    const heading = h("h3", { tabindex: "-1" }, s.name);
     detail.replaceChildren(
       h("button", { type: "button", class: "ckp-button ckp-back", on: { click: () => closeDetail(true) } }, h("span", { "aria-hidden": "true" }, "‹ "), "Back to sessions"),
       h("div", { class: "ckp-detail-head" }, glyph(s.state), heading,
@@ -777,7 +784,7 @@
         ["I/O stall", `${s.stall.toFixed(0)}%${s.ioBound ? ", flagged as I/O-bound" : ""}`]
       ]),
       h("div", { class: "ckp-detail-grid" },
-        h("section", null, h("h5", null, "Context and tokens"),
+        h("section", null, h("h4", null, "Context and tokens"),
           s.ctx === null
             ? h("p", { class: "ckp-note" }, unknown)
             : h("div", { class: s.ctx >= CTX_HIGH ? "ckp-context is-high" : "ckp-context" }, bar(s.ctx, 100),
@@ -790,12 +797,14 @@
             ["Spend, 30 min", ...known(s.spend30, (v) => `${human(v)} weighted`)],
             ["Spend since start", ...known(s.burn, (v) => `${human(v)} weighted`)]
           ])),
-        h("section", null, h("h5", null, "Recommendation"),
+        h("section", null, h("h4", null, "Recommendation"),
           s.rec
             ? [h("p", { class: "ckp-advice" }, pill(s), REC_ADVICE[s.rec]), s.reasons.length ? h("ul", { class: "ckp-reasons" }, s.reasons.map((r) => h("li", null, reasonText(r)))) : null]
             : h("p", { class: "ckp-note" }, `No recommendation. ${unknown}`),
-          h("div", { class: "ckp-controls" }, control("Suspend"), control("End")),
-          h("p", { class: "ckp-note", id: "ckp-control-note" }, "Off in this demo. The desktop app sends these signals to the whole session, and always asks you to confirm first."))),
+          s.role === "agent"
+            ? [h("div", { class: "ckp-controls" }, control("Suspend"), control("End")),
+              h("p", { class: "ckp-note", id: "ckp-control-note" }, "Off in this demo. The desktop app sends these signals to the whole session, and always asks you to confirm first.")]
+            : h("p", { class: "ckp-note" }, "Suspend and End apply to agent sessions only."))),
       h("table", { class: "ckp-procs" },
         h("caption", null, `${plural(procs.length, "process", "processes")}, largest memory first`),
         h("thead", null, h("tr", null, ["Process", "PID", "CPU", "PSS", "Swap"].map((text) => h("th", { scope: "col" }, text)))),
@@ -808,9 +817,9 @@
     if (root.getBoundingClientRect().top < 0) root.scrollIntoView({ block: "start" });
   };
   const openDetail = (pid, from) => {
-    openPid = pid;
     returnTo = { pid, where: from.className.split(" ")[0], map: from.closest(".ckp-map")?.className };
     showTab("sessions");
+    openPid = pid;
     const heading = renderDetail(byPid.get(pid));
     overview.hidden = true;
     detail.hidden = false;
@@ -826,13 +835,18 @@
     layoutMaps();
     if (!restoreFocus) return;
     const scope = returnTo.map ? overview.querySelector(`.${returnTo.map.split(" ").join(".")}`) : overview;
-    const target = scope.querySelector(`.${returnTo.where}[data-pid="${returnTo.pid}"]`) ?? tabs.sessions;
+    // The place it was opened from may be gone or hidden now, as a map is below 760 px.
+    const visible = (node) => node && node.isConnected && node.getClientRects().length > 0;
+    const target = [
+      scope.querySelector(`.${returnTo.where}[data-pid="${returnTo.pid}"]`),
+      list.querySelector(`.ckp-row[data-pid="${returnTo.pid}"]`)
+    ].find(visible) ?? tabs.sessions;
     target.focus();
     say("Back to sessions.");
   };
 
   /* Reclaim */
-  const reclaimTitle = h("h4", { tabindex: "-1" });
+  const reclaimTitle = h("h3", { tabindex: "-1" });
   const reclaimList = h("ul", { class: "ckp-reclaim-list" });
   const counter = h("p", { class: "ckp-counter" });
   const endButton = h("button", { type: "button", class: "ckp-button is-danger", on: { click: () => askToEnd() } }, "End selected");
@@ -914,7 +928,9 @@
       reclaimList, confirm, result,
       h("div", { class: "ckp-actionbar" }, counter, resetButton, endButton))
   };
+  // Every tab change leaves Session Detail, so an ended session never comes back with its tab.
   const showTab = (name) => {
+    closeDetail(false);
     for (const key of Object.keys(tabs)) {
       const on = key === name;
       tabs[key].setAttribute("aria-selected", String(on));
@@ -925,7 +941,7 @@
     layoutMaps();
   };
   const layoutMaps = () => { maps.tokens.layout(); maps.memory.layout(); };
-  const renderAll = () => { renderStatus(); renderMaps(); renderList(); renderReclaim(); };
+  const renderAll = () => { updateShares(); renderSubtitle(); renderStatus(); renderMaps(); renderList(); renderReclaim(); };
 
   // One session under the pointer or the focus lights up in both maps and the list.
   let hot = null;
