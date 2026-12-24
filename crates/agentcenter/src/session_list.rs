@@ -69,6 +69,9 @@ impl SessionModel {
     /// a poe no lugar); a que sumiu sai. Devolve as atualizadas e o que mudou
     /// em cada uma.
     pub fn apply(&mut self, snap: &Snapshot, home: Option<&str>) -> Applied {
+        // Coalesce notify::n-items across remove + splice so replacing all
+        // sessions never dips to 0 and hides the list or drops focus.
+        let _freeze = self.store.freeze_notify();
         let source = snap.machine.io_stall_source;
         let identities: HashMap<_, _> = snap
             .sessions
@@ -759,6 +762,14 @@ impl SessionList {
         for bp in breakpoints(&density) {
             root.add_breakpoint(bp);
         }
+        // Give the first-run guidance the whole pane. Use the unfiltered
+        // store so filtering can never hide the controls that clear it.
+        model
+            .store()
+            .bind_property("n-items", &root, "visible")
+            .transform_to(|_, count: u32| Some(count > 0))
+            .sync_create()
+            .build();
 
         // Pointer over the list and focus inside it hold the order still.
         let pointer = gtk::EventControllerMotion::new();

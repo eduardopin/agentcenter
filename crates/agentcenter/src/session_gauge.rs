@@ -88,10 +88,13 @@ impl Counts {
         level_of(self.used())
     }
 
-    /// The strip cell's sub line: `11 of 40`, `at least 7 of 40` while the live
-    /// sub-sessions are unknown.
+    /// Only open sessions can have unreported live sub-sessions.
     pub fn slots(&self) -> String {
-        let bound = if self.live.is_none() { "at least " } else { "" };
+        let bound = if self.sessions > 0 && self.live.is_none() {
+            "at least "
+        } else {
+            ""
+        };
         format!("{bound}{} of {CEILING}", self.used())
     }
 
@@ -112,9 +115,7 @@ impl Counts {
             Level::Warning => ", near the limit",
             Level::Error => ", at the limit",
         };
-        // Unknown live sub-sessions make `used` a lower bound: say so.
-        let bound = if self.live.is_none() { "at least " } else { "" };
-        format!("{live}; {bound}{} of {CEILING}{level}", self.used())
+        format!("{live}; {}{level}", self.slots())
     }
 }
 
@@ -383,6 +384,13 @@ mod tests {
             want.map(|(a, n)| (a.to_string(), n)).to_vec(),
             "most first, ties by id"
         );
+    }
+
+    #[test]
+    fn no_open_sessions_use_exactly_zero_slots() {
+        let counts = Counts::default();
+        assert_eq!(counts.slots(), "0 of 40");
+        assert!(counts.label().ends_with("; 0 of 40"));
     }
 
     /// Card 4d96cc0b: the strip cell's sub line.

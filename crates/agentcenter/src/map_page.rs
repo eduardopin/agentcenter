@@ -52,7 +52,7 @@ pub const DOCS_URL: &str = "https://github.com/eduardopin/agentcenter#readme";
 const FIRST_RUN_TITLE: &str = "No AI sessions yet";
 /// What the app watches for, in plain words, on the first run.
 const FIRST_RUN_DESCRIPTION: &str =
-    "Finds local Claude Code, Pi and Codex sessions and shows them here.";
+    "Finds local Claude Code, Codex, Pi, Antigravity, Gemini CLI and other AI sessions.";
 const FIRST_RUN_LINK: &str = "Read the setup guide";
 /// The link's spoken label. It begins with the visible text, so a voice
 /// command that says the visible words still matches (WCAG 2.5.3).
@@ -877,9 +877,9 @@ impl Ui {
         let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         status_row.add_css_class("status");
         let (verdict_row, verdict) = alert_line();
-        // The sentence is capped so the chips (natural width) and Reclaim keep
-        // one line from 1000 sp up; the tooltip carries all of it.
-        verdict.set_max_width_chars(16);
+        verdict.set_wrap(true);
+        verdict.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        verdict.set_lines(2);
         let (alert_row, alert) = alert_line();
         let reclaim_label = gtk::Label::new(None);
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1232,8 +1232,7 @@ impl Ui {
             return;
         }
         if let Some(input) = token {
-            let already_empty =
-                input.sessions.is_empty() && self.token_input.borrow().sessions.is_empty();
+            let already_empty = !input.has_spend() && !self.token_input.borrow().has_spend();
             if !already_empty {
                 self.token_map.set_input(input.clone());
                 let spoken = format!("Tokens: {}", token_heading(&input));
@@ -1524,8 +1523,11 @@ impl Ui {
         let (input, r) = &*self.last.borrow();
         let token_input = self.token_input.borrow();
         let both = tier == Tier::Wide;
-        let show_tokens = strips || both || self.shown.get() == Shown::Tokens;
-        let show_memory = strips || both || self.shown.get() == Shown::Memory;
+        // With no positive token spend, give Memory the whole row and keep the
+        // user's toggle choice for when the token map returns.
+        let idle_tokens = !token_input.has_spend();
+        let show_tokens = !idle_tokens && (strips || both || self.shown.get() == Shown::Tokens);
+        let show_memory = idle_tokens || strips || both || self.shown.get() == Shown::Memory;
         let (heading_text, token_text) = if strips {
             (compact_heading(input), token_compact_heading(&token_input))
         } else {
@@ -1542,6 +1544,9 @@ impl Ui {
         set_class(&self.heading, "compact", strips);
         set_class(&self.token_heading, "compact", strips);
         let verdict_text = verdict(r);
+        // A stacked verdict has its own line. Side by side it shares the
+        // status row with waiting chips and Reclaim.
+        self.verdict.set_max_width_chars(if both { 42 } else { -1 });
         self.verdict
             .set_label(verdict_text.as_deref().unwrap_or(""));
         self.verdict.set_tooltip_text(verdict_text.as_deref());
@@ -1568,7 +1573,8 @@ impl Ui {
             gtk::Orientation::Vertical
         });
         set_class(&self.root, "strips", strips);
-        self.toggle.set_visible(tier == Tier::Toggle && !strips);
+        self.toggle
+            .set_visible(tier == Tier::Toggle && !strips && !idle_tokens);
         self.maps_row.set_homogeneous(!strips);
         self.maps_row.set_orientation(if strips {
             gtk::Orientation::Vertical
@@ -1579,10 +1585,7 @@ impl Ui {
         // Stacked strips close up: with the wide 10 px between the page's
         // lines too, the list at 360 x 640 loses its second whole row.
         self.maps_area.set_spacing(if strips { 6 } else { 10 });
-        // Narrow, a Tokens strip with no spend is a heading and "no sessions":
-        // a row the memory strip needs more.
-        let idle_tokens = strips && token_input.sessions.is_empty();
-        self.tokens_col.set_visible(show_tokens && !idle_tokens);
+        self.tokens_col.set_visible(show_tokens);
         if !strips {
             self.bin.set_size_request(280, 1); // `fit_bin_to_child` raised it
         }
@@ -1967,8 +1970,7 @@ mod tests {
             assert!(shown(&page.reclaim, &page), "Reclaim button visible");
             assert!(shown(&page.map, &page), "the MemoryMap is on the page");
             assert!(!shown(&page.bar.widget, &page), "no bar at full width");
-            // At half the page width the map merges small sessions, so the tile
-            // count is not the snapshot's; a waiting session (a chip) never merges.
+            // Small sessions may merge, but a waiting session always has a tile.
             let tiles = page.map.tiles();
             assert!(tiles.len() > 1, "the map got the snapshot");
             for (pid, ..) in chips(&MapInput::from_snapshot(&snap)) {
@@ -2066,6 +2068,71 @@ mod tests {
         });
     }
 
+    #[test]
+    fn the_wide_status_row_shows_the_whole_swap_alert() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            let (page, win) = presented(1280);
+            page.update(&fixture("tipico-40"), &pressure(Some(73.0), None));
+            settle();
+            assert!(page.verdict.is_mapped());
+            assert_eq!(page.verdict.label(), "Tight: swap 73 % full");
+            assert!(!page.verdict.layout().is_ellipsized());
+            win.destroy();
+        });
+    }
+
+    #[test]
+    fn zero_spend_sessions_hide_the_token_map_at_all_three_widths() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            let snap = fixture("uma");
+            let zero_tokens = TokenInput {
+                sessions: vec![crate::token_map::TokenSession {
+                    pid: snap.sessions[0].pid,
+                    starttime: snap.sessions[0].starttime,
+                    name: "zero-spend".to_owned(),
+                    state: crate::treemap::TileState::Busy,
+                    since_start: 0,
+                    bin: None,
+                    ctx_pct: None,
+                    tag: None,
+                }],
+                taken_at_ms: snap.taken_at_ms,
+            };
+            for width in [1280, 840, 360] {
+                let (page, win) = presented(width);
+                page.update(&snap, &Readout::of(&snap));
+                page.set_token_input(zero_tokens.clone());
+                settle();
+                assert!(
+                    !page.token_map().is_mapped(),
+                    "token map hidden at width {width} when all sessions have 0 spend"
+                );
+                assert!(
+                    !page.token_strip.is_mapped(),
+                    "token strip hidden at width {width} when all sessions have 0 spend"
+                );
+                assert!(
+                    !page.toggle.is_mapped(),
+                    "toggle hidden at width {width} when all sessions have 0 spend"
+                );
+                if width <= 360 {
+                    assert!(
+                        page.bar.widget.is_mapped(),
+                        "memory strip shown at narrow width {width}"
+                    );
+                } else {
+                    assert!(
+                        page.memory_map().is_mapped(),
+                        "memory map shown at width {width}"
+                    );
+                }
+                win.destroy();
+            }
+        });
+    }
+
     /// Chips are compact pills at their natural width that wrap inline.
     #[test]
     fn chips_are_natural_width_pills_that_wrap_without_leaving_the_page() {
@@ -2138,7 +2205,7 @@ mod tests {
     /// The first run: plain words on what the app watches for, the docs link,
     /// and no map drawn at all.
     #[test]
-    fn first_run_guides_with_claude_code_pi_codex_and_the_docs_link() {
+    fn first_run_names_the_tools_and_links_to_the_setup_guide() {
         gtk::test_synced(|| {
             adw::init().expect("isolated Broadway display required");
             let (page, win) = presented_from(1100, "vazio");
@@ -2157,7 +2224,7 @@ mod tests {
                 "no memory map on the first run"
             );
             let spoken = mapped_labels(&page).join(" ");
-            for want in ["Claude Code", "Pi", "Codex"] {
+            for want in ["Claude Code", "Codex", "Pi", "Antigravity", "Gemini CLI"] {
                 assert!(spoken.contains(want), "{want} missing from {spoken:?}");
             }
             let link = page.first_run_link();
@@ -2275,7 +2342,7 @@ mod tests {
                 "a session brings the maps back"
             );
             assert!(page.memory_map().is_mapped(), "the memory map is drawn");
-            assert!(page.token_map().is_mapped(), "the token map is drawn");
+            assert!(!page.token_map().is_mapped(), "no token data yet");
             assert!(!page.first_run().is_mapped(), "the guidance is gone");
 
             let empty = fixture("vazio");

@@ -111,6 +111,11 @@ impl TokenInput {
         }
     }
 
+    /// True when at least one session has positive spend (weight > 0 for the treemap).
+    pub fn has_spend(&self) -> bool {
+        self.sessions.iter().any(|s| s.since_start > 0)
+    }
+
     /// The whole map in one sentence, for the map's accessible label.
     pub fn summary(&self) -> String {
         let Some(top) = self
@@ -694,7 +699,7 @@ mod imp {
         }
 
         fn dispose(&self) {
-            self.motion.dispose();
+            self.motion.reset();
             for t in std::mem::take(&mut *self.sessions.borrow_mut()).into_values() {
                 t.unparent();
             }
@@ -717,13 +722,16 @@ mod imp {
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let obj = self.obj();
             let (lw, lh) = self.laid.get();
-            if (lw, lh) != (width, height) && !self.relayout_queued.replace(true) {
+            let stretching = (lw, lh) != (width, height);
+            let animate = self.motion.begin_allocation(obj.upcast_ref(), stretching);
+            if stretching && !self.relayout_queued.replace(true) {
                 // The tile set depends on the size (the merge rule is in
                 // px²): lay out again after this frame, outside allocation.
                 let weak = obj.downgrade();
                 glib::idle_add_local_once(move || {
                     if let Some(m) = weak.upgrade() {
                         m.imp().relayout_queued.set(false);
+                        m.imp().motion.reset();
                         m.relayout();
                     }
                 });
@@ -748,7 +756,7 @@ mod imp {
                     f64::from((w - 2 * INSET_PX).max(0)),
                     f64::from((h - 2 * INSET_PX).max(0)),
                 );
-                let now = self.motion.place(map, &t, to);
+                let now = self.motion.place(map, &t, to, animate);
                 crate::motion::allocate(&t, now);
             }
             for (t, now) in self.motion.leaving() {
@@ -872,6 +880,10 @@ impl TokenMap {
             .collect()
     }
 
+    pub(crate) fn settled(&self) -> bool {
+        !self.imp().relayout_queued.get() && self.imp().motion.settled()
+    }
+
     /// A spring is moving.
     #[cfg(test)]
     fn motion_active(&self) -> bool {
@@ -890,17 +902,42 @@ impl TokenMap {
         (imp.hovered.get() || imp.has_focus.get()) && imp.laid.get().0 > 0
     }
 
+    /// True when the input has positive spend, yet none of the current layout's
+    /// tiles represents any of those positive-spend sessions (after an empty
+    /// layout, or when all laid-out PIDs left and a new PID started spending
+    /// within the 30 s stability window).
+    fn layout_lacks_current_spend(&self) -> bool {
+        let imp = self.imp();
+        let positive: BTreeSet<u32> = imp
+            .input
+            .borrow()
+            .sessions
+            .iter()
+            .filter(|s| s.since_start > 0)
+            .map(|s| s.pid)
+            .collect();
+        if positive.is_empty() {
+            return false;
+        }
+        let layout = imp.layout.borrow();
+        !layout.tiles.iter().any(|t| match &t.kind {
+            TileKind::Session(pid) => positive.contains(pid),
+            TileKind::Merged(ids) => ids.iter().any(|id| positive.contains(id)),
+        })
+    }
+
     /// Takes the current input: relayout when the rule allows and nothing
     /// holds the map still, otherwise the numbers move in place.
     fn apply(&self) {
         let imp = self.imp();
-        if self.held() {
+        let needs_tiles = self.layout_lacks_current_spend();
+        if self.held() && !needs_tiles {
             self.refresh();
             return;
         }
         let weights = imp.input.borrow().weights();
         let now = imp.input.borrow().taken_at_ms;
-        if imp.stability.borrow_mut().should_relayout(&weights, now) {
+        if needs_tiles || imp.stability.borrow_mut().should_relayout(&weights, now) {
             self.relayout();
         } else {
             self.refresh();
@@ -1607,10 +1644,147 @@ mod tests {
         win.present();
         settle();
         wait_allocated(map);
-        // A window that resizes after it shows moves the tiles on their
-        // springs; the tests read rects once they arrived.
-        crate::motion::testing::until_idle(|| !map.motion_active() && !map.motion_ticking());
+        crate::motion::testing::until_idle(|| map.settled());
         win
+    }
+
+    #[test]
+    fn cockpit_tiles_do_not_overlap_on_initial_layout_or_resize() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            crate::motion::testing::animated(true, || {
+                let snap = fixture("cockpit.json");
+                let tokens = TokenMap::new();
+                tokens.set_input(TokenInput::from_snapshot(&snap, &tracked(&snap)));
+                let memory = crate::memory_map::MemoryMap::new();
+                memory.set_input(MapInput::from_snapshot(&snap));
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+                row.set_homogeneous(true);
+                row.append(&tokens);
+                row.append(&memory);
+                let win = gtk::Window::new();
+                win.set_decorated(false);
+                win.set_child(Some(&row));
+                for (width, height) in [(480, 260), (1280, 800)] {
+                    win.set_default_size(width, height);
+                    win.present();
+                    let ready = || {
+                        (row.width(), row.height()) == (width, height)
+                            && tokens.settled()
+                            && memory.settled()
+                    };
+                    // Sample the resize itself. Waiting out a spring would
+                    // mask the exact intermediate frames this test guards.
+                    crate::motion::testing::until_idle(|| {
+                        assert!(!tokens.motion_ticking());
+                        assert!(!memory.imp().motion.ticking());
+                        ready()
+                    });
+                    assert!(
+                        ready(),
+                        "got {}x{} for {width}x{height}",
+                        row.width(),
+                        row.height()
+                    );
+                    let mut rects = Vec::new();
+                    for tiles in [tokens.tiles(), memory.tiles()] {
+                        let before = rects.len();
+                        for tile in tiles.iter().filter(|t| t.is_mapped()) {
+                            assert_eq!(tile.opacity(), 1.0);
+                            let b = tile.compute_bounds(&row).unwrap();
+                            let r = Rect::new(
+                                b.x().into(),
+                                b.y().into(),
+                                b.width().into(),
+                                b.height().into(),
+                            );
+                            assert!(r.area() > 0.0);
+                            for other in &rects {
+                                assert_eq!(r.overlap(other), 0.0, "{r:?} overlaps {other:?}");
+                            }
+                            rects.push(r);
+                        }
+                        assert!(rects.len() >= before + 2, "expected multiple visible tiles");
+                    }
+                }
+                win.destroy();
+            });
+        });
+    }
+
+    #[test]
+    fn tokens_returning_one_second_after_an_empty_layout_relayout_immediately() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            let snap = fixture("cockpit.json");
+            let mut input = TokenInput::from_snapshot(&snap, &tracked(&snap));
+            let base_ms = input.taken_at_ms;
+            let map = TokenMap::new();
+            map.set_input(input.clone());
+            let win = window_with(&map);
+            assert!(!map.tiles().is_empty(), "initial tiles drawn");
+
+            // Tokens disappear past the 30 s stability window -> layout empties.
+            map.set_input(TokenInput {
+                sessions: Vec::new(),
+                taken_at_ms: base_ms + 31_000,
+            });
+            settle();
+            assert!(map.tiles().is_empty(), "empty layout recorded");
+
+            // Positive spend returns 1 s later -> must relayout immediately,
+            // not wait another 29 s with a blank map.
+            input.taken_at_ms = base_ms + 32_000;
+            map.set_input(input);
+            settle();
+            assert!(
+                !map.tiles().is_empty(),
+                "tiles return immediately when positive spend comes back"
+            );
+            win.destroy();
+        });
+    }
+
+    #[test]
+    fn spend_returning_on_a_new_pid_within_30_seconds_relayouts_immediately() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            let snap = fixture("cockpit.json");
+            let base = TokenInput::from_snapshot(&snap, &tracked(&snap));
+            let base_ms = base.taken_at_ms;
+            let first = base.sessions[0].clone();
+            let map = TokenMap::new();
+            map.set_input(TokenInput {
+                sessions: vec![first.clone()],
+                taken_at_ms: base_ms,
+            });
+            let win = window_with(&map);
+            assert_eq!(map.tiles().len(), 1, "PID A tile drawn");
+
+            // 1 s later (within 30 s stability window): PID A leaves and a new
+            // PID B appears with zero spend; the old layout still holds PID A.
+            let mut replacement = first;
+            replacement.pid += 9_000;
+            replacement.since_start = 0;
+            map.set_input(TokenInput {
+                sessions: vec![replacement.clone()],
+                taken_at_ms: base_ms + 1_000,
+            });
+            settle();
+            assert!(map.tiles().is_empty(), "PID A hidden, PID B has no spend");
+
+            // 2 s after start: PID B begins spending -> must relayout at once.
+            replacement.since_start = 150_000;
+            map.set_input(TokenInput {
+                sessions: vec![replacement.clone()],
+                taken_at_ms: base_ms + 2_000,
+            });
+            settle();
+            let tiles = map.tiles();
+            assert_eq!(tiles.len(), 1, "PID B tile appears immediately");
+            assert_eq!(TokenMap::tile_pid(&tiles[0]), Some(replacement.pid));
+            win.destroy();
+        });
     }
 
     #[test]

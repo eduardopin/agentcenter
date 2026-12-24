@@ -256,11 +256,25 @@ fn key_of(w: &impl IsA<gtk::Widget>) -> usize {
 pub struct TileMotion {
     motion: RefCell<Motion<usize>>,
     leaving: RefCell<Vec<gtk::Widget>>,
+    resizing: Cell<bool>,
+    snap_next: Cell<bool>,
     tick: RefCell<Option<gtk::TickCallbackId>>,
     last_us: Cell<Option<i64>>,
 }
 
 impl TileMotion {
+    /// A resize has two allocations: the old layout stretched to fit, then
+    /// the newly packed layout. Snap both, even if the second changes rows.
+    pub fn begin_allocation(&self, map: &gtk::Widget, stretching: bool) -> bool {
+        let was_stretching = self.resizing.replace(stretching);
+        let snap_after_reset = self.snap_next.replace(false);
+        !stretching
+            && !was_stretching
+            && !snap_after_reset
+            && map.is_mapped()
+            && animations_enabled()
+    }
+
     /// Tell the springs where `tile` belongs now; returns the rect to
     /// allocate this frame. Sets the tile's opacity for an enter or a leave.
     /// Call from the map's `size_allocate`: it moves nothing by itself, the
@@ -270,8 +284,8 @@ impl TileMotion {
         map: &gtk::Widget,
         tile: &impl IsA<gtk::Widget>,
         to: Rect,
+        animate: bool,
     ) -> Rect {
-        let animate = map.is_mapped() && animations_enabled();
         let key = key_of(tile);
         let (rect, alpha) = {
             let mut m = self.motion.borrow_mut();
@@ -279,14 +293,16 @@ impl TileMotion {
             m.current(key).unwrap_or((to, 1.0))
         };
         tile.set_opacity(alpha);
-        self.wake(map);
+        if animate {
+            self.wake(map);
+        }
         rect
     }
 
     /// `tile` ended. With animations it stays, fades and is unparented when
     /// invisible; without, it is unparented now.
     pub fn retire(self: &std::rc::Rc<Self>, map: &gtk::Widget, tile: &impl IsA<gtk::Widget>) {
-        let animate = map.is_mapped() && animations_enabled();
+        let animate = !self.resizing.get() && map.is_mapped() && animations_enabled();
         let key = key_of(tile);
         if animate && self.motion.borrow().current(key).is_some() {
             tile.set_focusable(false);
@@ -309,7 +325,9 @@ impl TileMotion {
             .iter()
             .filter_map(|t| {
                 let (r, a) = m.current(key_of(t))?;
-                t.set_opacity(a);
+                // An old fade-out has no place in a stretched layout. The
+                // resize idle unparents it outside GTK's allocation pass.
+                t.set_opacity(if self.resizing.get() { 0.0 } else { a });
                 Some((t.clone(), r))
             })
             .collect()
@@ -325,8 +343,15 @@ impl TileMotion {
         self.tick.borrow().is_some()
     }
 
-    /// The map goes away: unparent what is leaving and stop the callback.
-    pub fn dispose(&self) {
+    /// The resize idle has run and the new layout has been allocated.
+    pub fn settled(&self) -> bool {
+        !self.resizing.get() && !self.snap_next.get() && !self.active() && !self.ticking()
+    }
+
+    /// On resize or disposal, discard old targets, fades and their tick.
+    pub fn reset(&self) {
+        self.resizing.set(false);
+        self.snap_next.set(true);
         if let Some(id) = self.tick.take() {
             id.remove();
         }
@@ -362,7 +387,7 @@ impl TileMotion {
             if moving {
                 glib::ControlFlow::Continue
             } else {
-                // GTK drops the id on Break; forget it so dispose() does
+                // GTK drops the id on Break; forget it so reset() does
                 // not remove it a second time.
                 me.tick.take();
                 glib::ControlFlow::Break
@@ -655,5 +680,22 @@ mod tests {
         while m.step(FPS) {}
         assert!(m.drain_gone().is_empty());
         assert_eq!(m.current(1), Some((A, 1.0)));
+    }
+
+    #[test]
+    fn reset_marks_motion_unsettled_until_the_next_allocation_runs() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            let motion = TileMotion::default();
+            assert!(motion.settled());
+            motion.reset();
+            assert!(
+                !motion.settled(),
+                "unsettled between resize idle reset() and the next size_allocate"
+            );
+            let dummy = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            assert!(!motion.begin_allocation(dummy.upcast_ref(), false));
+            assert!(motion.settled(), "settled once the snapped allocation ran");
+        });
     }
 }

@@ -773,7 +773,7 @@ mod imp {
         }
 
         fn dispose(&self) {
-            self.motion.dispose();
+            self.motion.reset();
             for t in std::mem::take(&mut *self.sessions.borrow_mut()).into_values() {
                 t.unparent();
             }
@@ -796,13 +796,16 @@ mod imp {
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let obj = self.obj();
             let (lw, lh) = self.laid.get();
-            if (lw, lh) != (width, height) && !self.relayout_queued.replace(true) {
+            let stretching = (lw, lh) != (width, height);
+            let animate = self.motion.begin_allocation(obj.upcast_ref(), stretching);
+            if stretching && !self.relayout_queued.replace(true) {
                 // The tile set depends on the size (the merge rule is in
                 // px²): lay out again after this frame, outside allocation.
                 let weak = obj.downgrade();
                 glib::idle_add_local_once(move || {
                     if let Some(m) = weak.upgrade() {
                         m.imp().relayout_queued.set(false);
+                        m.imp().motion.reset();
                         m.imp().stability.borrow_mut().invalidate();
                         m.relayout();
                     }
@@ -819,7 +822,6 @@ mod imp {
             } else {
                 0.0
             };
-            let obj = self.obj();
             let map: &gtk::Widget = obj.upcast_ref();
             let alloc = |t: &super::MapTile, r: Rect| {
                 let r = Rect::new(r.x * sx, r.y * sy, r.w * sx, r.h * sy);
@@ -832,7 +834,7 @@ mod imp {
                     f64::from((w - 2 * i).max(0)),
                     f64::from((h - 2 * i).max(0)),
                 );
-                crate::motion::allocate(t, self.motion.place(map, t, to));
+                crate::motion::allocate(t, self.motion.place(map, t, to, animate));
             };
             let layout = self.layout.borrow();
             let sessions = self.sessions.borrow();
@@ -926,7 +928,10 @@ impl MemoryMap {
         }
     }
 
-    /// Pointer or focus in the map, after a first layout: no relayout.
+    pub(crate) fn settled(&self) -> bool {
+        !self.imp().relayout_queued.get() && self.imp().motion.settled()
+    }
+
     /// A spring is moving.
     #[cfg(test)]
     fn motion_active(&self) -> bool {
@@ -939,6 +944,7 @@ impl MemoryMap {
         self.imp().motion.ticking()
     }
 
+    /// Pointer or focus in the map, after a first layout: no relayout.
     fn held(&self) -> bool {
         let imp = self.imp();
         (imp.hovered.get() || imp.has_focus.get()) && imp.laid.get().0 > 0
@@ -1923,9 +1929,7 @@ mod tests {
         win.present();
         settle();
         wait_allocated(&map);
-        // A window that resizes after it shows moves the tiles on their
-        // springs; the tests read rects once they arrived.
-        crate::motion::testing::until_idle(|| !map.motion_active() && !map.motion_ticking());
+        crate::motion::testing::until_idle(|| map.settled());
         // The window hands the first tile the focus and Broadway's pointer
         // may sit over the map; the tests start with both outside it.
         gtk::prelude::GtkWindowExt::set_focus(&win, None::<&gtk::Widget>);

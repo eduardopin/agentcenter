@@ -8,7 +8,8 @@
 //!   (que nao conta a carga das bibliotecas).
 //! - `AGENTCENTER_SCREENSHOT=<arquivo.png>`: espera `SCREENSHOT_FRAMES` frames
 //!   de dados (do segundo em diante ja ha taxas; 12 com `AGENTCENTER_PAGE=reclaim`,
-//!   para a janela do reclaim encher), salva a janela em PNG e sai.
+//!   para a janela do reclaim encher) e os mapas visiveis pararem, salva
+//!   a janela em PNG e sai.
 //!   `AGENTCENTER_SCREENSHOT_SIZE=<L>x<A>` troca o tamanho da janela. Antes
 //!   de salvar, confere a largura ([`overflow`]): cada rolagem lateral com
 //!   conteudo alem da pagina (`hadjustment.upper > page_size`), widget fora
@@ -82,6 +83,10 @@ struct State {
     settle_tries: Cell<u32>,
     /// When the first data frame landed: the start of the settle wait.
     first_data_at: Cell<Option<Instant>>,
+    /// When the capture started waiting for visible maps to settle.
+    maps_wait_at: Cell<Option<Instant>>,
+    /// Set if the map settle wait hit [`MAPS_SETTLE_MAX_MS`].
+    maps_capped: Cell<bool>,
     /// Settle wait at the moment the capture went ahead: (ms, hit the cap).
     settle_outcome: Cell<(u64, bool)>,
     /// Para pedir a pintura que dispara a captura (ver `data_applied`).
@@ -95,6 +100,13 @@ struct State {
 /// `timeout 30`. Past the cap the capture goes ahead and prints
 /// `detail_capped=1`, which the script turns into a failure.
 const DETAIL_SETTLE_MAX_MS: u64 = 10_000;
+/// Upper bound on waiting for visible maps to finish a resize/animation before
+/// taking a screenshot, well below capture-gui.sh's 30 s timeout.
+const MAPS_SETTLE_MAX_MS: u64 = 10_000;
+
+fn maps_settle_expired(waited_ms: u64) -> bool {
+    waited_ms >= MAPS_SETTLE_MAX_MS
+}
 
 /// The detail page is at rest: its left edge is flush with the window (the
 /// header bar overhangs by [`OVERHANG_PX`]). Mid push the page spans x 67..907
@@ -108,6 +120,28 @@ fn detail_settled(left_edge: Option<f32>, waited_ms: u64) -> bool {
 fn detail_left_edge(window: &gtk::Window) -> Option<f32> {
     let detail = find_by_class(window.upcast_ref(), "detail-view").filter(|d| d.is_mapped())?;
     detail.compute_bounds(window).map(|r| r.x())
+}
+
+/// A mapped map schedules its own next allocation while resizing or moving.
+/// Hidden pages may have paused frame clocks and cannot affect the PNG.
+fn maps_settled(w: &gtk::Widget) -> bool {
+    if !w.is_mapped() {
+        return true;
+    }
+    if let Some(map) = w.downcast_ref::<crate::memory_map::MemoryMap>() {
+        return map.settled();
+    }
+    if let Some(map) = w.downcast_ref::<crate::token_map::TokenMap>() {
+        return map.settled();
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        if !maps_settled(&c) {
+            return false;
+        }
+        child = c.next_sibling();
+    }
+    true
 }
 
 /// Quantas vezes a captura vazia e repetida na pintura seguinte. O
@@ -161,6 +195,8 @@ impl Probe {
                 empty_tries: Cell::new(0),
                 settle_tries: Cell::new(0),
                 first_data_at: Cell::new(None),
+                maps_wait_at: Cell::new(None),
+                maps_capped: Cell::new(false),
                 settle_outcome: Cell::new((0, false)),
                 done: Cell::new(false),
                 window: RefCell::new(None),
@@ -252,6 +288,26 @@ fn on_paint(s: &Rc<State>, app: &adw::Application, window: &gtk::Window) {
     if let Some(path) = &s.screenshot
         && data >= s.frames
     {
+        // Data frames and animation frames run on different clocks. Wait for
+        // the final allocation, including the resize idle, before capturing,
+        // bounded by MAPS_SETTLE_MAX_MS so a stuck map still exits cleanly.
+        if !maps_settled(window.upcast_ref()) {
+            let start = s.maps_wait_at.get().unwrap_or_else(|| {
+                let now = Instant::now();
+                s.maps_wait_at.set(Some(now));
+                now
+            });
+            let waited = start.elapsed().as_millis() as u64;
+            if !maps_settle_expired(waited) {
+                window.queue_draw();
+                return;
+            }
+            if !s.maps_capped.replace(true) {
+                eprintln!(
+                    "agentcenter: overflow: maps did not settle within {MAPS_SETTLE_MAX_MS} ms (maps_wait_ms={waited})"
+                );
+            }
+        }
         // Detail opened at start: hold the capture until the push animation
         // ends. The frame clock keeps painting while it runs, so the next
         // after-paint asks again; no timer, no sleep.
@@ -306,6 +362,9 @@ fn on_paint(s: &Rc<State>, app: &adw::Application, window: &gtk::Window) {
                             .filter(|d| d.is_mapped())
                             .map_or(0, |d| d.height());
                         println!("detail_px={px}");
+                    }
+                    if s.maps_capped.get() {
+                        println!("maps_capped=1");
                     }
                     println!("screenshot={path} empty_retries={}", s.empty_tries.get());
                 }
@@ -484,6 +543,14 @@ mod tests {
         assert!(!detail_settled(Some(67.0), DETAIL_SETTLE_MAX_MS - 1));
         assert!(detail_settled(Some(67.0), DETAIL_SETTLE_MAX_MS));
         assert!(detail_settled(None, DETAIL_SETTLE_MAX_MS));
+    }
+
+    #[test]
+    fn maps_capture_wait_is_bounded_by_time() {
+        const { assert!(MAPS_SETTLE_MAX_MS < 30_000) };
+        assert!(!maps_settle_expired(0));
+        assert!(!maps_settle_expired(MAPS_SETTLE_MAX_MS - 1));
+        assert!(maps_settle_expired(MAPS_SETTLE_MAX_MS));
     }
 
     /// Runs `detail_verdict <settled> <capped> <x>` from capture-gui.sh (sourced,
