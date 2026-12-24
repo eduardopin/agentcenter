@@ -759,6 +759,14 @@ impl SessionList {
         for bp in breakpoints(&density) {
             root.add_breakpoint(bp);
         }
+        // Give the first-run guidance the whole pane. Use the unfiltered
+        // store so filtering can never hide the controls that clear it.
+        model
+            .store()
+            .bind_property("n-items", &root, "visible")
+            .transform_to(|_, count: u32| Some(count > 0))
+            .sync_create()
+            .build();
 
         // Pointer over the list and focus inside it hold the order still.
         let pointer = gtk::EventControllerMotion::new();

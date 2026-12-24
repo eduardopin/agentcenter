@@ -794,6 +794,8 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
     permin.set_accessible_role(gtk::AccessibleRole::Presentation);
     let sharecell = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     sharecell.add_css_class("row-sharecell");
+    // Only the name takes spare row width. The share expands inside its cell.
+    sharecell.set_hexpand(false);
     sharecell.set_size_request(SHARE_CELL_PX, -1);
     sharecell.append(&track);
     sharecell.append(&share);
@@ -825,10 +827,15 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
             };
             let known = |v: f64| (v >= 0.0).then_some(v);
             let (sh, pm) = (known(o.share()), known(o.per_min()));
-            // With the bar gone (<= 560 sp) the `%` keeps a bar's width.
+            // Without the sparkline, only a known percentage needs a column.
             let bar_on = density.columns().share_bar;
             track.set_visible(bar_on);
-            cell.set_size_request(if bar_on { SHARE_CELL_PX } else { SHARE_BAR_PX }, -1);
+            let width = match (bar_on, sh) {
+                (true, _) => SHARE_CELL_PX,
+                (false, Some(_)) => 44,
+                (false, None) => -1,
+            };
+            cell.set_size_request(width, -1);
             // The series moves once a minute while this runs on every tick
             // of the share: touch the widget only when its words change.
             let series = parse_spark(&o.spark());
@@ -848,7 +855,11 @@ pub fn setup(item: &gtk::ListItem, density: &Density, metric: &RowMetric, handle
                 *points.borrow_mut() = series;
                 track.queue_draw();
             }
-            share.set_label(&share_text(sh));
+            if !bar_on && sh.is_none() {
+                share.set_label("–");
+            } else {
+                share.set_label(&share_text(sh));
+            }
             let rate = per_min_text(pm);
             permin.set_label(&rate);
             permin.set_visible(bar_on && sh.is_some() && !rate.is_empty());
@@ -1760,7 +1771,12 @@ mod tests {
     fn the_list_opens_on_spend_with_the_scale_axis_over_the_bars() {
         gtk::test_synced(|| {
             adw::init().expect("GTK display (Broadway in CI)");
-            let list = SessionList::new(&SessionModel::default());
+            let mut model = SessionModel::default();
+            let list = SessionList::new(&model);
+            // Empty list hides the header and scale until a session arrives.
+            assert!(!list.root.is_visible());
+            model.apply(&fixture("uma"), None);
+            assert!(list.root.is_visible());
             assert_eq!(list.key.get(), SortKey::Spend);
             assert_eq!(list.sort_menu.selected(), 0);
             assert_eq!(labels_of(&list.axis), ["0", "50", "100 %"]);
@@ -2030,6 +2046,26 @@ mod tests {
                     .is_drawable(),
                 "no rate without a transcript"
             );
+            win.destroy();
+        });
+    }
+
+    #[test]
+    fn a_missing_transcript_leaves_room_for_the_name_at_360_px() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway in CI)");
+            let (list, win) = cockpit_window(360);
+            let row = row_of(&list, "orbit-web-perf-pass");
+            let name = find::<gtk::Label>(&row, Some("row-name")).unwrap();
+            let cell = find::<gtk::Widget>(&row, Some("row-sharecell")).unwrap();
+            assert_eq!(text_in(&row, "row-share"), "–");
+            assert_eq!(
+                cell.tooltip_text().as_deref(),
+                Some("No transcript: the spend of this session is unknown")
+            );
+            assert!(cell.width() < 32, "share cell took {} px", cell.width());
+            assert!(name.width() >= 100, "name got only {} px", name.width());
+            assert_eq!(text_in(&row_of(&list, "harbor-docs"), "row-share"), "0 %");
             win.destroy();
         });
     }

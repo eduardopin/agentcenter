@@ -348,6 +348,10 @@ fn tipico() -> Snapshot {
     serde_json::from_str(include_str!("../tests/fixtures/snapshots/tipico-40.json")).unwrap()
 }
 
+fn cockpit() -> Snapshot {
+    serde_json::from_str(include_str!("../tests/fixtures/snapshots/cockpit.json")).unwrap()
+}
+
 /// A window of `width` x `height` that has taken `snapshot` and settled.
 fn open(id: &str, width: i32, height: i32, snapshot: &Snapshot) -> Window {
     adw::init().expect("isolated Broadway display required");
@@ -816,7 +820,7 @@ fn the_maps_take_most_of_the_window_and_the_list_shows_its_top_five() {
 #[test]
 fn wide_window_puts_the_token_map_left_and_the_memory_map_right() {
     gtk::test_synced(|| {
-        let window = open("io.agentcenter.LayoutWideQA", 1280, 800, &tipico());
+        let window = open("io.agentcenter.LayoutWideQA", 1280, 800, &cockpit());
         assert_eq!(window.map.tier(), crate::map_page::Tier::Wide);
         assert_eq!(mapped_tokens_and_memory(&window), (true, true));
         let root = &window.window;
@@ -863,7 +867,7 @@ fn the_list_spans_the_full_width_below_the_maps_and_keeps_five_rows() {
 #[test]
 fn mid_window_shows_one_map_with_a_tokens_memory_toggle() {
     gtk::test_synced(|| {
-        let window = open("io.agentcenter.LayoutMidQA", 840, 700, &tipico());
+        let window = open("io.agentcenter.LayoutMidQA", 840, 700, &cockpit());
         assert_eq!(window.map.tier(), crate::map_page::Tier::Toggle);
         assert!(window.map.toggle().is_mapped(), "the toggle shows");
         assert_eq!(window.map.shown_map(), crate::map_page::Shown::Tokens);
@@ -881,14 +885,34 @@ fn mid_window_shows_one_map_with_a_tokens_memory_toggle() {
 }
 
 #[test]
+fn memory_uses_the_whole_row_without_token_data() {
+    gtk::test_synced(|| {
+        for (w, h) in [(1280, 800), (840, 700)] {
+            let id = format!("io.agentcenter.LayoutNoTokensQA{w}");
+            let window = open(&id, w, h, &tipico());
+            assert_eq!(mapped_tokens_and_memory(&window), (false, true));
+            assert!(!window.map.toggle().is_mapped());
+            assert!(window.map.memory_map().width() >= window.map.widget().width() - 32);
+            window.apply(Ok(Frame {
+                snapshot: Arc::new(cockpit()),
+                history: None,
+            }));
+            settle();
+            assert_eq!(mapped_tokens_and_memory(&window), (true, w == 1280));
+            assert_eq!(window.map.toggle().is_mapped(), w == 840);
+            window.window.close();
+            settle();
+        }
+    });
+}
+
+#[test]
 fn narrow_window_shows_two_labelled_strips_and_no_map() {
     gtk::test_synced(|| {
         // The cockpit fixture carries token burn; tipico-40 has none, and an
         // empty Tokens strip is left out at 360 px
         // (at_360_the_tokens_strip_is_left_out_while_it_has_no_sessions).
-        let snap: Snapshot =
-            serde_json::from_str(include_str!("../tests/fixtures/snapshots/cockpit.json")).unwrap();
-        let window = open("io.agentcenter.LayoutNarrowQA", 360, 640, &snap);
+        let window = open("io.agentcenter.LayoutNarrowQA", 360, 640, &cockpit());
         assert!(
             !window.map.token_input().sessions.is_empty(),
             "the fixture carries token spend"
@@ -912,7 +936,7 @@ fn narrow_window_shows_two_labelled_strips_and_no_map() {
 #[test]
 fn a_short_window_turns_the_maps_into_strips() {
     gtk::test_synced(|| {
-        let window = open("io.agentcenter.LayoutShortQA", 1280, 800, &tipico());
+        let window = open("io.agentcenter.LayoutShortQA", 1280, 800, &cockpit());
         window.map.set_height_sp(560.0);
         settle_until(|| mapped_tokens_and_memory(&window) == (false, false));
         assert_eq!(mapped_tokens_and_memory(&window), (false, false));
@@ -952,7 +976,7 @@ fn resize_until(window: &Window, height: i32, want: (bool, bool)) -> bool {
 #[test]
 fn the_maps_follow_the_window_height_across_the_560_sp_threshold() {
     gtk::test_synced(|| {
-        let window = open("io.agentcenter.LayoutHeightFollowQA", 1280, 800, &tipico());
+        let window = open("io.agentcenter.LayoutHeightFollowQA", 1280, 800, &cockpit());
         assert_eq!(mapped_tokens_and_memory(&window), (true, true));
         assert!(
             resize_until(&window, 500, (false, false)),
@@ -985,7 +1009,7 @@ fn the_maps_follow_text_scale_changes_without_a_window_resize() {
             "io.agentcenter.LayoutTextScaleFollowQA",
             1800,
             700,
-            &tipico(),
+            &cockpit(),
         );
         let settings = gtk::Settings::default().expect("default settings");
         let _guard = DpiGuard {
@@ -1101,7 +1125,9 @@ fn after_first_paint_runs_once_after_window_paints() {
 #[test]
 fn chips_verdict_and_reclaim_share_one_row_spanning_both_maps() {
     gtk::test_synced(|| {
-        let window = open("io.agentcenter.LayoutRowQA", 1280, 800, &tipico());
+        let mut snap = cockpit();
+        snap.machine = tipico().machine;
+        let window = open("io.agentcenter.LayoutRowQA", 1280, 800, &snap);
         let root = &window.window;
         let (chips, reclaim) = (window.map.chips_row(), window.map.reclaim_button());
         let (c, r) = (bounds_in(chips, root), bounds_in(reclaim, root));
@@ -2191,9 +2217,14 @@ fn settle_paned(window: &Window) {
         .find_map(|w| w.downcast::<gtk::Paned>().ok())
         .expect("the window has a paned");
     settle_until(|| {
-        paned
-            .start_child()
-            .is_some_and(|c| c.height() == paned.position())
+        paned.start_child().is_some_and(|c| {
+            c.height()
+                == if scrolled(&window.list).is_visible() {
+                    paned.position()
+                } else {
+                    paned.height()
+                }
+        })
     });
     settle();
 }
@@ -2762,13 +2793,16 @@ fn at_360_many_waiting_chips_leave_the_list_its_chrome() {
     });
 }
 
-/// What the paned's top child shows: the paned's width and its first
-/// `position` px. The content stack inside can be taller (and is then clipped
-/// at the divider), so its own bounds say nothing about what is visible.
+/// With the list hidden the top gets the entire pane. Otherwise the divider
+/// clips the content stack at `position`, even if its child measures taller.
 fn shown_by_paned_top(window: &Window) -> gtk::graphene::Rect {
     let paned = paned_of(window);
     let b = bounds_in(&paned, &window.window);
-    gtk::graphene::Rect::new(b.x(), b.y(), b.width(), paned.position() as f32)
+    if scrolled(&window.list).is_visible() {
+        gtk::graphene::Rect::new(b.x(), b.y(), b.width(), paned.position() as f32)
+    } else {
+        b
+    }
 }
 
 /// The memory strip under 40 waiting chips at 360 x 640 is reachable: the
@@ -4265,6 +4299,7 @@ fn detail_back_action(window: &Window) -> gtk::gio::SimpleAction {
 /// whole inside what the paned's top shows, with no vertical scroll needed.
 fn assert_empty_state_fits(window: &Window, width: i32, height: i32) {
     settle_paned(window);
+    assert!(mapped_with_class(window, "session-controls").is_empty());
     let root = window.window.clone();
     let problems = crate::measure::overflow(root.upcast_ref(), Some(width));
     assert!(
@@ -4357,6 +4392,12 @@ fn first_run_fits_the_full_window_at_1280x800_without_clipping() {
         );
         assert_empty_state_fits(&window, 1280, 800);
         assert_empty_state_keyboard(&window, 1280, 800);
+        window.apply(Ok(Frame {
+            snapshot: Arc::new(crate::machine_history::tests::fixture("uma")),
+            history: None,
+        }));
+        assert_eq!(mapped_with_class(&window, "session-controls").len(), 1);
+        assert_eq!(mapped_with_class(&window, "order-menu").len(), 1);
         window.window.close();
         settle();
     });

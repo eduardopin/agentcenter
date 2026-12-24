@@ -8,7 +8,8 @@
 //!   (que nao conta a carga das bibliotecas).
 //! - `AGENTCENTER_SCREENSHOT=<arquivo.png>`: espera `SCREENSHOT_FRAMES` frames
 //!   de dados (do segundo em diante ja ha taxas; 12 com `AGENTCENTER_PAGE=reclaim`,
-//!   para a janela do reclaim encher), salva a janela em PNG e sai.
+//!   para a janela do reclaim encher) e os mapas visiveis pararem, salva
+//!   a janela em PNG e sai.
 //!   `AGENTCENTER_SCREENSHOT_SIZE=<L>x<A>` troca o tamanho da janela. Antes
 //!   de salvar, confere a largura ([`overflow`]): cada rolagem lateral com
 //!   conteudo alem da pagina (`hadjustment.upper > page_size`), widget fora
@@ -108,6 +109,28 @@ fn detail_settled(left_edge: Option<f32>, waited_ms: u64) -> bool {
 fn detail_left_edge(window: &gtk::Window) -> Option<f32> {
     let detail = find_by_class(window.upcast_ref(), "detail-view").filter(|d| d.is_mapped())?;
     detail.compute_bounds(window).map(|r| r.x())
+}
+
+/// A mapped map schedules its own next allocation while resizing or moving.
+/// Hidden pages may have paused frame clocks and cannot affect the PNG.
+fn maps_settled(w: &gtk::Widget) -> bool {
+    if !w.is_mapped() {
+        return true;
+    }
+    if let Some(map) = w.downcast_ref::<crate::memory_map::MemoryMap>() {
+        return map.settled();
+    }
+    if let Some(map) = w.downcast_ref::<crate::token_map::TokenMap>() {
+        return map.settled();
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        if !maps_settled(&c) {
+            return false;
+        }
+        child = c.next_sibling();
+    }
+    true
 }
 
 /// Quantas vezes a captura vazia e repetida na pintura seguinte. O
@@ -252,6 +275,12 @@ fn on_paint(s: &Rc<State>, app: &adw::Application, window: &gtk::Window) {
     if let Some(path) = &s.screenshot
         && data >= s.frames
     {
+        // Data frames and animation frames run on different clocks. Wait for
+        // the final allocation, including the resize idle, before capturing.
+        if !maps_settled(window.upcast_ref()) {
+            window.queue_draw();
+            return;
+        }
         // Detail opened at start: hold the capture until the push animation
         // ends. The frame clock keeps painting while it runs, so the next
         // after-paint asks again; no timer, no sleep.

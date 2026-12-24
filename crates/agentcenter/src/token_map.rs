@@ -694,7 +694,7 @@ mod imp {
         }
 
         fn dispose(&self) {
-            self.motion.dispose();
+            self.motion.reset();
             for t in std::mem::take(&mut *self.sessions.borrow_mut()).into_values() {
                 t.unparent();
             }
@@ -717,13 +717,16 @@ mod imp {
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let obj = self.obj();
             let (lw, lh) = self.laid.get();
-            if (lw, lh) != (width, height) && !self.relayout_queued.replace(true) {
+            let stretching = (lw, lh) != (width, height);
+            let animate = self.motion.begin_allocation(obj.upcast_ref(), stretching);
+            if stretching && !self.relayout_queued.replace(true) {
                 // The tile set depends on the size (the merge rule is in
                 // px²): lay out again after this frame, outside allocation.
                 let weak = obj.downgrade();
                 glib::idle_add_local_once(move || {
                     if let Some(m) = weak.upgrade() {
                         m.imp().relayout_queued.set(false);
+                        m.imp().motion.reset();
                         m.relayout();
                     }
                 });
@@ -748,7 +751,7 @@ mod imp {
                     f64::from((w - 2 * INSET_PX).max(0)),
                     f64::from((h - 2 * INSET_PX).max(0)),
                 );
-                let now = self.motion.place(map, &t, to);
+                let now = self.motion.place(map, &t, to, animate);
                 crate::motion::allocate(&t, now);
             }
             for (t, now) in self.motion.leaving() {
@@ -870,6 +873,10 @@ impl TokenMap {
                 Some((w, t.rect))
             })
             .collect()
+    }
+
+    pub(crate) fn settled(&self) -> bool {
+        !self.imp().relayout_queued.get() && self.imp().motion.settled()
     }
 
     /// A spring is moving.
@@ -1607,10 +1614,72 @@ mod tests {
         win.present();
         settle();
         wait_allocated(map);
-        // A window that resizes after it shows moves the tiles on their
-        // springs; the tests read rects once they arrived.
-        crate::motion::testing::until_idle(|| !map.motion_active() && !map.motion_ticking());
+        crate::motion::testing::until_idle(|| map.settled());
         win
+    }
+
+    #[test]
+    fn cockpit_tiles_do_not_overlap_on_initial_layout_or_resize() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            crate::motion::testing::animated(true, || {
+                let snap = fixture("cockpit.json");
+                let tokens = TokenMap::new();
+                tokens.set_input(TokenInput::from_snapshot(&snap, &tracked(&snap)));
+                let memory = crate::memory_map::MemoryMap::new();
+                memory.set_input(MapInput::from_snapshot(&snap));
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+                row.set_homogeneous(true);
+                row.append(&tokens);
+                row.append(&memory);
+                let win = gtk::Window::new();
+                win.set_decorated(false);
+                win.set_child(Some(&row));
+                for (width, height) in [(480, 260), (1280, 800)] {
+                    win.set_default_size(width, height);
+                    win.present();
+                    let ready = || {
+                        (row.width(), row.height()) == (width, height)
+                            && tokens.settled()
+                            && memory.settled()
+                    };
+                    // Sample the resize itself. Waiting out a spring would
+                    // mask the exact intermediate frames this test guards.
+                    crate::motion::testing::until_idle(|| {
+                        assert!(!tokens.motion_ticking());
+                        assert!(!memory.imp().motion.ticking());
+                        ready()
+                    });
+                    assert!(
+                        ready(),
+                        "got {}x{} for {width}x{height}",
+                        row.width(),
+                        row.height()
+                    );
+                    let mut rects = Vec::new();
+                    for tiles in [tokens.tiles(), memory.tiles()] {
+                        let before = rects.len();
+                        for tile in tiles.iter().filter(|t| t.is_mapped()) {
+                            assert_eq!(tile.opacity(), 1.0);
+                            let b = tile.compute_bounds(&row).unwrap();
+                            let r = Rect::new(
+                                b.x().into(),
+                                b.y().into(),
+                                b.width().into(),
+                                b.height().into(),
+                            );
+                            assert!(r.area() > 0.0);
+                            for other in &rects {
+                                assert_eq!(r.overlap(other), 0.0, "{r:?} overlaps {other:?}");
+                            }
+                            rects.push(r);
+                        }
+                        assert!(rects.len() >= before + 2, "expected multiple visible tiles");
+                    }
+                }
+                win.destroy();
+            });
+        });
     }
 
     #[test]
