@@ -1792,6 +1792,38 @@ mod tests {
         });
     }
 
+    #[test]
+    fn replacing_all_sessions_keeps_the_list_visible_and_preserves_sort_menu_focus() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            let mut model = SessionModel::default();
+            let list = SessionList::new(&model);
+            let mut first = fixture("uma");
+            list.update(&model.apply(&first, None));
+            let win = show(&list, 1000);
+            assert!(list.sort_menu.grab_focus(), "sort menu takes focus");
+            settle();
+            assert!(
+                gtk::prelude::GtkWindowExt::focus(&win)
+                    .is_some_and(|w| w.is_ancestor(&list.sort_menu) || w == list.sort_menu),
+                "sort menu owns window focus before replacement"
+            );
+
+            // Replace every PID with a disjoint session so remove() empties
+            // the store before splice() inserts the replacement.
+            first.sessions[0].pid += 10_000;
+            list.update(&model.apply(&first, None));
+            settle();
+            assert!(list.root.is_visible(), "list stays visible");
+            assert!(
+                gtk::prelude::GtkWindowExt::focus(&win)
+                    .is_some_and(|w| w.is_ancestor(&list.sort_menu) || w == list.sort_menu),
+                "sort menu keeps window focus after full PID replacement"
+            );
+            win.destroy();
+        });
+    }
+
     /// The axis spans exactly the bar column of the rows.
     #[test]
     fn the_axis_spans_the_bar_column() {

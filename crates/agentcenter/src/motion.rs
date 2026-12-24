@@ -345,7 +345,7 @@ impl TileMotion {
 
     /// The resize idle has run and the new layout has been allocated.
     pub fn settled(&self) -> bool {
-        !self.resizing.get() && !self.active() && !self.ticking()
+        !self.resizing.get() && !self.snap_next.get() && !self.active() && !self.ticking()
     }
 
     /// On resize or disposal, discard old targets, fades and their tick.
@@ -680,5 +680,22 @@ mod tests {
         while m.step(FPS) {}
         assert!(m.drain_gone().is_empty());
         assert_eq!(m.current(1), Some((A, 1.0)));
+    }
+
+    #[test]
+    fn reset_marks_motion_unsettled_until_the_next_allocation_runs() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            let motion = TileMotion::default();
+            assert!(motion.settled());
+            motion.reset();
+            assert!(
+                !motion.settled(),
+                "unsettled between resize idle reset() and the next size_allocate"
+            );
+            let dummy = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            assert!(!motion.begin_allocation(dummy.upcast_ref(), false));
+            assert!(motion.settled(), "settled once the snapped allocation ran");
+        });
     }
 }

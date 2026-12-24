@@ -111,6 +111,11 @@ impl TokenInput {
         }
     }
 
+    /// True when at least one session has positive spend (weight > 0 for the treemap).
+    pub fn has_spend(&self) -> bool {
+        self.sessions.iter().any(|s| s.since_start > 0)
+    }
+
     /// The whole map in one sentence, for the map's accessible label.
     pub fn summary(&self) -> String {
         let Some(top) = self
@@ -901,13 +906,15 @@ impl TokenMap {
     /// holds the map still, otherwise the numbers move in place.
     fn apply(&self) {
         let imp = self.imp();
-        if self.held() {
+        let needs_first_tiles =
+            imp.layout.borrow().tiles.is_empty() && imp.input.borrow().has_spend();
+        if self.held() && !needs_first_tiles {
             self.refresh();
             return;
         }
         let weights = imp.input.borrow().weights();
         let now = imp.input.borrow().taken_at_ms;
-        if imp.stability.borrow_mut().should_relayout(&weights, now) {
+        if needs_first_tiles || imp.stability.borrow_mut().should_relayout(&weights, now) {
             self.relayout();
         } else {
             self.refresh();
@@ -1679,6 +1686,39 @@ mod tests {
                 }
                 win.destroy();
             });
+        });
+    }
+
+    #[test]
+    fn tokens_returning_one_second_after_an_empty_layout_relayout_immediately() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            let snap = fixture("cockpit.json");
+            let mut input = TokenInput::from_snapshot(&snap, &tracked(&snap));
+            let base_ms = input.taken_at_ms;
+            let map = TokenMap::new();
+            map.set_input(input.clone());
+            let win = window_with(&map);
+            assert!(!map.tiles().is_empty(), "initial tiles drawn");
+
+            // Tokens disappear past the 30 s stability window -> layout empties.
+            map.set_input(TokenInput {
+                sessions: Vec::new(),
+                taken_at_ms: base_ms + 31_000,
+            });
+            settle();
+            assert!(map.tiles().is_empty(), "empty layout recorded");
+
+            // Positive spend returns 1 s later -> must relayout immediately,
+            // not wait another 29 s with a blank map.
+            input.taken_at_ms = base_ms + 32_000;
+            map.set_input(input);
+            settle();
+            assert!(
+                !map.tiles().is_empty(),
+                "tiles return immediately when positive spend comes back"
+            );
+            win.destroy();
         });
     }
 

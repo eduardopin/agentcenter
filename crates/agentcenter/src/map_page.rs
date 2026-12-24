@@ -1232,8 +1232,7 @@ impl Ui {
             return;
         }
         if let Some(input) = token {
-            let already_empty =
-                input.sessions.is_empty() && self.token_input.borrow().sessions.is_empty();
+            let already_empty = !input.has_spend() && !self.token_input.borrow().has_spend();
             if !already_empty {
                 self.token_map.set_input(input.clone());
                 let spoken = format!("Tokens: {}", token_heading(&input));
@@ -1524,9 +1523,9 @@ impl Ui {
         let (input, r) = &*self.last.borrow();
         let token_input = self.token_input.borrow();
         let both = tier == Tier::Wide;
-        // With no token data, give Memory the whole row and keep the user's
-        // toggle choice for when the token map returns.
-        let idle_tokens = token_input.sessions.is_empty();
+        // With no positive token spend, give Memory the whole row and keep the
+        // user's toggle choice for when the token map returns.
+        let idle_tokens = !token_input.has_spend();
         let show_tokens = !idle_tokens && (strips || both || self.shown.get() == Shown::Tokens);
         let show_memory = idle_tokens || strips || both || self.shown.get() == Shown::Memory;
         let (heading_text, token_text) = if strips {
@@ -2080,6 +2079,46 @@ mod tests {
             assert_eq!(page.verdict.label(), "Tight: swap 73 % full");
             assert!(!page.verdict.layout().is_ellipsized());
             win.destroy();
+        });
+    }
+
+    #[test]
+    fn zero_spend_sessions_hide_the_token_map_at_all_three_widths() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            let snap = fixture("uma");
+            let zero_tokens = TokenInput {
+                sessions: vec![crate::token_map::TokenSession {
+                    pid: snap.sessions[0].pid,
+                    starttime: snap.sessions[0].starttime,
+                    name: "zero-spend".to_owned(),
+                    state: crate::treemap::TileState::Busy,
+                    since_start: 0,
+                    bin: None,
+                    ctx_pct: None,
+                    tag: None,
+                }],
+                taken_at_ms: snap.taken_at_ms,
+            };
+            for width in [1280, 840, 360] {
+                let (page, win) = presented(width);
+                page.update(&snap, &Readout::of(&snap));
+                page.set_token_input(zero_tokens.clone());
+                settle();
+                assert!(
+                    !page.token_map().is_mapped(),
+                    "token map hidden at width {width} when all sessions have 0 spend"
+                );
+                assert!(
+                    !page.toggle.is_mapped(),
+                    "toggle hidden at width {width} when all sessions have 0 spend"
+                );
+                assert!(
+                    page.memory_map().is_mapped() || width <= 360,
+                    "memory map shown at width {width}"
+                );
+                win.destroy();
+            }
         });
     }
 

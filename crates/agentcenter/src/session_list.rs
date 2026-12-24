@@ -69,6 +69,9 @@ impl SessionModel {
     /// a poe no lugar); a que sumiu sai. Devolve as atualizadas e o que mudou
     /// em cada uma.
     pub fn apply(&mut self, snap: &Snapshot, home: Option<&str>) -> Applied {
+        // Coalesce notify::n-items across remove + splice so replacing all
+        // sessions never dips to 0 and hides the list or drops focus.
+        let _freeze = self.store.freeze_notify();
         let source = snap.machine.io_stall_source;
         let identities: HashMap<_, _> = snap
             .sessions
