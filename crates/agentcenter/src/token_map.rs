@@ -902,19 +902,42 @@ impl TokenMap {
         (imp.hovered.get() || imp.has_focus.get()) && imp.laid.get().0 > 0
     }
 
+    /// True when the input has positive spend, yet none of the current layout's
+    /// tiles represents any of those positive-spend sessions (after an empty
+    /// layout, or when all laid-out PIDs left and a new PID started spending
+    /// within the 30 s stability window).
+    fn layout_lacks_current_spend(&self) -> bool {
+        let imp = self.imp();
+        let positive: BTreeSet<u32> = imp
+            .input
+            .borrow()
+            .sessions
+            .iter()
+            .filter(|s| s.since_start > 0)
+            .map(|s| s.pid)
+            .collect();
+        if positive.is_empty() {
+            return false;
+        }
+        let layout = imp.layout.borrow();
+        !layout.tiles.iter().any(|t| match &t.kind {
+            TileKind::Session(pid) => positive.contains(pid),
+            TileKind::Merged(ids) => ids.iter().any(|id| positive.contains(id)),
+        })
+    }
+
     /// Takes the current input: relayout when the rule allows and nothing
     /// holds the map still, otherwise the numbers move in place.
     fn apply(&self) {
         let imp = self.imp();
-        let needs_first_tiles =
-            imp.layout.borrow().tiles.is_empty() && imp.input.borrow().has_spend();
-        if self.held() && !needs_first_tiles {
+        let needs_tiles = self.layout_lacks_current_spend();
+        if self.held() && !needs_tiles {
             self.refresh();
             return;
         }
         let weights = imp.input.borrow().weights();
         let now = imp.input.borrow().taken_at_ms;
-        if needs_first_tiles || imp.stability.borrow_mut().should_relayout(&weights, now) {
+        if needs_tiles || imp.stability.borrow_mut().should_relayout(&weights, now) {
             self.relayout();
         } else {
             self.refresh();
@@ -1718,6 +1741,48 @@ mod tests {
                 !map.tiles().is_empty(),
                 "tiles return immediately when positive spend comes back"
             );
+            win.destroy();
+        });
+    }
+
+    #[test]
+    fn spend_returning_on_a_new_pid_within_30_seconds_relayouts_immediately() {
+        gtk::test_synced(|| {
+            adw::init().expect("GTK display (Broadway)");
+            let snap = fixture("cockpit.json");
+            let base = TokenInput::from_snapshot(&snap, &tracked(&snap));
+            let base_ms = base.taken_at_ms;
+            let first = base.sessions[0].clone();
+            let map = TokenMap::new();
+            map.set_input(TokenInput {
+                sessions: vec![first.clone()],
+                taken_at_ms: base_ms,
+            });
+            let win = window_with(&map);
+            assert_eq!(map.tiles().len(), 1, "PID A tile drawn");
+
+            // 1 s later (within 30 s stability window): PID A leaves and a new
+            // PID B appears with zero spend; the old layout still holds PID A.
+            let mut replacement = first;
+            replacement.pid += 9_000;
+            replacement.since_start = 0;
+            map.set_input(TokenInput {
+                sessions: vec![replacement.clone()],
+                taken_at_ms: base_ms + 1_000,
+            });
+            settle();
+            assert!(map.tiles().is_empty(), "PID A hidden, PID B has no spend");
+
+            // 2 s after start: PID B begins spending -> must relayout at once.
+            replacement.since_start = 150_000;
+            map.set_input(TokenInput {
+                sessions: vec![replacement.clone()],
+                taken_at_ms: base_ms + 2_000,
+            });
+            settle();
+            let tiles = map.tiles();
+            assert_eq!(tiles.len(), 1, "PID B tile appears immediately");
+            assert_eq!(TokenMap::tile_pid(&tiles[0]), Some(replacement.pid));
             win.destroy();
         });
     }

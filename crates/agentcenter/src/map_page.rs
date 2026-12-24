@@ -2110,13 +2110,24 @@ mod tests {
                     "token map hidden at width {width} when all sessions have 0 spend"
                 );
                 assert!(
+                    !page.token_strip.is_mapped(),
+                    "token strip hidden at width {width} when all sessions have 0 spend"
+                );
+                assert!(
                     !page.toggle.is_mapped(),
                     "toggle hidden at width {width} when all sessions have 0 spend"
                 );
-                assert!(
-                    page.memory_map().is_mapped() || width <= 360,
-                    "memory map shown at width {width}"
-                );
+                if width <= 360 {
+                    assert!(
+                        page.bar.widget.is_mapped(),
+                        "memory strip shown at narrow width {width}"
+                    );
+                } else {
+                    assert!(
+                        page.memory_map().is_mapped(),
+                        "memory map shown at width {width}"
+                    );
+                }
                 win.destroy();
             }
         });
